@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=memo
+Comment=A small, fast Markdown notepad
+Comment[ja]=小さくて速い Markdown のメモ帳
+Exec=memo
+Terminal=false
+Categories=Utility;TextEditor;
