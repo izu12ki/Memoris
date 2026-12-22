@@ -1,0 +1,225 @@
+//! アプリの状態と、メモの切り替え。
+use crate::i18n::{Lang, Words};
+use crate::store::{self, Config, Document, OpenError, Recent, SaveOutcome};
+use chrono::{NaiveDate, NaiveDateTime};
+use rune::{FileDialogOptions, TextEdit, Tx};
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+/// 画面の上に出す知らせ。
+#[derive(Debug, PartialEq)]
+pub enum Notice {
+    SaveFailed(String),
+    OpenFailed(String),
+    NotUtf8,
+    Conflict(PathBuf),
+    Deleted,
+    FolderMissing(PathBuf),
+    ConfigError(String),
+}
+
+pub struct State {
+    /// フォルダを選ぶ前は None。
+    pub doc: Option<Document>,
+    /// 編集中の本文。保存するときに `doc.text` へ写す。
+    pub edit: TextEdit,
+    pub config: Config,
+    pub recent: Recent,
+    /// 一覧に出す題名。`recent` と同じ順。
+    pub titles: Vec<String>,
+    pub notice: Option<Notice>,
+    pub lang: Lang,
+    config_dir: PathBuf,
+}
+
+impl State {
+    /// `languages` は OS の優先順。
+    pub fn start(config_dir: PathBuf, languages: &[String]) -> State {
+        let (config, error) = match Config::load(&config_dir.join("config.toml")) {
+            Ok(config) => (config, None),
+            Err(e) => (Config::default(), Some(Notice::ConfigError(e))),
+        };
+        let lang = config.language.as_ref().map_or_else(|| Lang::pick(languages), |l| Lang::pick(&[l]));
+        let mut recent = Recent::load(config_dir.join("recent.txt"));
+        recent.prune();
+        let edit = TextEdit::new("");
+        let mut s =
+            State { doc: None, edit, config, recent, titles: vec![], notice: error, lang, config_dir };
+        s.refresh_titles();
+        match &s.config.folder {
+            Some(folder) if !folder.is_dir() => s.notice = Some(Notice::FolderMissing(folder.clone())),
+            Some(_) => s.resume(),
+            None => {}
+        }
+        s
+    }
+
+    pub fn words(&self) -> &'static Words {
+        self.lang.words()
+    }
+
+    /// 最後のメモを開く。なければ新しいメモで書き始められるようにする。
+    fn resume(&mut self) {
+        if let Some(last) = self.recent.entries().first().cloned() {
+            self.open_path(&last);
+        }
+        if self.doc.is_none() {
+            self.new_note(now());
+        }
+    }
+
+    pub fn open_path(&mut self, path: &Path) {
+        self.switch(|_| Document::open(path));
+    }
+
+    pub fn open_today(&mut self, date: NaiveDate) {
+        let Some(folder) = self.config.folder.clone() else { return };
+        self.switch(|s| store::daily_note(&folder, &s.config.daily, date));
+    }
+
+    pub fn new_note(&mut self, now: NaiveDateTime) {
+        let Some(folder) = self.config.folder.clone() else { return };
+        self.switch(|_| Ok(store::new_note(&folder, now)));
+    }
+
+    /// 今のメモを保存してから切り替える。保存できなければ、内容を失わないよう切り替えない。
+    fn switch(&mut self, open: impl FnOnce(&State) -> Result<Document, OpenError>) {
+        self.flush();
+        if self.is_dirty() {
+            return;
+        }
+        match open(self) {
+            Ok(doc) => {
+                self.notice = None;
+                self.show(doc);
+            }
+            Err(OpenError::NotUtf8) => self.notice = Some(Notice::NotUtf8),
+            Err(OpenError::Io(e)) => self.notice = Some(Notice::OpenFailed(e.to_string())),
+        }
+    }
+
+    fn show(&mut self, mut doc: Document) {
+        doc.conflict_label = self.words().conflict_label;
+        self.edit = TextEdit::new(doc.text.clone());
+        self.edit.set_selection(doc.text.len(), doc.text.len());
+        self.edit.focused = true;
+        let exists = doc.path.is_file();
+        self.doc = Some(doc);
+        if exists {
+            self.remember();
+        }
+    }
+
+    /// 履歴の先頭に入れる。履歴が書けなくても、編集は続けられる。
+    fn remember(&mut self) {
+        if let Some(doc) = &self.doc {
+            let _ = self.recent.touch(&doc.path);
+        }
+        self.refresh_titles();
+    }
+
+    fn refresh_titles(&mut self) {
+        self.titles = self.recent.entries().iter().map(|p| store::title(p)).collect();
+    }
+
+    /// まだディスクにない入力があるか。
+    pub fn is_dirty(&self) -> bool {
+        self.doc.as_ref().is_some_and(Document::is_dirty)
+    }
+
+    /// 状態の行に「保存済み」と出してよいか。
+    pub fn is_saved(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.text == self.edit.text && !d.is_dirty())
+    }
+
+    /// 変換中の文字を確定し、必要なら今すぐ保存する。メモを切り替える前に必ず呼ぶ。
+    pub fn flush(&mut self) {
+        self.edit.finish_composition();
+        self.save();
+    }
+
+    fn save(&mut self) {
+        let Some(doc) = &mut self.doc else { return };
+        doc.text.clone_from(&self.edit.text);
+        match doc.save(now()) {
+            Ok(SaveOutcome::Unchanged) => {}
+            Ok(SaveOutcome::Saved) => {
+                if matches!(self.notice, Some(Notice::SaveFailed(_) | Notice::Deleted)) {
+                    self.notice = None;
+                }
+                self.remember();
+            }
+            Ok(SaveOutcome::Conflict { copy }) => {
+                self.edit = TextEdit::new(doc.text.clone());
+                self.edit.focused = true;
+                self.notice = Some(Notice::Conflict(copy));
+            }
+            Err(e) => self.notice = Some(Notice::SaveFailed(e.to_string())),
+        }
+    }
+
+    pub fn use_folder(&mut self, folder: &Path) {
+        if let Err(e) = Config::set_folder(&self.config_dir.join("config.toml"), folder) {
+            self.notice = Some(Notice::ConfigError(e.to_string()));
+        } else {
+            self.notice = None;
+        }
+        self.config.folder = Some(folder.to_owned());
+        self.new_note(now());
+    }
+
+    pub fn use_default_folder(&mut self) {
+        let folder = store::default_folder();
+        match fs::create_dir_all(&folder) {
+            Ok(()) => self.use_folder(&folder),
+            Err(e) => self.notice = Some(Notice::OpenFailed(e.to_string())),
+        }
+    }
+
+    pub fn ask_for_folder(&mut self, tx: &mut Tx) {
+        let title = self.words().choose_folder.trim_end_matches('…').to_owned();
+        tx.open_folder(FileDialogOptions { title, ..Default::default() }, |s: &mut State, answer, _| {
+            match answer {
+                Ok(Some(folder)) => s.use_folder(&folder),
+                Ok(None) => {}
+                Err(e) => s.notice = Some(Notice::OpenFailed(format!("{e:?}"))),
+            }
+        });
+    }
+
+    pub fn ask_for_file(&mut self, tx: &mut Tx) {
+        let options = FileDialogOptions {
+            title: self.words().open.trim_end_matches('…').to_owned(),
+            directory: self.config.folder.clone(),
+            filters: vec![("Markdown".into(), vec!["md".into(), "markdown".into(), "txt".into()])],
+            ..Default::default()
+        };
+        tx.open_file(options, |s: &mut State, answer, _| match answer {
+            Ok(Some(path)) => s.open_path(&path),
+            Ok(None) => {}
+            Err(e) => s.notice = Some(Notice::OpenFailed(format!("{e:?}"))),
+        });
+    }
+
+    /// 設定ファイルを、ふだん使っているエディタで開く。なければ説明つきで作る。
+    pub fn open_settings(&mut self, tx: &mut Tx) {
+        let file = self.config_dir.join("config.toml");
+        let create = || -> io::Result<()> {
+            if !file.exists() {
+                fs::create_dir_all(&self.config_dir)?;
+                fs::write(&file, self.words().config_template)?;
+            }
+            Ok(())
+        };
+        let opened = create()
+            .map_err(|e| e.to_string())
+            .and_then(|()| tx.open_path(&file).map_err(|e| format!("{e:?}")));
+        if let Err(e) = opened {
+            self.notice = Some(Notice::OpenFailed(e));
+        }
+    }
+}
+
+pub(super) fn now() -> NaiveDateTime {
+    chrono::Local::now().naive_local()
+}
