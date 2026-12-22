@@ -9,7 +9,11 @@ mod watch;
 pub use state::{Notice, State};
 
 use crate::store::config_dir;
-use rune::{App, AppSpec, CloseResponse, QuitResponse};
+use rune::{App, AppSpec, Chrome, CloseResponse, QuitResponse};
+
+/// macOS の窓の枠。信号ボタンを上端の帯（`sidebar::BAR`）の中央に置き、帯の中のボタンを押せるようにする。
+pub const CHROME: Chrome =
+    Chrome { full_size_content: true, traffic_lights: Some((13.0, 11.0)), drag_regions: true };
 
 /// 窓を出す前のアプリ。テストはこれを画面なしで動かす。
 pub fn app(state: State) -> App<State> {
@@ -22,6 +26,7 @@ pub fn app(state: State) -> App<State> {
         ..spec
     });
     keys::menus(app, state.lang)
+        .chrome(CHROME)
         .init(move || state)
         .on_key_capture(keys::capture)
         .on_focus(|s, focused, _| {

@@ -53,6 +53,7 @@ pub struct State {
     discard: bool,
     /// 外で消されたことを受け入れた。離れるときに作り直さない。
     let_go: bool,
+    pub sidebar_open: bool,
     watch: Option<Watch>,
     config_dir: PathBuf,
 }
@@ -61,6 +62,9 @@ pub struct State {
 const RETRY: f64 = 5.0;
 /// 何もしないとき、キャレットの点滅を止めるまでの秒数。
 const CARET_REST: f64 = 5.0;
+
+/// あればサイドバーを閉じて始める、空のファイル。
+const CLOSED: &str = "sidebar-closed";
 
 impl State {
     /// `languages` は OS の優先順。
@@ -94,6 +98,7 @@ impl State {
             quitting: false,
             discard: false,
             let_go: false,
+            sidebar_open: !config_dir.join(CLOSED).exists(),
             watch: None,
             config_dir,
         };
@@ -220,6 +225,18 @@ impl State {
         self.pinned = pinned.into_iter().map(&mut titled).collect();
         let recent = self.recent.entries().iter().filter(|p| !self.pins.contains(p));
         self.titles = recent.cloned().map(titled).collect();
+    }
+
+    /// 開閉し、次の起動のために覚える。覚えられなくても、開閉はできる。
+    pub fn toggle_sidebar(&mut self) {
+        self.sidebar_open = !self.sidebar_open;
+        let mark = self.config_dir.join(CLOSED);
+        let _ = if self.sidebar_open {
+            fs::remove_file(mark)
+        } else {
+            fs::create_dir_all(&self.config_dir).and_then(|()| fs::write(mark, ""))
+        };
+        self.edit.focused = true;
     }
 
     pub fn toggle_pin(&mut self, path: &Path) {

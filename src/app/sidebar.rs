@@ -7,6 +7,14 @@ use std::path::PathBuf;
 
 const COMMAND: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
 
+/// 上端の帯の高さ。
+const BAR: f32 = 36.0;
+
+static SIDEBAR: Icon = Icon {
+    name: "memo-sidebar",
+    view: 16.0,
+    body: r#"<path d="M3.5 3H12.5A1.5 1.5 0 0 1 14 4.5V11.5A1.5 1.5 0 0 1 12.5 13H3.5A1.5 1.5 0 0 1 2 11.5V4.5A1.5 1.5 0 0 1 3.5 3ZM6.5 3V13" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/>"#,
+};
 static PIN: Icon = Icon {
     name: "memo-pin",
     view: 16.0,
@@ -37,7 +45,26 @@ pub fn button(key: impl Into<String>, label: &str, on: bool, dark: bool) -> El {
         )
 }
 
-pub fn sidebar(s: &State, dark: bool) -> El {
+/// 窓の上端の帯。つかんで窓を動かせる。`toggle` は信号ボタンの右端で、あればその右に開閉のボタンを置く。
+pub fn bar(s: &State, toggle: Option<f32>, dark: bool) -> El {
+    let t = tok::theme(dark);
+    let bar = row().w_full().h(BAR).center_y().window_drag();
+    let Some(inset) = toggle else { return bar };
+    bar.pl(inset.max(4.0) + 8.0).child(
+        row()
+            .key("toggle-sidebar")
+            .role("button")
+            .label(s.words().toggle_sidebar)
+            .size(28.0, 26.0)
+            .center()
+            .radius(6.0)
+            .hover(t.hover)
+            .child(icon(&SIDEBAR, 16.0).color(t.text_secondary))
+            .on_press(State::toggle_sidebar),
+    )
+}
+
+pub fn sidebar(s: &State, inset: f32, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
     let command = |key: &str, label: &str, shortcut: &str, command: Command| {
         let label =
@@ -46,19 +73,20 @@ pub fn sidebar(s: &State, dark: bool) -> El {
             .w_full()
             .on_press(move |s: &mut State, tx: &mut Tx| command.run(s, tx))
     };
-    col()
-        .key("side")
-        .w(210.0)
-        .h_full()
-        .padding(12.0)
+    let body = col()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(12.0)
+        .pb(12.0)
         .gap(2.0)
-        .fill(t.card)
         .child(command("today", w.today, "D", Command::Today))
         .child(command("new", w.new_note, "N", Command::New))
         .child(command("open", w.open, "O", Command::Open))
         .child(lists(s, dark))
         .child(command("folder", w.choose_folder, "", Command::ChooseFolder))
-        .child(command("settings", w.settings, "", Command::Settings))
+        .child(command("settings", w.settings, "", Command::Settings));
+    col().key("side").w(210.0).h_full().fill(t.card).child(bar(s, Some(inset), dark)).child(body)
 }
 
 /// ピン留めと、最近開いたファイル。

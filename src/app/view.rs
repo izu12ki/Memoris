@@ -1,6 +1,6 @@
 //! 画面の組み立て。
 use super::editor::editor;
-use super::sidebar::{button, sidebar};
+use super::sidebar::{bar, button, sidebar};
 use super::state::{Notice, State};
 use crate::store::default_folder;
 use rune::tok::{self, type_};
@@ -13,13 +13,16 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Some(_) => page(s, dark),
         None => welcome(s, dark),
     };
-    let mut right = col().grow(1.0).min_w(0.0).h_full();
+    let side = s.doc.is_some() && s.sidebar_open;
+    let toggle = s.doc.is_some() && !side;
+    let mut right =
+        col().grow(1.0).min_w(0.0).h_full().child(bar(s, toggle.then(|| cx.titlebar_inset()), dark));
     if let Some(notice) = &s.notice {
         right = right.child(banner(s, notice, dark));
     }
     let mut root = row().w_full().h_full().fill(t.bg);
-    if s.doc.is_some() {
-        root = root.child(sidebar(s, dark));
+    if side {
+        root = root.child(sidebar(s, cx.titlebar_inset(), dark));
     }
     root = root.child(right.child(main));
     if s.quitting {
@@ -71,8 +74,15 @@ fn page(s: &State, dark: bool) -> El {
     let name = s.doc.as_ref().and_then(|d| d.path.file_name()).unwrap_or_default().to_string_lossy();
     let saved = if s.is_saved() { w.saved } else { w.unsaved };
     let status = format!("{name}  ·  {} {}  ·  {saved}", s.edit.text.chars().count(), w.characters);
-    let scroll =
-        col().key("page").grow(1.0).min_h(0.0).w_full().px(48.0).py(28.0).scroll(ScrollSpec::default());
+    let scroll = col()
+        .key("page")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .px(48.0)
+        .pt(6.0)
+        .pb(28.0)
+        .scroll(ScrollSpec::default());
     col().grow(1.0).min_h(0.0).w_full().child(scroll.child(editor(s, dark))).child(
         row()
             .w_full()

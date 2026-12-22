@@ -28,8 +28,11 @@ impl Ui {
         Ui::start(dir, "ja-JP")
     }
     fn start(dir: TempDir, language: &str) -> Ui {
+        Ui::sized(dir, language, (900.0, 640.0))
+    }
+    fn sized(dir: TempDir, language: &str, size: (f32, f32)) -> Ui {
         let state = State::start(dir.path().join("cfg"), &[language.to_owned()]);
-        let mut rt = app::app(state).headless_runtime((900.0, 640.0), Env::new(false, 2.0));
+        let mut rt = app::app(state).headless_runtime(size, Env::new(false, 2.0));
         rt.frame(0.0);
         Ui { rt, dir }
     }
@@ -893,4 +896,64 @@ fn a_pin_that_cannot_be_saved_is_reported() {
     ui.click("pin-recent-0");
     assert!(matches!(ui.rt.state.notice, Some(Notice::PinFailed(_))), "{:?}", ui.rt.state.notice);
     assert!(ui.has("recent-0") && !ui.has("pinned-0"));
+}
+
+// ---- サイドバーの開閉 ----
+
+#[test]
+fn the_sidebar_closes_and_stays_closed() {
+    let mut ui = Ui::with("a");
+    ui.command('\\');
+    assert!(!ui.has("side"));
+    assert_eq!(ui.focused().as_deref(), Some("editor"));
+    ui.typed("b");
+    assert_eq!(ui.text(), "ab");
+    ui.wait(1.0);
+
+    let mut ui = ui.restart();
+    assert!(!ui.has("side"), "次の起動でも閉じたまま");
+    ui.click("toggle-sidebar");
+    assert!(ui.has("side"));
+    ui.typed("c");
+    assert_eq!(ui.text(), "abc", "ボタンで開いても、続けて書ける");
+    ui.wait(1.0);
+    assert!(ui.restart().has("side"));
+}
+
+#[test]
+fn the_sidebar_also_toggles_with_the_yen_key() {
+    let mut ui = Ui::with("a");
+    ui.command('¥');
+    assert!(!ui.has("side"), "日本語配列では、同じ場所のキーが ¥ になる");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn nothing_sits_under_the_window_buttons() {
+    let Ui { rt, dir } = Ui::with("a");
+    drop(rt);
+    let mut ui = Ui::sized(dir, "ja-JP", (420.0, 280.0));
+    fs::create_dir(ui.dir.path().join("cfg/pinned.txt")).unwrap();
+    ui.click("pin-recent-0");
+    assert!(ui.has("notice"));
+
+    let buttons = app::CHROME.traffic_light_rects().unwrap();
+    let clear = |ui: &Ui, key: &str| {
+        let r = ui.rect(key);
+        for b in buttons {
+            let apart =
+                r[0] >= b[0] + b[2] || b[0] >= r[0] + r[2] || r[1] >= b[1] + b[3] || b[1] >= r[1] + r[3];
+            assert!(apart, "{key} {r:?} が {b:?} に重なる");
+        }
+    };
+    for key in ["toggle-sidebar", "today", "notice"] {
+        clear(&ui, key);
+    }
+    ui.click("toggle-sidebar");
+    assert!(!ui.has("side"));
+    for key in ["toggle-sidebar", "notice", "notice-close", "editor"] {
+        clear(&ui, key);
+    }
+    let (toggle, notice) = (ui.rect("toggle-sidebar"), ui.rect("notice"));
+    assert!(toggle[1] + toggle[3] <= notice[1], "知らせは、開閉のボタンの下に出す");
 }

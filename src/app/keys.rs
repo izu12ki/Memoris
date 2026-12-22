@@ -14,12 +14,23 @@ pub enum Command {
     PastePlain,
     Bold,
     Italic,
+    ToggleSidebar,
 }
 
 impl Command {
     fn of(ev: &KeyEvent) -> Option<Command> {
-        use Command::{Bold, CopyRich, Italic, New, Open, PastePlain, Settings, Today};
-        let plain = [('d', Today), ('n', New), ('o', Open), (',', Settings), ('b', Bold), ('i', Italic)];
+        use Command::{Bold, CopyRich, Italic, New, Open, PastePlain, Settings, Today, ToggleSidebar};
+        let plain = [
+            ('d', Today),
+            ('n', New),
+            ('o', Open),
+            (',', Settings),
+            ('b', Bold),
+            ('i', Italic),
+            ('\\', ToggleSidebar),
+            // 日本語配列では、同じ場所のキーが ¥ になる。
+            ('¥', ToggleSidebar),
+        ];
         let shifted = [('c', CopyRich), ('v', PastePlain)];
         let table: &[(char, Command)] = match (ev.mods.alt, ev.mods.shift) {
             (true, _) => return None,
@@ -41,6 +52,7 @@ impl Command {
             Command::PastePlain => s.paste_plain(tx),
             Command::Bold => s.wrap("**"),
             Command::Italic => s.wrap("*"),
+            Command::ToggleSidebar => s.toggle_sidebar(),
         }
     }
 }
@@ -78,6 +90,7 @@ pub fn menus(app: App<State>, lang: Lang) -> App<State> {
         .menu_item(item(w.menu_file, w.open, "mod+o", |s, tx| Command::Open.run(s, tx)))
         .menu_item(item(w.menu_file, w.choose_folder, "", |s, tx| Command::ChooseFolder.run(s, tx)))
         .menu_item(item(w.menu_file, w.settings, "mod+,", |s, tx| Command::Settings.run(s, tx)))
+        .menu_item(item(w.menu_view, w.toggle_sidebar, "mod+\\", |s, tx| Command::ToggleSidebar.run(s, tx)))
         .menu_item(item(w.menu_format, w.bold, "mod+b", |s, tx| Command::Bold.run(s, tx)))
         .menu_item(item(w.menu_format, w.italic, "mod+i", |s, tx| Command::Italic.run(s, tx)))
         .menu_item(item(w.menu_format, w.copy_rich, "mod+shift+c", |s, tx| Command::CopyRich.run(s, tx)))
