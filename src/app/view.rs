@@ -1,9 +1,10 @@
 //! 画面の組み立て。
+use super::editor::editor;
 use super::keys::Command;
 use super::state::{Notice, State};
 use crate::store::default_folder;
 use rune::tok::{self, type_};
-use rune::{Color, Cx, El, ScrollSpec, TextStyle, Tx, col, row, text, text_input};
+use rune::{Color, Cx, El, ScrollSpec, Tx, col, row, text};
 
 const COMMAND: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
 
@@ -78,22 +79,12 @@ fn sidebar(s: &State, dark: bool) -> El {
 
 fn page(s: &State, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
-    let mut body = TextStyle::new(16.0, 400.0);
-    body.line_height = 27.0;
-    let editor = text_input(&s.edit, body)
-        .key("editor")
-        .label(w.body)
-        .w_full()
-        .min_h(400.0)
-        .color(t.text)
-        .return_inserts_newline(true)
-        .on_edit(|s: &mut State| &mut s.edit);
     let name = s.doc.as_ref().and_then(|d| d.path.file_name()).unwrap_or_default().to_string_lossy();
     let saved = if s.is_saved() { w.saved } else { w.unsaved };
     let status = format!("{name}  ·  {} {}  ·  {saved}", s.edit.text.chars().count(), w.characters);
     let scroll =
         col().key("page").grow(1.0).min_h(0.0).w_full().px(48.0).py(28.0).scroll(ScrollSpec::default());
-    col().grow(1.0).min_h(0.0).w_full().child(scroll.child(editor)).child(
+    col().grow(1.0).min_h(0.0).w_full().child(scroll.child(editor(s, dark))).child(
         row()
             .w_full()
             .h(26.0)

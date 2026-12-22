@@ -1,9 +1,10 @@
 //! アプリの状態と、メモの切り替え。
 use crate::i18n::{Lang, Words};
-use crate::store::{self, Config, Document, OpenError, Recent, SaveOutcome};
+use crate::store::{self, Autosave, Config, Document, OpenError, Recent, SaveOutcome};
 use chrono::{NaiveDate, NaiveDateTime};
 use rune::{FileDialogOptions, TextEdit, Tx};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::{fs, io};
 
 /// 画面の上に出す知らせ。
@@ -29,6 +30,9 @@ pub struct State {
     pub titles: Vec<String>,
     pub notice: Option<Notice>,
     pub lang: Lang,
+    pub(super) autosave: Autosave,
+    /// 前のフレームから本文が変わった。
+    touched: bool,
     config_dir: PathBuf,
 }
 
@@ -43,8 +47,18 @@ impl State {
         let mut recent = Recent::load(config_dir.join("recent.txt"));
         recent.prune();
         let edit = TextEdit::new("");
-        let mut s =
-            State { doc: None, edit, config, recent, titles: vec![], notice: error, lang, config_dir };
+        let mut s = State {
+            doc: None,
+            edit,
+            config,
+            recent,
+            titles: vec![],
+            notice: error,
+            lang,
+            autosave: Autosave::default(),
+            touched: false,
+            config_dir,
+        };
         s.refresh_titles();
         match &s.config.folder {
             Some(folder) if !folder.is_dir() => s.notice = Some(Notice::FolderMissing(folder.clone())),
@@ -129,7 +143,7 @@ impl State {
 
     /// 状態の行に「保存済み」と出してよいか。
     pub fn is_saved(&self) -> bool {
-        self.doc.as_ref().is_some_and(|d| d.text == self.edit.text && !d.is_dirty())
+        !self.touched && self.next_save().is_none() && !matches!(self.notice, Some(Notice::SaveFailed(_)))
     }
 
     /// 変換中の文字を確定し、必要なら今すぐ保存する。メモを切り替える前に必ず呼ぶ。
@@ -138,7 +152,39 @@ impl State {
         self.save();
     }
 
+    pub(super) fn touched(&mut self) {
+        self.touched = true;
+    }
+
+    /// 次に保存する時刻。待つものがなければ None で、画面は止まったままになる。
+    pub fn next_save(&self) -> Option<f64> {
+        self.autosave.due_at()
+    }
+
+    /// 描く前に毎回呼ばれる。`clock` は起動からの秒数。
+    pub fn tick(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        // クリックで変換が確定したときなど、知らせなしに本文が変わることもある。
+        let differs = self.doc.as_ref().is_some_and(|d| d.text != self.edit.text);
+        if differs && (self.touched || self.next_save().is_none()) {
+            self.autosave.changed(clock);
+        }
+        self.touched = false;
+        match self.next_save() {
+            Some(due) if clock >= due => {
+                self.save();
+                true
+            }
+            Some(due) => {
+                tx.wake_after(Duration::from_secs_f64(due - clock));
+                false
+            }
+            None => false,
+        }
+    }
+
     fn save(&mut self) {
+        self.autosave.saved();
+        self.touched = false;
         let Some(doc) = &mut self.doc else { return };
         doc.text.clone_from(&self.edit.text);
         match doc.save(now()) {

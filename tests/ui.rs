@@ -82,14 +82,12 @@ impl Ui {
             left -= dt;
         }
     }
+    fn rect(&self, key: &str) -> [f32; 4] {
+        let found = self.rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+        found.unwrap_or_else(|| panic!("{key} がない")).rect
+    }
     fn click(&mut self, key: &str) {
-        let r = self
-            .rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key))
-            .unwrap_or_else(|| panic!("{key} がない"))
-            .rect;
+        let r = self.rect(key);
         self.click_at(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     }
     fn click_at(&mut self, x: f32, y: f32) {
@@ -246,4 +244,166 @@ fn language_follows_config_then_the_system() {
     cfg.push_str("language = \"en\"\n");
     fs::write(ui.cfg(), cfg).unwrap();
     assert!(ui.restart().shown().contains("Today's note"));
+}
+
+// ---- 編集、日本語入力、自動保存 ----
+
+#[test]
+fn composition_is_not_saved_until_committed() {
+    let mut ui = Ui::with("**太字**\n");
+    ui.composing("にほんご");
+    ui.wait(3.0);
+    assert_eq!(ui.on_disk(), "**太字**\n");
+    ui.typed("日本語");
+    ui.wait(0.35);
+    assert_eq!(ui.on_disk(), "**太字**\n日本語");
+}
+
+#[test]
+fn typing_is_saved_after_a_pause_or_two_seconds() {
+    let mut ui = Ui::with("");
+    ui.typed("a");
+    ui.wait(0.25);
+    assert_eq!(ui.on_disk(), "");
+    ui.wait(0.1);
+    assert_eq!(ui.on_disk(), "a");
+    assert!(ui.shown().contains("保存済み"));
+    for _ in 0..21 {
+        ui.typed("b");
+        ui.wait(0.1);
+    }
+    assert!(ui.on_disk().starts_with("abbb"), "続けて入力していても保存する: {}", ui.on_disk());
+}
+
+#[test]
+fn clicking_during_composition_saves_the_text() {
+    let mut ui = Ui::with("一行目の文\n");
+    ui.composing("あした");
+    let r = ui.rect("editor");
+    ui.click_at(r[0] + 20.0, r[1] + 13.0);
+    ui.wait(0.5);
+    assert_eq!(ui.on_disk(), "一行目の文\nあした");
+}
+
+#[test]
+fn switching_blurring_and_quitting_keep_the_composition() {
+    type Leave = fn(&mut Ui);
+    let ways: [(&str, Leave); 4] = [
+        ("switch", |ui| ui.click("new")),
+        ("blur", |ui| ui.rt.window_focus(false)),
+        ("quit", |ui| {
+            ui.rt.request_quit(rune::QuitReason::User);
+        }),
+        ("close", |ui| {
+            ui.rt.request_close();
+        }),
+    ];
+    for (name, leave) in ways {
+        let mut ui = Ui::with("a");
+        ui.composing("あした");
+        leave(&mut ui);
+        ui.rt.frame(0.0);
+        assert_eq!(ui.on_disk(), "aあした", "{name}");
+    }
+}
+
+#[test]
+fn escape_keeps_focus() {
+    let mut ui = Ui::with("a");
+    ui.key(Key::Escape);
+    ui.typed("x");
+    assert_eq!(ui.text(), "ax");
+}
+
+#[test]
+fn keys_during_composition_go_to_the_input_method() {
+    let mut ui = Ui::with("- a");
+    ui.composing("あ");
+    for key in [Key::Escape, Key::Enter, Key::Tab] {
+        let taken = ui.rt.state.takes_key(&KeyEvent { key: key.clone(), mods: Mods::default() });
+        assert!(!taken, "{key:?}");
+    }
+    ui.key(Key::Enter);
+    ui.key(Key::Tab);
+    assert!(!ui.text().contains("- a\n- ") && !ui.text().starts_with("  "), "{:?}", ui.text());
+}
+
+#[test]
+fn enter_continues_a_list_and_undo_reverts_it_once() {
+    let mut ui = Ui::with("- a");
+    ui.key(Key::Enter);
+    assert_eq!(ui.text(), "- a\n- ");
+    ui.typed("b");
+    ui.command('z');
+    ui.command('z');
+    assert_eq!(ui.text(), "- a");
+    ui.key(Key::Enter);
+    ui.key(Key::Enter);
+    assert_eq!(ui.text(), "- a\n");
+    ui.typed("普通");
+    ui.key(Key::Enter);
+    assert_eq!(ui.text(), "- a\n普通\n");
+}
+
+#[test]
+fn tab_indents_and_keeps_focus() {
+    let mut ui = Ui::with("- a");
+    ui.key(Key::Tab);
+    assert_eq!(ui.text(), "  - a");
+    ui.chord(Key::Tab, Mods { shift: true, ..Mods::default() });
+    assert_eq!(ui.text(), "- a");
+    assert_eq!(ui.focused().as_deref(), Some("editor"));
+    ui.wait(0.4);
+    assert_eq!(ui.on_disk(), "- a");
+}
+
+#[test]
+fn clicking_a_checkbox_toggles_it() {
+    let mut ui = Ui::with("- [ ] 買い物\n\n下の行");
+    let r = ui.rect("editor");
+    ui.click_at(r[0] + 18.0, r[1] + 13.0);
+    assert_eq!(ui.text(), "- [x] 買い物\n\n下の行");
+    ui.wait(0.4);
+    assert_eq!(ui.on_disk(), "- [x] 買い物\n\n下の行");
+    ui.typed("!");
+    assert_eq!(ui.text(), "- [x] 買い物\n\n下の行!", "キャレットは動かない");
+    ui.click_at(r[0] + 80.0, r[1] + 13.0);
+    assert!(ui.text().starts_with("- [x]"), "文章のクリックでは切り替えない");
+}
+
+#[test]
+fn marks_show_only_on_the_caret_line() {
+    let mut ui = Ui::with("**a**\n**b**");
+    let hidden = |ui: &Ui| ui.rt.state.styled().hidden;
+    assert_eq!(hidden(&ui), [0..2, 3..5]);
+    ui.key(Key::Up);
+    assert_eq!(hidden(&ui), [6..8, 9..11]);
+}
+
+#[test]
+fn an_idle_window_asks_for_no_more_frames() {
+    let mut ui = Ui::with("a");
+    ui.typed("b");
+    ui.wait(1.0);
+    assert_eq!(ui.rt.state.next_save(), None);
+}
+
+/// `cargo test --release --test ui -- --ignored typing_cost`
+#[test]
+#[ignore = "計測。release で動かす"]
+fn typing_cost() {
+    let line = "これは **太字** と [リンク](https://example.com) を含む行です。\n";
+    let mut ui = Ui::with(&line.repeat(1000));
+    ui.wait(0.2);
+    let mut ms: Vec<f64> = (0..40)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            ui.rt.ime(Ime::Commit("あ".into()));
+            ui.rt.frame(0.001);
+            t.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    ms.sort_by(f64::total_cmp);
+    println!("1,000 行での 1 文字: 中央値 {:.1} ms、最大 {:.1} ms", ms[20], ms[39]);
+    assert!(ms[20] <= 4.0);
 }

@@ -1,7 +1,7 @@
 //! ショートカットとメニュー。
 use super::state::State;
 use crate::i18n::Lang;
-use rune::{App, KeyEvent, MenuItem, Tx};
+use rune::{App, Key, KeyEvent, MenuItem, Tx};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
@@ -41,7 +41,8 @@ pub fn capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             command.run(s, tx);
             true
         }
-        None => false,
+        // Rune の入力欄は Esc でフォーカスを外し、続きの入力が失われる。
+        None => ev.key == Key::Escape && s.takes_key(ev),
     }
 }
 

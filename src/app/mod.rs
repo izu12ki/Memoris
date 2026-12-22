@@ -1,4 +1,5 @@
 //! Rune の画面。
+mod editor;
 mod keys;
 mod state;
 mod view;
@@ -12,8 +13,17 @@ use rune::{App, AppSpec};
 pub fn app(state: State) -> App<State> {
     let spec =
         AppSpec::new("memo", (900.0, 640.0), || unreachable!("init below supplies the state"), view::view);
-    let app = App::new(AppSpec { min_size: Some((420.0, 280.0)), ..spec });
-    keys::menus(app, state.lang).init(move || state).on_key_capture(keys::capture)
+    let app = App::new(AppSpec { min_size: Some((420.0, 280.0)), poll: Some(State::tick), ..spec });
+    keys::menus(app, state.lang)
+        .init(move || state)
+        .on_key_capture(keys::capture)
+        .on_focus(|s, focused, _| {
+            if !focused {
+                s.flush();
+            }
+        })
+        .on_quit(|s, _| s.flush())
+        .on_close(|s, _| s.flush())
 }
 
 pub fn run() {
