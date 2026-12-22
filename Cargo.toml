@@ -16,12 +16,13 @@ markup5ever_rcdom = "0.38"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 toml_edit = "0.25"
 
-# macOS は使う機能だけに絞る。ほかの OS は動作を確かめた既定の構成のまま使う。
+# macOS は使う機能だけに絞る。ほかの OS は動作を確かめた既定の構成で使う。
+# ファイル選択は既定の構成に入っていないので、どの OS でも足す。
 [target.'cfg(target_os = "macos")'.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164", default-features = false, features = ["accessibility", "text-edit", "text-full", "text-selection", "desktop-shell", "macos-standard-menus", "metal-backend", "metal-wgsl-compiler", "retained-paint", "partial-damage"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164", default-features = false, features = ["accessibility", "text-edit", "text-full", "text-selection", "desktop-shell", "macos-standard-menus", "metal-backend", "metal-wgsl-compiler", "retained-paint", "partial-damage", "native-file-dialog"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164", features = ["native-file-dialog"] }
 
 [dev-dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164" }

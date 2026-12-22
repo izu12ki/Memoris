@@ -802,3 +802,14 @@ fn rich_copy_leaves_out_front_matter() {
     let got = html("---\n区切り線の間の文章\n---\n本文");
     assert!(got.contains("区切り線の間の文章"), "設定でなければ残す: {got}");
 }
+
+/// 画面なしの実行ではファイル選択を差し替えるので、機能の付け忘れに気づけない。構成を直接確かめる。
+#[test]
+fn every_build_can_show_the_file_dialogs() {
+    let manifest: toml_edit::DocumentMut = include_str!("../Cargo.toml").parse().unwrap();
+    for (target, tables) in manifest["target"].as_table().unwrap() {
+        let features = tables["dependencies"]["rune"].get("features").and_then(|f| f.as_array());
+        let found = features.is_some_and(|f| f.iter().any(|f| f.as_str() == Some("native-file-dialog")));
+        assert!(found, "{target} の rune に native-file-dialog がない");
+    }
+}
