@@ -1,0 +1,216 @@
+//! 外から貼る HTML と、外へ渡す HTML。
+
+use htmd::element_handler::{HandlerResult, Handlers};
+use htmd::options::{BulletListMarker, Options};
+use htmd::{Element, HtmlToMarkdown};
+use pulldown_cmark::{CowStr, Event, Parser, Tag};
+
+/// これがなければ書式のない貼り付けとみなし、文字をそのまま使う。
+const FORMATTED: [&str; 19] = [
+    "<h1",
+    "<h2",
+    "<h3",
+    "<h4",
+    "<h5",
+    "<h6",
+    "<li",
+    "<a ",
+    "<b>",
+    "<b ",
+    "<strong",
+    "<em",
+    "<i>",
+    "<i ",
+    "<table",
+    "<code",
+    "<pre",
+    "<blockquote",
+    "<del",
+];
+
+/// 貼り付けで実際に入れる文字。書式があれば Markdown に直す。
+pub fn paste_text(plain: &str, html: Option<&str>, in_code: bool) -> String {
+    let converted = html.filter(|_| !in_code).and_then(from_html);
+    match converted {
+        Some(md) if !is_source(plain, &md) => md,
+        _ => plain.to_owned(),
+    }
+}
+
+/// メールやチャットに渡す HTML。1 つの改行も改行として見せる。
+pub fn to_html(markdown: &str) -> String {
+    use pulldown_cmark::Options as P;
+    let options = P::ENABLE_TABLES | P::ENABLE_STRIKETHROUGH | P::ENABLE_TASKLISTS;
+    let events = Parser::new_ext(markdown, options).map(|e| match e {
+        Event::SoftBreak => Event::HardBreak,
+        Event::Html(s) | Event::InlineHtml(s) => Event::Text(s),
+        Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
+            Event::Start(Tag::Link { link_type, dest_url: safe(dest_url), title, id })
+        }
+        Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
+            Event::Start(Tag::Image { link_type, dest_url: safe(dest_url), title, id })
+        }
+        e => e,
+    });
+    let mut out = String::new();
+    pulldown_cmark::html::push_html(&mut out, events);
+    out
+}
+
+fn safe(url: CowStr) -> CowStr {
+    let scheme = url.split_once(':').map(|(s, _)| s.to_ascii_lowercase());
+    match scheme.as_deref() {
+        None | Some("http" | "https" | "mailto") => url,
+        Some(_) => "".into(),
+    }
+}
+
+/// 貼られた文字が、Markdown の原文やコードそのものか。直すと `\#` のような余分な記号が付く。
+fn is_source(plain: &str, md: &str) -> bool {
+    let escaped = ["\\*\\*", "\\#", "\\`", "\\["].iter().any(|m| md.contains(m));
+    let marked = plain.contains("**")
+        || plain.contains("](")
+        || plain.lines().any(|l| ["# ", "## ", "### ", "- ", "> ", "```"].iter().any(|m| l.starts_with(m)));
+    // コードだけを選んでコピーしたとき。
+    let only_code = md.starts_with("```") && md.ends_with("```") && md.matches("```").count() == 2
+        || md.strip_prefix('`').and_then(|m| m.strip_suffix('`')) == Some(plain.trim());
+    escaped && marked || only_code
+}
+
+fn from_html(html: &str) -> Option<String> {
+    let block = ["<p", "<li", "<h1", "<h2", "<h3"].iter().any(|t| html.contains(t));
+    let from_code_editor = !block && (html.contains("white-space: pre") || html.contains("white-space:pre"));
+    let weighted = |h: &str| {
+        ["font-weight:700", "font-weight:bold", "font-weight: 700", "font-weight: bold"]
+            .iter()
+            .any(|t| h.contains(t))
+    };
+    if from_code_editor || !(FORMATTED.iter().any(|t| html.contains(t)) || weighted(html)) {
+        return None;
+    }
+    let md = HtmlToMarkdown::builder()
+        .options(Options {
+            bullet_list_marker: BulletListMarker::Dash,
+            ul_bullet_spacing: 1,
+            ol_number_spacing: 1,
+            ..Options::default()
+        })
+        .skip_tags(vec!["script", "style", "meta", "title", "head"])
+        .add_handler(vec!["b", "strong", "span"], weight)
+        .build()
+        .convert(html)
+        .ok()?;
+    let md = md.trim();
+    (!md.is_empty()).then(|| md.to_owned())
+}
+
+/// 太字かどうかを、タグではなく見た目の指定で決める。Google ドキュメントは全体を細字の `<b>` で包む。
+fn weight(handlers: &dyn Handlers, element: Element) -> Option<HandlerResult> {
+    let css: String = element
+        .attrs
+        .iter()
+        .filter(|a| &*a.name.local == "style")
+        .flat_map(|a| a.value.chars().filter(|c| !c.is_whitespace()))
+        .collect();
+    let weight = css.split(';').filter_map(|d| d.strip_prefix("font-weight:")).next_back();
+    let bold = match weight {
+        Some("bold" | "bolder" | "600" | "700" | "800" | "900") => true,
+        Some(_) => false,
+        None => element.tag != "span",
+    };
+    let inner = handlers.walk_children(element.node);
+    let text = inner.content.trim();
+    if !bold || text.is_empty() || text.contains("\n\n") || (text.starts_with("**") && text.ends_with("**")) {
+        return Some(inner);
+    }
+    let lead = inner.content.len() - inner.content.trim_start().len();
+    Some(format!("{}**{text}**{}", &inner.content[..lead], &inner.content[lead + text.len()..]).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rich_html_becomes_markdown() {
+        let html = "<meta charset='utf-8'><h2>議事録</h2><p><strong>重要</strong>: <a href=\"https://example.com\">資料</a></p><ul><li>一つ</li><li>二つ</li></ul>";
+        assert_eq!(
+            paste_text("議事録", Some(html), false),
+            "## 議事録\n\n**重要**: [資料](https://example.com)\n\n- 一つ\n- 二つ"
+        );
+    }
+
+    #[test]
+    fn html_without_formatting_uses_plain_text() {
+        assert_eq!(
+            paste_text(" plain\n", Some("<meta charset='utf-8'><span>plain</span>"), false),
+            " plain\n"
+        );
+        assert_eq!(paste_text("a", None, false), "a");
+        assert_eq!(paste_text("a", Some("<p></p>"), false), "a");
+    }
+
+    #[test]
+    fn plain_text_that_is_already_markdown_wins() {
+        let plain = "# 題\n- a";
+        assert_eq!(paste_text(plain, Some("<p># 題</p><p>- a</p>"), false), plain);
+        let bold = "これは **太字**";
+        assert_eq!(paste_text(bold, Some("<p>これは **太字**</p>"), false), bold);
+        assert_eq!(
+            paste_text("- a", Some("<ul><li><b>a</b></li></ul>"), false),
+            "- **a**",
+            "書式があれば HTML"
+        );
+    }
+
+    #[test]
+    fn markdown_source_with_a_stray_link_stays_as_written() {
+        let plain = "## 手順\n**重要** x.jp";
+        let html = "<p>## 手順</p><p>**重要** <a href=\"https://x.jp\">x.jp</a></p>";
+        assert_eq!(paste_text(plain, Some(html), false), plain);
+        assert_eq!(paste_text("a = 1\nb", Some("<pre><code>a = 1\nb</code></pre>"), false), "a = 1\nb");
+    }
+
+    #[test]
+    fn code_editor_html_uses_plain_text() {
+        let html = "<meta charset='utf-8'><div style=\"font-family: Menlo;white-space: pre;\"><div><span style=\"color: #0000ff;\">let</span><span> a = 1;</span></div><b>x</b></div>";
+        assert_eq!(paste_text("let a = 1;\n  *p", Some(html), false), "let a = 1;\n  *p");
+    }
+
+    #[test]
+    fn inside_a_code_block_stays_plain() {
+        assert_eq!(paste_text("a", Some("<p><b>a</b></p>"), true), "a");
+    }
+
+    #[test]
+    fn google_docs_wrapper_is_not_bold() {
+        let html = "<meta charset='utf-8'><b style=\"font-weight:normal;\" id=\"docs-internal-guid-1\"><p dir=\"ltr\"><span style=\"font-weight:400\">本文 </span><span style=\"font-weight:700\">強調</span></p><p>次</p></b>";
+        assert_eq!(paste_text("本文 強調\n次", Some(html), false), "本文 **強調**\n\n次");
+    }
+
+    #[test]
+    fn scripts_and_styles_are_dropped() {
+        let html = "<style>p{color:red}</style><script>alert(1)</script><title>t</title><p><b>a</b></p>";
+        assert_eq!(paste_text("a", Some(html), false), "**a**");
+    }
+
+    #[test]
+    fn html_keeps_single_line_breaks() {
+        let html = to_html("一行目\n二行目\n\n次");
+        assert_eq!(html.matches("<br").count(), 1, "{html}");
+        assert_eq!(html.matches("<p>").count(), 2, "{html}");
+        let html = to_html("**太** ~~消~~\n\n- [x] a\n\n|a|\n|-|\n|b|");
+        for tag in ["<strong>太</strong>", "<del>消</del>", "checkbox", "<table>"] {
+            assert!(html.contains(tag), "{tag}: {html}");
+        }
+    }
+
+    #[test]
+    fn raw_html_is_escaped_when_copied() {
+        for src in ["<script>x</script>", "a <img src=x onerror=y> b"] {
+            let html = to_html(src);
+            assert!(html.contains("&lt;") && !html.contains("<script") && !html.contains("<img"), "{html}");
+        }
+        assert!(!to_html("[a](javascript:alert(1))").contains("javascript:"));
+    }
+}
