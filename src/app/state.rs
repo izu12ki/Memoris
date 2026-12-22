@@ -47,6 +47,8 @@ pub struct State {
     pub quitting: bool,
     /// 保存せずに終了すると決めた。
     discard: bool,
+    /// 外で消されたことを受け入れた。離れるときに作り直さない。
+    let_go: bool,
     watch: Option<Watch>,
     config_dir: PathBuf,
 }
@@ -84,6 +86,7 @@ impl State {
             caret_rests: 0.0,
             quitting: false,
             discard: false,
+            let_go: false,
             watch: None,
             config_dir,
         };
@@ -126,7 +129,7 @@ impl State {
 
     /// 今のメモを保存してから切り替える。保存できなければ、内容を失わないよう切り替えない。
     fn switch(&mut self, open: impl FnOnce(&State) -> Result<Document, OpenError>) {
-        self.flush();
+        self.leave();
         if self.is_dirty() {
             return;
         }
@@ -154,6 +157,7 @@ impl State {
         self.edit.focused = true;
         let exists = doc.path.is_file();
         self.doc = Some(doc);
+        self.let_go = false;
         self.follow();
         if exists {
             self.remember();
@@ -197,6 +201,25 @@ impl State {
     pub fn flush(&mut self) {
         self.edit.finish_composition();
         self.save();
+    }
+
+    /// メモを離れる前の保存。外で消されていたら、手元の内容が最後の 1 つかもしれないので作り直す。
+    fn leave(&mut self) {
+        self.edit.finish_composition();
+        self.check_disk();
+        if self.notice == Some(Notice::Deleted)
+            && !self.edit.text.is_empty()
+            && let Some(doc) = &mut self.doc
+        {
+            doc.restore();
+        }
+        self.save();
+    }
+
+    /// 知らせを閉じる。
+    pub fn dismiss(&mut self) {
+        self.let_go |= self.notice == Some(Notice::Deleted);
+        self.notice = None;
     }
 
     pub(super) fn touched(&mut self) {
@@ -283,6 +306,7 @@ impl State {
                     self.reload();
                 }
             }
+            Ok(DiskState::Missing) if self.let_go => {}
             Ok(DiskState::Missing) => self.notice = Some(Notice::Deleted),
             Ok(DiskState::Same) if self.notice == Some(Notice::Deleted) => self.notice = None,
             // 一時的に読めないだけのこともある。保存のときに改めて確かめる。
@@ -331,7 +355,7 @@ impl State {
 
     /// 終了してよいか。保存できない内容があれば、画面で確かめる。
     pub fn may_quit(&mut self) -> bool {
-        self.flush();
+        self.leave();
         self.quitting = self.is_dirty() && !self.discard;
         !self.quitting
     }
@@ -352,12 +376,16 @@ impl State {
                 if matches!(self.notice, Some(Notice::SaveFailed(_) | Notice::Deleted)) {
                     self.notice = None;
                 }
+                self.let_go = false;
                 self.follow();
                 self.remember();
             }
             Ok(SaveOutcome::Conflict { copy }) => {
                 let text = doc.text.clone();
                 self.replace_text(&text);
+                // 知らせを見る前に終了しても、一覧から見つけられるようにする。
+                let _ = self.recent.touch(&copy);
+                self.remember();
                 self.notice = Some(Notice::Conflict(copy));
             }
             Err(e) => {

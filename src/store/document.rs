@@ -96,6 +96,11 @@ impl Document {
         self.encode() != self.disk.as_deref().unwrap_or_default()
     }
 
+    /// 外で消されたファイルを、次の `save` で作り直す。
+    pub fn restore(&mut self) {
+        self.disk = None;
+    }
+
     fn read_disk(&self) -> io::Result<Option<Vec<u8>>> {
         match fs::read(&self.path) {
             Ok(b) => Ok(Some(b)),
@@ -150,14 +155,40 @@ pub(super) fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
     if old.as_ref().is_some_and(fs::Permissions::readonly) {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    let tmp = target.with_file_name(format!(".memo-{}.memo-tmp", std::process::id()));
-    let written = fs::write(&tmp, bytes)
-        .and_then(|()| old.map_or(Ok(()), |p| fs::set_permissions(&tmp, p)))
-        .and_then(|()| fs::rename(&tmp, target));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
+    // 置き換えると、ほかの名前（ハードリンク）とのつながりが切れる。
+    if has_other_names(target) {
+        return write_synced(target, bytes);
     }
-    written
+    let tmp = target.with_file_name(format!(".memo-{}.memo-tmp", std::process::id()));
+    // 写してから中身を入れ替え、Finder のタグ、作成日、権限を引き継ぐ。
+    let copied = if old.is_some() { fs::copy(target, &tmp).map(drop) } else { Ok(()) };
+    let written = copied.and_then(|()| write_synced(&tmp, bytes)).and_then(|()| fs::rename(&tmp, target));
+    let Err(e) = written else { return Ok(()) };
+    let _ = fs::remove_file(&tmp);
+    // フォルダに新しいファイルを作れないだけなら、直接書く。
+    if e.kind() == ErrorKind::PermissionDenied && old.is_some() {
+        write_synced(target, bytes)
+    } else {
+        Err(e)
+    }
+}
+
+/// 停電しても空のファイルが残らないよう、ディスクに届くまで待つ。
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+#[cfg(unix)]
+fn has_other_names(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    fs::metadata(path).is_ok_and(|m| m.nlink() > 1)
+}
+
+#[cfg(not(unix))]
+fn has_other_names(_: &Path) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -307,5 +338,47 @@ mod tests {
         fs::create_dir(&sub).unwrap();
         assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Saved);
         assert_eq!(names(&sub), ["n.md"]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn saving_keeps_tags_and_the_creation_date() {
+        use std::process::Command;
+        let (_dir, path) = file("a");
+        let xattr = |args: &[&str]| Command::new("/usr/bin/xattr").args(args).arg(&path).output().unwrap();
+        // xattr -w は「名前 値 ファイル」の順。
+        assert!(xattr(&["-w", "com.apple.metadata:_kMDItemUserTags", "red"]).status.success());
+        let created = fs::metadata(&path).unwrap().created().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut doc = Document::open(&path).unwrap();
+        doc.text = "ab".into();
+        doc.save(now()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"ab");
+        assert_eq!(xattr(&["-p", "com.apple.metadata:_kMDItemUserTags"]).stdout.trim_ascii(), b"red");
+        let meta = fs::metadata(&path).unwrap();
+        assert_eq!(meta.created().unwrap(), created);
+        assert!(meta.modified().unwrap() > created, "更新日時は新しくなる");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hard_links_and_locked_folders_are_saved_in_place() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (dir, path) = file("a");
+        let other = dir.path().join("other.md");
+        fs::hard_link(&path, &other).unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        doc.text = "b".into();
+        doc.save(now()).unwrap();
+        assert_eq!(fs::read(&other).unwrap(), b"b");
+
+        fs::remove_file(&other).unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        doc.text = "c".into();
+        let saved = doc.save(now());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(saved.unwrap(), SaveOutcome::Saved);
+        assert_eq!(fs::read(&path).unwrap(), b"c");
+        assert_eq!(names(dir.path()), ["t.md"]);
     }
 }

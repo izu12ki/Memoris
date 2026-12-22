@@ -710,3 +710,38 @@ fn the_caret_stops_blinking_when_nothing_happens() {
     ui.wait(0.1);
     assert!(ui.rt.state.caret_blinks());
 }
+
+#[test]
+fn leaving_a_deleted_note_writes_it_back_unless_dismissed() {
+    type Leave = fn(&mut Ui);
+    let ways: [Leave; 2] = [|ui| ui.click("new"), |ui| _ = ui.rt.request_quit(rune::QuitReason::User)];
+    for leave in ways {
+        let mut ui = Ui::with("残る");
+        fs::remove_file(ui.note()).unwrap();
+        leave(&mut ui);
+        assert_eq!(ui.on_disk(), "残る", "気づく前に離れても残す");
+
+        let mut ui = Ui::with("残る");
+        fs::remove_file(ui.note()).unwrap();
+        ui.rt.state.check_disk();
+        ui.rt.window_focus(false);
+        assert!(!ui.note().exists(), "窓を離れただけでは作り直さない");
+        ui.rt.window_focus(true);
+        ui.rt.frame(0.0);
+        ui.click("notice-close");
+        leave(&mut ui);
+        assert!(!ui.note().exists(), "知らせを閉じたら、削除を受け入れる");
+    }
+}
+
+#[test]
+fn a_conflict_copy_made_while_quitting_is_listed() {
+    let mut ui = Ui::with("元");
+    ui.typed("+手元");
+    fs::write(ui.note(), "外").unwrap();
+    ui.rt.request_quit(rune::QuitReason::User);
+    let ui = ui.restart();
+    let entries = ui.rt.state.recent.entries();
+    assert_eq!(entries[0], ui.note());
+    assert_eq!(fs::read_to_string(&entries[1]).unwrap(), "元+手元");
+}

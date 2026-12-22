@@ -4,6 +4,7 @@ use htmd::element_handler::{HandlerResult, Handlers};
 use htmd::options::{BulletListMarker, Options};
 use htmd::{Element, HtmlToMarkdown};
 use pulldown_cmark::{CowStr, Event, Parser, Tag};
+use std::borrow::Cow;
 
 /// これがなければ書式のない貼り付けとみなし、文字をそのまま使う。
 const FORMATTED: [&str; 19] = [
@@ -30,9 +31,9 @@ const FORMATTED: [&str; 19] = [
 
 /// 貼り付けで実際に入れる文字。書式があれば Markdown に直す。
 pub fn paste_text(plain: &str, html: Option<&str>, in_code: bool) -> String {
-    let converted = html.filter(|_| !in_code).and_then(from_html);
+    let converted = html.filter(|_| !in_code).and_then(|html| from_html(&with_header_rows(plain, html)?));
     match converted {
-        Some(md) if !is_source(plain, &md) => md,
+        Some(md) if !is_source(plain, &md) => unescape(&md),
         _ => plain.to_owned(),
     }
 }
@@ -62,6 +63,96 @@ fn safe(url: CowStr) -> CowStr {
     match scheme.as_deref() {
         None | Some("http" | "https" | "mailto") => url,
         Some(_) => "".into(),
+    }
+}
+
+/// 表計算の表には見出しの行がなく、そのままでは表にならない。最初の行を見出しにする。
+/// 1 列だけなら、文字のまま貼るほうがよいので None。
+fn with_header_rows<'a>(plain: &str, html: &'a str) -> Option<Cow<'a, str>> {
+    if !html.contains("<table") || html.contains("<th") {
+        return Some(html.into());
+    }
+    // 画面の配置に使われている表と区別する。セルの区切りは、文字のほうではタブになる。
+    if !plain.contains('\t') {
+        let sheet = html.contains("google-sheets-html-origin") || html.contains("office:excel");
+        return (!sheet).then_some(html.into());
+    }
+    let mut parts = html.split("<table");
+    let mut out = parts.next()?.to_owned();
+    for part in parts {
+        let end = part.find("</tr>").unwrap_or(0);
+        let (first, rest) = part.split_at(end);
+        out += "<table";
+        out += &first.replace("<td", "<th").replace("</td>", "</th>");
+        out += rest;
+    }
+    Some(out.into())
+}
+
+/// 変換で付いた `\` のうち、外しても意味が変わらないものを外す。プロンプトや識別子をそのまま残すため。
+fn unescape(md: &str) -> String {
+    let mut out = String::with_capacity(md.len());
+    let mut fenced = false;
+    for line in md.split_inclusive('\n') {
+        let fence = line.trim_start().starts_with("```");
+        if fence || fenced {
+            fenced ^= fence;
+            out += line;
+        } else {
+            unescape_line(line, &mut out);
+        }
+    }
+    out
+}
+
+fn unescape_line(line: &str, out: &mut String) {
+    let begin = out.len();
+    let mut at = 0;
+    while let Some(c) = line[at..].chars().next() {
+        let rest = &line[at + c.len_utf8()..];
+        if c == '`' {
+            // コードの中の `\` は、もともと書かれていた文字。
+            let ticks = line[at..].len() - line[at..].trim_start_matches('`').len();
+            let mark = &line[at..at + ticks];
+            let end = line[at + ticks..].find(mark).map_or(at + ticks, |n| at + ticks + n + ticks);
+            out.push_str(&line[at..end]);
+            at = end;
+            continue;
+        }
+        let Some(mark) = rest.chars().next().filter(|m| c == '\\' && m.is_ascii_punctuation()) else {
+            out.push(c);
+            at += c.len_utf8();
+            continue;
+        };
+        if needed(&out[begin..], mark, &rest[1..]) {
+            out.push('\\');
+        }
+        out.push(mark);
+        at += 2;
+    }
+}
+
+/// `before` と `after` の間の `mark` に `\` が要るか。迷うものは残す。
+fn needed(before: &str, mark: char, after: &str) -> bool {
+    let next = after.chars().next();
+    let previous = before.chars().next_back();
+    let space = |c: Option<char>| c.is_none_or(char::is_whitespace);
+    // 行の先頭か、引用や箇条書きの記号の直後。
+    let leads = before.chars().all(|c| c.is_whitespace() || "->+*.".contains(c) || c.is_ascii_digit());
+    match mark {
+        '<' => false,
+        '\\' => next.is_some_and(|c| c.is_ascii_punctuation()),
+        '_' => !(previous.is_some_and(char::is_alphanumeric) && next.is_some_and(char::is_alphanumeric)),
+        '*' => leads || !(space(previous) && space(next)),
+        // `[x]` がチェックになる場所と、リンクの文字の中。
+        '[' => leads || previous == Some('['),
+        ']' => next.is_some_and(|c| "(]:".contains(c)),
+        '#' => leads && space(after.trim_start_matches('#').chars().next()),
+        '-' | '+' => leads && (space(next) || next == Some('-')),
+        '.' => leads && space(next),
+        '~' => leads || next == Some('~') || previous == Some('~'),
+        '>' | '=' => leads,
+        _ => true,
     }
 }
 
@@ -212,5 +303,43 @@ mod tests {
             assert!(html.contains("&lt;") && !html.contains("<script") && !html.contains("<img"), "{html}");
         }
         assert!(!to_html("[a](javascript:alert(1))").contains("javascript:"));
+    }
+
+    #[test]
+    fn spreadsheet_cells_become_a_table() {
+        let html = "<google-sheets-html-origin><table><colgroup><col></colgroup><tbody><tr><td>名前</td><td>数</td></tr><tr><td>りんご</td><td>3</td></tr></tbody></table>";
+        let got = paste_text("名前\t数\nりんご\t3", Some(html), false);
+        let rows: Vec<String> = got.lines().map(|l| l.replace(' ', "")).collect();
+        assert_eq!((rows.len(), rows[0].as_str(), rows[2].as_str()), (3, "|名前|数|", "|りんご|3|"), "{got}");
+        let one =
+            "<google-sheets-html-origin><table><tbody><tr><td>a</td></tr><tr><td>b</td></tr></tbody></table>";
+        assert_eq!(paste_text("a\nb", Some(one), false), "a\nb", "1 列なら文字のまま");
+    }
+
+    #[test]
+    fn prose_gets_no_needless_backslashes() {
+        let paste = |inner: &str| paste_text("x", Some(&format!("<p><b>太</b> {inner}</p>")), false);
+        for (html, text) in [
+            ("foo_bar_baz", "foo_bar_baz"),
+            ("2 * 3 * 4 と 2*3", "2 * 3 * 4 と 2\\*3"),
+            ("出典 [1] と [2]。", "出典 [1] と [2]。"),
+            ("&lt;context&gt;", "<context>"),
+            ("C:\\new", "C:\\new"),
+            ("<i>a</i>- b", "*a*- b"),
+        ] {
+            assert_eq!(paste(html), format!("**太** {text}"));
+        }
+        assert_eq!(paste("2*3"), "**太** 2\\*3", "強調になりうるので残す");
+        // 外すと意味が変わるものは残す。
+        assert_eq!(paste("*強くない*"), "**太** \\*強くない\\*");
+        assert_eq!(paste("[a](b)"), "**太** [a\\](b)");
+        let lines = "<p># 見出しではない</p><p>- 項目ではない</p><p>1. 番号ではない</p><p><b>a</b></p>";
+        assert_eq!(
+            paste_text("x", Some(lines), false),
+            "\\# 見出しではない\n\n\\- 項目ではない\n\n1\\. 番号ではない\n\n**a**"
+        );
+        let code = "<p><b>a</b> <code>x\\_y</code></p><pre><code>p\\_q\n</code></pre>";
+        let got = paste_text("x", Some(code), false);
+        assert!(got.contains("`x\\_y`") && got.contains("p\\_q"), "コードは変えない: {got}");
     }
 }

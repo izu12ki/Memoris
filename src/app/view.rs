@@ -186,5 +186,5 @@ fn banner(s: &State, notice: &Notice, dark: bool) -> El {
         .center_y()
         .fill(t.press)
         .child(text(message).font(type_::LABEL).color(t.text).wrap().grow(1.0).min_w(0.0))
-        .child(button("notice-close", w.close, false, dark).on_press(|s: &mut State| s.notice = None))
+        .child(button("notice-close", w.close, false, dark).on_press(State::dismiss))
 }
