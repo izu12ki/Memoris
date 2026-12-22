@@ -15,11 +15,14 @@ pub enum Command {
     Bold,
     Italic,
     ToggleSidebar,
+    Search,
 }
 
 impl Command {
     fn of(ev: &KeyEvent) -> Option<Command> {
-        use Command::{Bold, CopyRich, Italic, New, Open, PastePlain, Settings, Today, ToggleSidebar};
+        use Command::{
+            Bold, CopyRich, Italic, New, Open, PastePlain, Search, Settings, Today, ToggleSidebar,
+        };
         let plain = [
             ('d', Today),
             ('n', New),
@@ -31,7 +34,7 @@ impl Command {
             // 日本語配列では、同じ場所のキーが ¥ になる。
             ('¥', ToggleSidebar),
         ];
-        let shifted = [('c', CopyRich), ('v', PastePlain)];
+        let shifted = [('c', CopyRich), ('v', PastePlain), ('f', Search)];
         let table: &[(char, Command)] = match (ev.mods.alt, ev.mods.shift) {
             (true, _) => return None,
             (_, true) => &shifted,
@@ -53,6 +56,7 @@ impl Command {
             Command::Bold => s.wrap("**"),
             Command::Italic => s.wrap("*"),
             Command::ToggleSidebar => s.toggle_sidebar(),
+            Command::Search => s.start_search(),
         }
     }
 }
@@ -68,7 +72,13 @@ pub fn capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         // Rune の入力欄は Esc でフォーカスを外し、続きの入力が失われる。
-        None => ev.key == Key::Escape && s.takes_key(ev),
+        None if ev.key != Key::Escape || !s.takes_key(ev) => false,
+        None => {
+            if s.find.is_on() || s.find.query.focused {
+                s.end_search();
+            }
+            true
+        }
     }
 }
 
@@ -90,6 +100,7 @@ pub fn menus(app: App<State>, lang: Lang) -> App<State> {
         .menu_item(item(w.menu_file, w.open, "mod+o", |s, tx| Command::Open.run(s, tx)))
         .menu_item(item(w.menu_file, w.choose_folder, "", |s, tx| Command::ChooseFolder.run(s, tx)))
         .menu_item(item(w.menu_file, w.settings, "mod+,", |s, tx| Command::Settings.run(s, tx)))
+        .menu_item(item(w.menu_view, w.search, "mod+shift+f", |s, tx| Command::Search.run(s, tx)))
         .menu_item(item(w.menu_view, w.toggle_sidebar, "mod+\\", |s, tx| Command::ToggleSidebar.run(s, tx)))
         .menu_item(item(w.menu_format, w.bold, "mod+b", |s, tx| Command::Bold.run(s, tx)))
         .menu_item(item(w.menu_format, w.italic, "mod+i", |s, tx| Command::Italic.run(s, tx)))

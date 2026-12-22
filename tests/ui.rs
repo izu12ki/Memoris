@@ -932,7 +932,7 @@ fn the_sidebar_also_toggles_with_the_yen_key() {
 fn nothing_sits_under_the_window_buttons() {
     let Ui { rt, dir } = Ui::with("a");
     drop(rt);
-    let mut ui = Ui::sized(dir, "ja-JP", (420.0, 280.0));
+    let mut ui = Ui::sized(dir, "ja-JP", (420.0, 360.0));
     fs::create_dir(ui.dir.path().join("cfg/pinned.txt")).unwrap();
     ui.click("pin-recent-0");
     assert!(ui.has("notice"));
@@ -956,4 +956,183 @@ fn nothing_sits_under_the_window_buttons() {
     }
     let (toggle, notice) = (ui.rect("toggle-sidebar"), ui.rect("notice"));
     assert!(toggle[1] + toggle[3] <= notice[1], "知らせは、開閉のボタンの下に出す");
+}
+
+// ---- 横断検索 ----
+
+impl Ui {
+    /// ⇧⌘F で検索欄に入り、`query` を入力して、結果が落ち着くまで待つ。
+    fn search(&mut self, query: &str) {
+        self.shift_command('f');
+        self.typed(query);
+        self.settle();
+    }
+    /// 検索は別のスレッドで動くので、実際の時間で待つ。
+    fn wait_until(&mut self, what: &str, done: impl Fn(&Ui) -> bool) {
+        let start = std::time::Instant::now();
+        while !done(self) {
+            assert!(start.elapsed().as_secs() < 5, "{what} を待ちきれない: {}", self.shown());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.rt.frame(0.005);
+        }
+    }
+    fn settle(&mut self) {
+        self.rt.frame(0.0);
+        self.wait_until("検索", |ui| !ui.rt.state.find.is_busy());
+        self.rt.frame(0.0);
+    }
+    fn selected(&self) -> &str {
+        let edit = &self.rt.state.edit;
+        &edit.text[edit.anchor.min(edit.focus)..edit.anchor.max(edit.focus)]
+    }
+}
+
+#[test]
+fn search_finds_text_across_notes_and_jumps_to_it() {
+    let mut ui = Ui::with("いまのメモ");
+    let far = ui.notes().join("daily/b.md");
+    fs::create_dir(ui.notes().join("daily")).unwrap();
+    fs::write(&far, format!("# 遠いメモ\n{}ここに合言葉がある\n{}", "行\n".repeat(199), "行\n".repeat(100)))
+        .unwrap();
+    ui.shift_command('f');
+    assert_eq!(ui.focused().as_deref(), Some("search"));
+    ui.typed("合言葉");
+    ui.settle();
+    assert!(ui.has("hit-0") && !ui.has("hit-1") && !ui.has("recent-0"));
+    assert!(ui.shown().contains("遠いメモ") && ui.shown().contains("ここに合言葉がある"));
+    assert_eq!(ui.text(), "いまのメモ", "検索の文字は本文に入らない");
+
+    ui.click("hit-0");
+    ui.wait(0.5);
+    assert_eq!(ui.open_file(), far);
+    assert_eq!(ui.selected(), "合言葉");
+    assert_eq!(ui.focused().as_deref(), Some("editor"));
+    let y = ui.rect("editor")[1] + 200.0 * 27.0;
+    assert!((36.0..590.0).contains(&y), "見える位置まで動く: {y}");
+    assert!(ui.has("hit-0"), "続けてほかの結果も見られる");
+    ui.key(Key::Escape);
+    assert!(ui.has("recent-0") && !ui.has("hit-0"), "本文からの Esc でも一覧に戻る");
+}
+
+#[test]
+fn search_reveals_a_match_in_the_open_note() {
+    let mut ui = Ui::with(&format!("{}合言葉\n", "行\n".repeat(200)));
+    ui.rt.state.edit.set_selection(0, 0);
+    ui.search("合言葉");
+    ui.click("hit-0");
+    ui.wait(0.5);
+    let y = ui.rect("editor")[1] + 200.0 * 27.0;
+    assert!((36.0..590.0).contains(&y), "{y}");
+    ui.typed("鍵");
+    assert!(ui.text().ends_with("行\n鍵\n"), "選んだ語を書き換えられる");
+}
+
+#[test]
+fn search_sees_what_was_just_typed() {
+    let mut ui = Ui::with("a");
+    ui.typed("いま書いた合言葉");
+    ui.search("合言葉");
+    assert!(ui.has("hit-0"), "{}", ui.shown());
+}
+
+#[test]
+fn search_says_when_nothing_is_found() {
+    let mut ui = Ui::with("a");
+    ui.search("どこにもない");
+    assert!(ui.shown().contains("見つかりません"));
+}
+
+#[test]
+fn search_opens_a_closed_sidebar() {
+    let mut ui = Ui::with("a");
+    ui.command('\\');
+    ui.shift_command('f');
+    assert!(ui.has("side"));
+    assert_eq!(ui.focused().as_deref(), Some("search"));
+}
+
+#[test]
+fn escape_leaves_the_search() {
+    let mut ui = Ui::with("a");
+    ui.search("a");
+    assert!(ui.has("hit-0"));
+    ui.key(Key::Escape);
+    assert!(ui.has("recent-0") && !ui.has("hit-0"));
+    assert_eq!(ui.focused().as_deref(), Some("editor"));
+    ui.typed("b");
+    assert_eq!(ui.text(), "ab");
+}
+
+#[test]
+fn composing_in_the_search_box_goes_to_the_input_method() {
+    let mut ui = Ui::with("合言葉");
+    ui.shift_command('f');
+    ui.composing("合言葉");
+    ui.wait(0.3);
+    assert!(ui.has("recent-0") && !ui.has("hit-0"), "確定するまで検索しない");
+    ui.key(Key::Enter);
+    ui.key(Key::Escape);
+    assert_eq!(ui.focused().as_deref(), Some("search"));
+    ui.typed("合言葉");
+    ui.settle();
+    assert!(ui.has("hit-0"));
+    assert_eq!(ui.text(), "合言葉");
+}
+
+#[test]
+fn only_the_last_query_counts_in_a_search() {
+    let mut ui = Ui::with("い\nいろ");
+    ui.shift_command('f');
+    ui.typed("い");
+    ui.typed("ろ");
+    ui.settle();
+    assert!(ui.has("hit-0") && !ui.has("hit-1"));
+}
+
+#[test]
+fn a_search_hit_that_moved_or_vanished_still_opens() {
+    let mut ui = Ui::with("a");
+    let b = ui.notes().join("b.md");
+    fs::write(&b, "一\n合言葉\n").unwrap();
+    ui.search("合言葉");
+    fs::write(&b, "一\n二\n三\n合言葉\n").unwrap();
+    ui.click("hit-0");
+    assert_eq!((ui.selected(), ui.rt.state.edit.anchor), ("合言葉", "一\n二\n三\n".len()));
+
+    ui.open(&ui.note());
+    fs::write(&b, "短い").unwrap();
+    ui.click("hit-0");
+    assert_eq!(ui.open_file(), b);
+    assert_eq!((ui.selected(), ui.rt.state.edit.focus), ("", 0));
+
+    ui.open(&ui.note());
+    fs::remove_file(&b).unwrap();
+    ui.click("hit-0");
+    assert!(matches!(ui.rt.state.notice, Some(Notice::OpenFailed(_))));
+    assert_eq!(ui.text(), "a");
+}
+
+#[test]
+fn body_commands_do_not_touch_the_note_while_searching() {
+    let mut ui = Ui::with("a");
+    ui.shift_command('f');
+    ui.command('b');
+    ui.command('i');
+    assert_eq!(ui.text(), "a");
+    ui.shift_command('v');
+    let asked = ui.rt.take_clipboard_read_requests();
+    ui.rt.complete_clipboard_read(asked[0].id, ClipboardContent::new("合言葉\n"));
+    ui.rt.frame(0.0);
+    assert_eq!(ui.text(), "a");
+    assert_eq!(ui.rt.state.find.query.text, "合言葉");
+}
+
+#[test]
+fn an_idle_search_asks_for_no_more_frames() {
+    let mut ui = Ui::with("a");
+    ui.search("a");
+    ui.wait(6.0);
+    assert!(!ui.rt.state.caret_blinks());
+    assert_eq!(ui.rt.state.next_save(), None);
+    assert!(!ui.rt.state.find.is_busy());
 }

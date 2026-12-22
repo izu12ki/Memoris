@@ -1,5 +1,6 @@
 //! Rune の画面。
 mod editor;
+mod find;
 mod keys;
 mod sidebar;
 mod state;
@@ -20,9 +21,9 @@ pub fn app(state: State) -> App<State> {
     let spec =
         AppSpec::new("memo", (900.0, 640.0), || unreachable!("init below supplies the state"), view::view);
     let app = App::new(AppSpec {
-        min_size: Some((420.0, 280.0)),
+        min_size: Some((420.0, 360.0)),
         poll: Some(State::tick),
-        setup: Some(|s, wake| s.start_watching(move || wake())),
+        setup: Some(|s, wake| s.start_watching(wake)),
         ..spec
     });
     keys::menus(app, state.lang)

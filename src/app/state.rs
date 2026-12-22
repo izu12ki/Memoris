@@ -1,9 +1,10 @@
 //! アプリの状態と、メモの切り替え。
+use super::find::Find;
 use super::watch::Watch;
 use crate::i18n::{Lang, Words};
 use crate::store::{self, Autosave, Config, DiskState, Document, OpenError, Pins, Recent, SaveOutcome};
 use chrono::{NaiveDate, NaiveDateTime};
-use rune::{FileDialogOptions, TextEdit, Tx};
+use rune::{FileDialogOptions, TextEdit, Tx, Waker};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fs, io};
@@ -54,6 +55,7 @@ pub struct State {
     /// 外で消されたことを受け入れた。離れるときに作り直さない。
     let_go: bool,
     pub sidebar_open: bool,
+    pub find: Find,
     watch: Option<Watch>,
     config_dir: PathBuf,
 }
@@ -99,6 +101,7 @@ impl State {
             discard: false,
             let_go: false,
             sidebar_open: !config_dir.join(CLOSED).exists(),
+            find: Find::default(),
             watch: None,
             config_dir,
         };
@@ -148,7 +151,7 @@ impl State {
         match open(self) {
             // もう開いているなら、キャレットと取り消しの履歴を残す。
             Ok(doc) if self.doc.as_ref().is_some_and(|d| d.path == doc.path && d.text == doc.text) => {
-                self.edit.focused = true;
+                self.focus_editor();
             }
             Ok(doc) => {
                 // 控えを残した知らせは、読んで閉じるまで出しておく。
@@ -165,22 +168,30 @@ impl State {
         }
     }
 
+    /// 続きを本文に書けるようにする。
+    pub(super) fn focus_editor(&mut self) {
+        self.edit.focused = true;
+        self.find.query.focused = false;
+    }
+
     fn show(&mut self, mut doc: Document) {
         doc.conflict_label = self.words().conflict_label;
         self.edit = TextEdit::new(doc.text.clone());
         self.edit.set_selection(doc.text.len(), doc.text.len());
-        self.edit.focused = true;
+        self.focus_editor();
         let exists = doc.path.is_file();
         self.doc = Some(doc);
         self.let_go = false;
+        self.find.jumped = None;
         self.follow();
         if exists {
             self.remember();
         }
     }
 
-    pub fn start_watching(&mut self, wake: impl Fn() + Send + 'static) {
-        self.watch = Some(Watch::new(wake));
+    pub fn start_watching(&mut self, wake: Waker) {
+        self.find.set_waker(wake.clone());
+        self.watch = Some(Watch::new(move || wake()));
         self.follow();
     }
 
@@ -236,7 +247,7 @@ impl State {
         } else {
             fs::create_dir_all(&self.config_dir).and_then(|()| fs::write(mark, ""))
         };
-        self.edit.focused = true;
+        self.focus_editor();
     }
 
     pub fn toggle_pin(&mut self, path: &Path) {
@@ -297,6 +308,7 @@ impl State {
     }
 
     pub(super) fn touched(&mut self) {
+        self.find.jumped = None;
         self.touched = true;
         self.stirred = true;
     }
@@ -321,7 +333,10 @@ impl State {
         if std::mem::take(&mut self.stirred) {
             self.caret_rests = clock + CARET_REST;
         }
-        let redraw = self.keep_in_sync(clock, tx);
+        let mut redraw = self.keep_in_sync(clock, tx);
+        // 変換の確定は、知らせなしに起きることもある。
+        self.look(false);
+        redraw |= self.take_found();
         let rests = self.caret_blinks().then_some(self.caret_rests);
         // 過ぎた時刻は、変換が終わるのを待っている保存。次の入力で起きる。
         let next = self.next_save().into_iter().chain(rests).filter(|&t| t > clock).reduce(f64::min);
@@ -427,7 +442,7 @@ impl State {
     pub fn keep_editing(&mut self, tx: &mut Tx) {
         self.quitting = false;
         tx.cancel_quit();
-        self.edit.focused = true;
+        self.focus_editor();
     }
 
     /// 終了してよいか。保存できない内容があれば、画面で確かめる。
@@ -475,6 +490,7 @@ impl State {
     pub fn use_folder(&mut self, folder: &Path) {
         let written = Config::set_folder(&self.config_dir.join("config.toml"), folder);
         self.config.folder = Some(folder.to_owned());
+        self.end_search();
         self.new_note(now());
         if let Err(e) = written {
             self.notice = Some(Notice::ConfigError(e.to_string()));

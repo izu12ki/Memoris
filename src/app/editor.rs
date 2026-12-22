@@ -2,7 +2,9 @@
 use super::state::State;
 use crate::markdown::{self, Edit, Style};
 use rune::tok;
-use rune::{ClipboardContent, El, InputPress, Key, KeyEvent, LineFill, Span, TextStyle, Tx, text_input};
+use rune::{
+    ClipboardContent, El, InputPress, Key, KeyEvent, LineFill, Span, TextHighlight, TextStyle, Tx, text_input,
+};
 use std::ops::Range;
 
 const HEADING: [f32; 6] = [28.0, 23.0, 20.0, 18.0, 17.0, 16.0];
@@ -57,6 +59,9 @@ pub fn editor(s: &State, dark: bool) -> El {
         .strikes(strikes)
         .line_fills(fills)
         .conceal(hidden)
+        .text_highlights(
+            s.find.jumped.clone().map(|r| TextHighlight::new(r, accent.alpha(0.25)).key("found")),
+        )
         .on_edit(|s: &mut State| &mut s.edit)
         .on_input_change(|s: &mut State, _| s.touched())
         // キャレットの行が変わったら、記号の表示を変えるために描き直す。
@@ -92,6 +97,7 @@ impl State {
         plain
             && !self.quitting
             && !self.edit.is_composing()
+            && !self.find.query.is_composing()
             && matches!(ev.key, Key::Escape | Key::Enter | Key::Tab)
     }
 
@@ -131,7 +137,11 @@ impl State {
 
     pub fn paste_plain(&mut self, tx: &mut Tx) {
         tx.read_clipboard(|s: &mut State, content, _| {
-            if s.doc.is_some() {
+            if s.find.query.focused {
+                let words: Vec<&str> = content.text().split_whitespace().collect();
+                s.find.query.insert(&words.join(" "));
+                s.look(false);
+            } else if s.doc.is_some() {
                 s.insert(content.text());
             }
         });
@@ -152,7 +162,7 @@ impl State {
     }
 
     pub fn wrap(&mut self, mark: &str) {
-        if self.doc.is_some() {
+        if self.doc.is_some() && !self.find.query.focused {
             self.apply(markdown::wrap(&self.edit.text, self.selection(), mark));
         }
     }

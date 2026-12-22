@@ -2,10 +2,12 @@
 use super::keys::Command;
 use super::state::State;
 use rune::tok::{self, type_};
-use rune::{Color, El, Icon, ScrollSpec, Tx, col, icon, row, text};
+use rune::{Color, El, Icon, ScrollSpec, Span, Tx, col, icon, rich, row, text, text_input};
+use std::ops::Range;
 use std::path::PathBuf;
 
 const COMMAND: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+const SEARCH_KEY: &str = if cfg!(target_os = "macos") { "⇧⌘F" } else { "Ctrl+Shift+F" };
 
 /// 上端の帯の高さ。
 const BAR: f32 = 36.0;
@@ -73,20 +75,84 @@ pub fn sidebar(s: &State, inset: f32, dark: bool) -> El {
             .w_full()
             .on_press(move |s: &mut State, tx: &mut Tx| command.run(s, tx))
     };
-    let body = col()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .px(12.0)
-        .pb(12.0)
-        .gap(2.0)
-        .child(command("today", w.today, "D", Command::Today))
-        .child(command("new", w.new_note, "N", Command::New))
-        .child(command("open", w.open, "O", Command::Open))
-        .child(lists(s, dark))
-        .child(command("folder", w.choose_folder, "", Command::ChooseFolder))
-        .child(command("settings", w.settings, "", Command::Settings));
+    let mut body = col().w_full().grow(1.0).min_h(0.0).px(12.0).pb(12.0).gap(2.0).child(search_box(s, dark));
+    body = if s.find.is_on() {
+        body.child(hits(s, dark))
+    } else {
+        body.child(command("today", w.today, "D", Command::Today))
+            .child(command("new", w.new_note, "N", Command::New))
+            .child(command("open", w.open, "O", Command::Open))
+            .child(lists(s, dark))
+            .child(command("folder", w.choose_folder, "", Command::ChooseFolder))
+            .child(command("settings", w.settings, "", Command::Settings))
+    };
     col().key("side").w(210.0).h_full().fill(t.card).child(bar(s, Some(inset), dark)).child(body)
+}
+
+fn search_box(s: &State, dark: bool) -> El {
+    let (t, w) = (tok::theme(dark), s.words());
+    let field = text_input(&s.find.query, type_::LABEL)
+        .key("search")
+        .label(w.search)
+        .single_line()
+        .placeholder(format!("{}  {SEARCH_KEY}", w.search), t.text_secondary)
+        .color(t.text)
+        .grow(1.0)
+        .min_w(0.0)
+        .on_edit(|s: &mut State| &mut s.find.query)
+        .on_input_change(|s: &mut State, _| {
+            s.stirred();
+            s.look(false);
+        })
+        .on_input_selection(|s: &mut State, _| s.stirred())
+        .on_submit(|s: &mut State, tx: &mut Tx| s.open_first_hit(tx))
+        .caret_blink(s.caret_blinks());
+    row().w_full().h(30.0).px(10.0).mb(6.0).center_y().radius(6.0).fill(t.text.alpha(0.06)).child(field)
+}
+
+/// 検索の結果。同じメモの行は、題名の下にまとめる。
+fn hits(s: &State, dark: bool) -> El {
+    let (t, w) = (tok::theme(dark), s.words());
+    let mut list = col().key("hits").w_full().grow(1.0).min_h(0.0).gap(2.0).scroll(ScrollSpec::default());
+    let Some(found) = &s.find.found else { return list };
+    let note = |message: &str| {
+        text(message.to_owned()).font(type_::LABEL).color(t.text_secondary).wrap().px(10.0).py(8.0)
+    };
+    if found.hits.is_empty() {
+        return list.child(note(w.no_hits));
+    }
+    let mut last = None;
+    for (n, hit) in found.hits.iter().enumerate() {
+        let mut item = col()
+            .key(format!("hit-{n}"))
+            .role("button")
+            .w_full()
+            .px(10.0)
+            .py(5.0)
+            .gap(3.0)
+            .radius(6.0)
+            .hover(t.hover)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.open_hit(n, tx));
+        if last.replace(&hit.path) != Some(&hit.path) {
+            item = item.child(text(hit.title.clone()).font(type_::LABEL).color(t.text).max_lines(1));
+        }
+        let (line, at) = excerpt(&hit.text, &hit.range);
+        let mark = Span::new(at.start, at.end).color(t.text).bold();
+        let line = rich(line, vec![mark]).font(type_::LABEL).color(t.text_secondary).max_lines(1);
+        list = list.child(item.child(line));
+    }
+    if found.more { list.child(note(w.more_hits)) } else { list }
+}
+
+/// 狭い一覧でも見つかった語が見えるよう、行の途中から切り出す。
+fn excerpt(line: &str, at: &Range<usize>) -> (String, Range<usize>) {
+    let indent = line.len() - line.trim_start().len();
+    let near = line[..at.start].char_indices().rev().nth(5).map_or(0, |(i, _)| i);
+    let from = near.max(indent).min(at.start);
+    let to = line[at.end..].char_indices().nth(60).map_or(line.len(), |(i, _)| at.end + i);
+    let head = if from > indent { "…" } else { "" };
+    let shift = |i: usize| i - from + head.len();
+    (format!("{head}{}", &line[from..to]), shift(at.start)..shift(at.end))
 }
 
 /// ピン留めと、最近開いたファイル。
@@ -136,4 +202,26 @@ fn note_row(s: &State, kind: &str, n: usize, (path, title): &(PathBuf, String), 
                 .child(mark)
                 .on_press(move |s: &mut State| s.toggle_pin(&pin)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excerpt_keeps_the_match_in_view() {
+        for (line, word, want) in [
+            ("短い検索の行", "検索", "短い検索の行"),
+            ("    字下げの検索", "検索", "字下げの検索"),
+            ("ここまでがとても長い前置きで、検索が後ろにある", "検索", "…い前置きで、検索が後ろにある"),
+            ("  a", " ", "  a"),
+        ] {
+            let at = line.find(word).unwrap();
+            let (got, range) = excerpt(line, &(at..at + word.len()));
+            assert_eq!(got, want);
+            assert_eq!(&got[range], word);
+        }
+        let long = format!("検索{}", "あ".repeat(5000));
+        assert_eq!(excerpt(&long, &(0..6)).0.chars().count(), 62);
+    }
 }
