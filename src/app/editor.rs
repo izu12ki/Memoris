@@ -2,7 +2,7 @@
 use super::state::State;
 use crate::markdown::{self, Edit, Style};
 use rune::tok;
-use rune::{El, InputPress, Key, KeyEvent, LineFill, Span, TextStyle, Tx, text_input};
+use rune::{ClipboardContent, El, InputPress, Key, KeyEvent, LineFill, Span, TextStyle, Tx, text_input};
 use std::ops::Range;
 
 const HEADING: [f32; 6] = [28.0, 23.0, 20.0, 18.0, 17.0, 16.0];
@@ -62,7 +62,8 @@ pub fn editor(s: &State, dark: bool) -> El {
         // キャレットの行が変わったら、記号の表示を変えるために描き直す。
         .on_input_selection(|_: &mut State, _| {})
         .on_input_key(|s: &mut State, ev, _: &mut Tx| s.edit_key(ev))
-        .on_input_press(|s: &mut State, press, _: &mut Tx| s.press(press))
+        .on_input_press(|s: &mut State, press, tx: &mut Tx| s.press(press, tx))
+        .on_input_paste(|s: &mut State, content, _: &mut Tx| s.paste(content))
 }
 
 /// 等幅にする範囲。日本語などは字間が空いてしまうため、ASCII の部分だけにする。
@@ -81,8 +82,7 @@ fn mono(text: &str, r: Range<usize>) -> Vec<Span> {
 
 impl State {
     pub fn styled(&self) -> markdown::Styled {
-        let (a, b) = (self.edit.anchor, self.edit.focus);
-        markdown::style(&self.edit.text, a.min(b)..a.max(b))
+        markdown::style(&self.edit.text, self.selection())
     }
 
     /// アプリが先に受けるキーか。変換中は、どれも日本語入力に渡す。
@@ -95,14 +95,57 @@ impl State {
         if !self.takes_key(ev) || self.edit.secondary_carets().next().is_some() {
             return false;
         }
-        let (a, b) = (self.edit.anchor, self.edit.focus);
-        let selection = a.min(b)..a.max(b);
+        let selection = self.selection();
         let edit = match ev.key {
             Key::Enter if !ev.mods.shift => markdown::enter(&self.edit.text, selection),
             Key::Tab => Some(markdown::indent(&self.edit.text, selection, ev.mods.shift)),
             _ => None,
         };
         edit.map(|e| self.apply(e)).is_some()
+    }
+
+    fn selection(&self) -> Range<usize> {
+        let (a, b) = (self.edit.anchor, self.edit.focus);
+        a.min(b)..a.max(b)
+    }
+
+    /// 書式つきなら Markdown に直して入れる。文字がないもの（画像など）は入力欄に任せる。
+    fn paste(&mut self, content: &ClipboardContent) -> bool {
+        let in_code = markdown::in_code_block(&self.edit.text, self.selection().start);
+        self.insert(&markdown::paste_text(content.text(), content.html(), in_code))
+    }
+
+    fn insert(&mut self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        self.edit.finish_composition();
+        self.edit.undo_group(|edit| edit.insert(text));
+        self.touched();
+        true
+    }
+
+    pub fn paste_plain(&mut self, tx: &mut Tx) {
+        tx.read_clipboard(|s: &mut State, content, _| {
+            if s.doc.is_some() {
+                s.insert(content.text());
+            }
+        });
+    }
+
+    /// 選んだ範囲を、Markdown の文字と HTML の両方で渡す。選んでいなければ全文。
+    pub fn copy_rich(&self, tx: &mut Tx) {
+        let range = self.selection();
+        let source = if range.is_empty() { self.edit.text.as_str() } else { &self.edit.text[range] };
+        if !source.is_empty() {
+            tx.copy_rich(ClipboardContent::new(source).with_html(markdown::to_html(source)));
+        }
+    }
+
+    pub fn wrap(&mut self, mark: &str) {
+        if self.doc.is_some() {
+            self.apply(markdown::wrap(&self.edit.text, self.selection(), mark));
+        }
     }
 
     /// 1 回の取り消しで戻る編集。
@@ -116,8 +159,12 @@ impl State {
     }
 
     /// true なら、キャレットを動かさない。
-    fn press(&mut self, press: &InputPress) -> bool {
+    fn press(&mut self, press: &InputPress, tx: &mut Tx) -> bool {
         let Some(at) = press.glyph_offset() else { return false };
+        if press.mods().cmd {
+            // 開いてよい種類のリンクだけ。開けなくても編集には影響しない。
+            return markdown::link_at(&self.edit.text, at).is_some_and(|url| tx.open_url(url).is_ok());
+        }
         let Some(e) = markdown::toggle_task(&self.edit.text, at) else { return false };
         self.edit.finish_composition();
         let (anchor, focus) = (self.edit.anchor, self.edit.focus);

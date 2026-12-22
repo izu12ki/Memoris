@@ -1,7 +1,7 @@
 //! 窓を出さずに、画面とキー入力を通して確かめる。
 use memo::app::{self, Notice, State};
 use memo::store::Config;
-use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
+use rune::{ClipboardContent, Env, Ime, Key, KeyEvent, Mods, Runtime};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -406,4 +406,97 @@ fn typing_cost() {
     ms.sort_by(f64::total_cmp);
     println!("1,000 行での 1 文字: 中央値 {:.1} ms、最大 {:.1} ms", ms[20], ms[39]);
     assert!(ms[20] <= 4.0);
+}
+
+// ---- 貼り付け、コピー、リンク ----
+
+fn rich() -> ClipboardContent {
+    ClipboardContent::new("重要").with_html("<p><b>重要</b></p>")
+}
+
+#[test]
+fn rich_paste_arrives_as_markdown() {
+    let mut ui = Ui::with("");
+    ui.rt.paste_content(rich());
+    ui.rt.frame(0.0);
+    assert_eq!(ui.text(), "**重要**");
+    ui.command('z');
+    assert_eq!(ui.text(), "", "1 回の取り消しで消える");
+    ui.rt.paste_content(rich());
+    ui.wait(0.4);
+    assert_eq!(ui.on_disk(), "**重要**");
+}
+
+#[test]
+fn paste_replaces_the_selection_and_stays_plain_in_code() {
+    let mut ui = Ui::with("```\nx\n```");
+    ui.rt.state.edit.set_selection(4, 5);
+    ui.rt.paste_content(rich());
+    ui.rt.frame(0.0);
+    assert_eq!(ui.text(), "```\n重要\n```");
+}
+
+#[test]
+fn plain_paste_shortcut_ignores_html() {
+    let mut ui = Ui::with("");
+    ui.shift_command('v');
+    let asked = ui.rt.take_clipboard_read_requests();
+    assert_eq!(asked.len(), 1);
+    ui.rt.complete_clipboard_read(asked[0].id, rich());
+    ui.rt.frame(0.0);
+    assert_eq!(ui.text(), "重要");
+}
+
+#[test]
+fn copy_is_markdown_only() {
+    let mut ui = Ui::with("**太字**");
+    ui.command('a');
+    ui.command('c');
+    let copied = ui.rt.take_copy_request().unwrap();
+    assert_eq!((copied.content().text(), copied.content().html()), ("**太字**", None));
+}
+
+#[test]
+fn rich_copy_offers_both_forms() {
+    let mut ui = Ui::with("**太字** と普通");
+    ui.shift_command('c');
+    let all = ui.rt.take_copy_request().unwrap();
+    assert_eq!(all.content().text(), "**太字** と普通");
+    ui.rt.state.edit.set_selection(0, "**太字**".len());
+    ui.shift_command('c');
+    let part = ui.rt.take_copy_request().unwrap();
+    assert_eq!(part.content().text(), "**太字**");
+    assert!(part.content().html().unwrap().contains("<strong>太字</strong>"));
+}
+
+#[test]
+fn bold_and_italic_shortcuts() {
+    let mut ui = Ui::with("語");
+    ui.command('a');
+    ui.command('b');
+    assert_eq!(ui.text(), "**語**");
+    ui.command('b');
+    assert_eq!(ui.text(), "語");
+    ui.command('i');
+    assert_eq!(ui.text(), "*語*");
+}
+
+#[test]
+fn modified_click_opens_only_safe_links() {
+    let src = "[リンク](https://example.com)\n[危険](file:///etc/passwd)\n";
+    let mut ui = Ui::with(src);
+    let r = ui.rect("editor");
+    let mut click = |line: f32, held: bool| {
+        ui.rt.physical_input(rune::PhysicalInput::Modifiers(Mods { cmd: held, ..Mods::default() }));
+        ui.click_at(r[0] + 20.0, r[1] + 13.0 + 27.0 * line);
+        ui.rt.physical_input(rune::PhysicalInput::Modifiers(Mods::default()));
+        let caret = ui.rt.state.edit.focus;
+        ui.rt.state.edit.set_selection(src.len(), src.len());
+        ui.wait(0.6);
+        (ui.rt.take_url_requests(), caret)
+    };
+    assert_eq!(click(0.0, true), (vec!["https://example.com".to_owned()], src.len()));
+    let (urls, caret) = click(0.0, false);
+    assert!(urls.is_empty() && caret < 12, "普通のクリックはキャレットだけ動かす: {caret}");
+    assert!(click(1.0, true).0.is_empty());
 }

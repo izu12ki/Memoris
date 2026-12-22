@@ -10,16 +10,23 @@ pub enum Command {
     Open,
     ChooseFolder,
     Settings,
+    CopyRich,
+    PastePlain,
+    Bold,
+    Italic,
 }
 
 impl Command {
     fn of(ev: &KeyEvent) -> Option<Command> {
-        if ev.mods.alt || ev.mods.shift {
-            return None;
-        }
-        [('d', Command::Today), ('n', Command::New), ('o', Command::Open), (',', Command::Settings)]
-            .into_iter()
-            .find_map(|(c, command)| ev.is_command(c).then_some(command))
+        use Command::{Bold, CopyRich, Italic, New, Open, PastePlain, Settings, Today};
+        let plain = [('d', Today), ('n', New), ('o', Open), (',', Settings), ('b', Bold), ('i', Italic)];
+        let shifted = [('c', CopyRich), ('v', PastePlain)];
+        let table: &[(char, Command)] = match (ev.mods.alt, ev.mods.shift) {
+            (true, _) => return None,
+            (_, true) => &shifted,
+            _ => &plain,
+        };
+        table.iter().find_map(|&(c, command)| ev.is_command(c).then_some(command))
     }
 
     pub fn run(self, s: &mut State, tx: &mut Tx) {
@@ -30,6 +37,10 @@ impl Command {
             Command::Open => s.ask_for_file(tx),
             Command::ChooseFolder => s.ask_for_folder(tx),
             Command::Settings => s.open_settings(tx),
+            Command::CopyRich => s.copy_rich(tx),
+            Command::PastePlain => s.paste_plain(tx),
+            Command::Bold => s.wrap("**"),
+            Command::Italic => s.wrap("*"),
         }
     }
 }
@@ -64,4 +75,8 @@ pub fn menus(app: App<State>, lang: Lang) -> App<State> {
         .menu_item(item(w.menu_file, w.open, "mod+o", |s, tx| Command::Open.run(s, tx)))
         .menu_item(item(w.menu_file, w.choose_folder, "", |s, tx| Command::ChooseFolder.run(s, tx)))
         .menu_item(item(w.menu_file, w.settings, "mod+,", |s, tx| Command::Settings.run(s, tx)))
+        .menu_item(item(w.menu_format, w.bold, "mod+b", |s, tx| Command::Bold.run(s, tx)))
+        .menu_item(item(w.menu_format, w.italic, "mod+i", |s, tx| Command::Italic.run(s, tx)))
+        .menu_item(item(w.menu_format, w.copy_rich, "mod+shift+c", |s, tx| Command::CopyRich.run(s, tx)))
+        .menu_item(item(w.menu_format, w.paste_plain, "mod+shift+v", |s, tx| Command::PastePlain.run(s, tx)))
 }
