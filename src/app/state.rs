@@ -532,6 +532,13 @@ impl State {
         });
     }
 
+    /// ファイルを選んだ状態で、Finder などに表示する。
+    pub fn reveal(&mut self, path: &Path, tx: &mut Tx) {
+        if let Err(e) = tx.reveal_path(path) {
+            self.notice = Some(Notice::OpenFailed(format!("{e:?}")));
+        }
+    }
+
     /// 設定ファイルを、ふだん使っているエディタで開く。なければ説明つきで作る。
     pub fn open_settings(&mut self, tx: &mut Tx) {
         let file = self.config_dir.join("config.toml");

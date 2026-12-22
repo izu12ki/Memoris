@@ -64,7 +64,7 @@ On Linux and Windows, use Ctrl in place of ⌘.
 
 Click a `[ ]` to check it. Notes are saved 0.3 seconds after you stop typing.
 
-Point at a note in the sidebar and click the pin to pin or unpin it. Search ignores case, and words separated by spaces must all be on the same line.
+Point at a note in the sidebar and click the pin to pin or unpin it. Right-click a note, a search result or the file name at the bottom to copy its path or show it in Finder (macOS and Windows). Search ignores case, and words separated by spaces must all be on the same line.
 
 Tables, front matter and `[[wiki links]]` are shown as written and left unchanged.
 

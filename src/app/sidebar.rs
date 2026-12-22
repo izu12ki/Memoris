@@ -2,9 +2,12 @@
 use super::keys::Command;
 use super::state::State;
 use rune::tok::{self, type_};
-use rune::{Color, El, Icon, ScrollSpec, Span, Tx, col, icon, rich, row, text, text_input};
+use rune::{
+    Color, El, Icon, PointerPress, PopupItem, PopupMenu, ScrollSpec, Span, Tx, col, icon, rich, row, text,
+    text_input,
+};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const COMMAND: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
 const SEARCH_KEY: &str = if cfg!(target_os = "macos") { "⇧⌘F" } else { "Ctrl+Shift+F" };
@@ -47,6 +50,22 @@ pub fn button(key: impl Into<String>, label: &str, on: bool, dark: bool) -> El {
         )
 }
 
+/// 右クリックで、ファイルのメニューを出す。
+pub fn with_file_menu(el: El, path: &Path) -> El {
+    let path = path.to_owned();
+    el.on_secondary_press(move |s: &mut State, press: PointerPress, tx: &mut Tx| {
+        let (w, path) = (s.words(), path.clone());
+        let menu = PopupMenu::new()
+            .item(PopupItem::new("copy-path", w.copy_path))
+            .item(PopupItem::new("reveal", w.reveal).enabled(path.exists()));
+        tx.popup_menu(menu, press, move |s: &mut State, picked, tx| match picked {
+            Some("copy-path") => tx.copy(path.display().to_string()),
+            Some("reveal") => s.reveal(&path, tx),
+            _ => {}
+        });
+    })
+}
+
 /// 窓の上端の帯。つかんで窓を動かせる。`toggle` は信号ボタンの右端で、あればその右に開閉のボタンを置く。
 pub fn bar(s: &State, toggle: Option<f32>, dark: bool) -> El {
     let t = tok::theme(dark);
@@ -83,10 +102,33 @@ pub fn sidebar(s: &State, inset: f32, dark: bool) -> El {
             .child(command("new", w.new_note, "N", Command::New))
             .child(command("open", w.open, "O", Command::Open))
             .child(lists(s, dark))
-            .child(command("folder", w.choose_folder, "", Command::ChooseFolder))
+            .child(folder_button(s, dark))
             .child(command("settings", w.settings, "", Command::Settings))
     };
     col().key("side").w(210.0).h_full().fill(t.card).child(bar(s, Some(inset), dark)).child(body)
+}
+
+/// 保存先を変えるボタン。今のフォルダの名前を添え、場所の全体はマウスを乗せると出す。
+fn folder_button(s: &State, dark: bool) -> El {
+    let (t, w) = (tok::theme(dark), s.words());
+    let line = |label: String, color: Color| text(label).font(type_::LABEL).color(color).truncate();
+    let button = col()
+        .key("folder")
+        .role("button")
+        .w_full()
+        .px(10.0)
+        .py(6.0)
+        .gap(3.0)
+        .radius(6.0)
+        .hover(t.hover)
+        .child(line(w.choose_folder.to_owned(), t.text_secondary))
+        .on_press(|s: &mut State, tx: &mut Tx| Command::ChooseFolder.run(s, tx));
+    let Some(folder) = &s.config.folder else { return button };
+    let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy().into_owned();
+    button
+        .label(format!("{} {name}", w.choose_folder))
+        .help(folder.display().to_string())
+        .child(line(name, t.text))
 }
 
 fn search_box(s: &State, dark: bool) -> El {
@@ -139,7 +181,7 @@ fn hits(s: &State, dark: bool) -> El {
         let (line, at) = excerpt(&hit.text, &hit.range);
         let mark = Span::new(at.start, at.end).color(t.text).bold();
         let line = rich(line, vec![mark]).font(type_::LABEL).color(t.text_secondary).truncate();
-        list = list.child(item.child(line));
+        list = list.child(with_file_menu(item.child(line), &hit.path));
     }
     if found.more { list.child(note(w.more_hits)) } else { list }
 }
@@ -178,7 +220,7 @@ fn note_row(s: &State, kind: &str, n: usize, (path, title): &(PathBuf, String), 
     let pinned = kind == "pinned";
     let (open, pin) = (path.clone(), path.clone());
     let mark = icon(if pinned { &PINNED } else { &PIN }, 14.0).color(t.text_secondary);
-    row()
+    with_file_menu(row(), path)
         .w_full()
         .h(30.0)
         .hover_group()

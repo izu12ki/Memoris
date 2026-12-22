@@ -1,6 +1,6 @@
 //! 画面の組み立て。
 use super::editor::editor;
-use super::sidebar::{bar, button, sidebar};
+use super::sidebar::{bar, button, sidebar, with_file_menu};
 use super::state::{Notice, State};
 use crate::store::default_folder;
 use rune::tok::{self, type_};
@@ -74,6 +74,10 @@ fn page(s: &State, dark: bool) -> El {
     let name = s.doc.as_ref().and_then(|d| d.path.file_name()).unwrap_or_default().to_string_lossy();
     let saved = if s.is_saved() { w.saved } else { w.unsaved };
     let status = format!("{name}  ·  {} {}  ·  {saved}", s.edit.text.chars().count(), w.characters);
+    let mut status = text(status).key("status").font(type_::LABEL).color(t.text_secondary).max_lines(1);
+    if let Some(doc) = &s.doc {
+        status = with_file_menu(status, &doc.path);
+    }
     let scroll = col()
         .key("page")
         .grow(1.0)
@@ -83,14 +87,12 @@ fn page(s: &State, dark: bool) -> El {
         .pt(6.0)
         .pb(28.0)
         .scroll(ScrollSpec::default());
-    col().grow(1.0).min_h(0.0).w_full().child(scroll.child(editor(s, dark))).child(
-        row()
-            .w_full()
-            .h(26.0)
-            .px(48.0)
-            .center_y()
-            .child(text(status).key("status").font(type_::LABEL).color(t.text_secondary).max_lines(1)),
-    )
+    col()
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .child(scroll.child(editor(s, dark)))
+        .child(row().w_full().h(26.0).px(48.0).center_y().child(status))
 }
 
 /// フォルダを選ぶ画面。

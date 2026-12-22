@@ -980,6 +980,86 @@ fn nothing_sits_under_the_window_buttons() {
     assert!(toggle[1] + toggle[3] <= notice[1], "知らせは、開閉のボタンの下に出す");
 }
 
+// ---- メモの保存先 ----
+
+#[test]
+fn the_folder_button_names_the_current_folder() {
+    let mut ui = Ui::with("a");
+    assert!(ui.shown().contains("メモの保存先を変える…\nnotes"), "{}", ui.shown());
+    let long = ui.dir.path().join("とても長い名前の付いたメモの保存先フォルダ 2026");
+    fs::create_dir(&long).unwrap();
+    ui.click("folder");
+    ui.answer_dialog(&long);
+    let name = long.file_name().unwrap().to_str().unwrap();
+    let row = ui.rect("folder");
+    let label = ui.rt.elements().into_iter().find(|e| e.text.as_deref() == Some(name));
+    let label = label.expect("選んだフォルダの名前がない").rect;
+    assert!(label[0] + label[2] <= row[0] + row[2] && label[1] + label[3] <= row[1] + row[3]);
+}
+
+// ---- 右クリックのメニュー ----
+
+impl Ui {
+    fn right_click(&mut self, key: &str) {
+        let r = self.rect(key);
+        let (x, y) = (r[0] + 12.0, r[1] + r[3] / 2.0);
+        self.rt.pointer_move(x, y);
+        self.rt.secondary_down(x, y);
+        self.rt.secondary_up(x, y);
+        self.rt.frame(0.0);
+    }
+    /// 右クリックで出たメニューから選ぶ。
+    fn pick(&mut self, key: &str, id: &str) {
+        self.right_click(key);
+        let menu = self.rt.popup_menu().unwrap_or_else(|| panic!("{key} でメニューが出ない"));
+        assert!(menu.find(id).is_some(), "{key} のメニューに {id} がない");
+        self.rt.resolve_popup(Some(id)).unwrap();
+        self.rt.frame(0.0);
+    }
+}
+
+#[test]
+fn right_click_copies_the_path_or_shows_the_file() {
+    let mut ui = Ui::with("合言葉 t");
+    let b = ui.notes().join("b.md");
+    fs::write(&b, "b").unwrap();
+    ui.open(&b);
+    let t = ui.note();
+    ui.rt.take_path_requests();
+    let check = |ui: &mut Ui, key: &str, path: &Path| {
+        ui.pick(key, "copy-path");
+        let copied = ui.rt.take_copy_request().unwrap_or_else(|| panic!("{key}: コピーされない"));
+        assert_eq!(copied.content().text(), path.to_str().unwrap());
+        ui.pick(key, "reveal");
+        let asked = ui.rt.take_path_requests();
+        assert_eq!(asked.len(), 1, "{key}");
+        assert_eq!((asked[0].path.as_path(), asked[0].action), (path, rune::PathAction::Reveal));
+        assert_eq!(ui.open_file(), b, "{key}: 右クリックでは、メモは切り替わらない");
+    };
+    check(&mut ui, "recent-1", &t);
+    check(&mut ui, "pin-recent-1", &t);
+    check(&mut ui, "status", &b);
+    ui.click("pin-recent-1");
+    check(&mut ui, "pinned-0", &t);
+    ui.search("合言葉");
+    check(&mut ui, "hit-0", &t);
+
+    ui.right_click("hit-0");
+    ui.rt.resolve_popup(None).unwrap();
+    assert!(ui.rt.take_copy_request().is_none() && ui.rt.take_path_requests().is_empty());
+}
+
+/// 書き始める前のメモは、まだファイルがない。
+#[test]
+fn a_note_without_a_file_cannot_be_shown() {
+    let mut ui = Ui::with("a");
+    ui.command('n');
+    ui.right_click("status");
+    let enabled = |ui: &Ui, id: &str| format!("{:?}", ui.rt.popup_menu().unwrap().find(id).unwrap());
+    let (copy, reveal) = (enabled(&ui, "copy-path"), enabled(&ui, "reveal"));
+    assert!(copy.contains("enabled: true") && reveal.contains("enabled: false"), "{copy} {reveal}");
+}
+
 // ---- 横断検索 ----
 
 impl Ui {
