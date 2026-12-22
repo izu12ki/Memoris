@@ -226,4 +226,20 @@ mod tests {
         let dir = folder(&[("a.md", "鍵")]);
         assert_eq!(search(dir.path(), "鍵", || true), None);
     }
+
+    /// `cargo test --release --lib -- --ignored search_cost --nocapture`
+    #[test]
+    #[ignore = "計測。release で動かす"]
+    fn search_cost() {
+        let line = "これは検索の速さを測るための文章です。English words too.\n";
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..1000 {
+            fs::write(dir.path().join(format!("{n}.md")), line.repeat(80)).unwrap();
+        }
+        let start = std::time::Instant::now();
+        assert!(found(&dir, "どこにもない").hits.is_empty());
+        let ms = start.elapsed().as_millis();
+        println!("1,000 件・約 6 MB の検索: {ms} ms");
+        assert!(ms <= 500);
+    }
 }

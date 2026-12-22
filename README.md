@@ -7,6 +7,8 @@ A small, fast Markdown notepad for macOS, Linux and Windows. [日本語](README.
 - **Live preview.** Headings, bold, lists, tasks, quotes and code look formatted as you type. The marks show only on the line you are editing.
 - **Rich paste.** Text copied from a web page or a document arrives as Markdown.
 - **Daily note.** One key opens today's note.
+- **Search.** Find text in every note in your folder, and jump to the line.
+- **Pinned notes.** Keep the notes you use most at the top of the sidebar.
 - **Your files stay yours.** Notes are plain `.md` files in a folder you choose, and an Obsidian vault works too. memo never writes to a file you only opened, and it keeps both versions when another app changed the same note.
 - **Offline.** No account, no telemetry, no network access.
 
@@ -28,11 +30,12 @@ Measured with `scripts/measure.sh` on an M2 Mac with a 100-line note.
 
 | | Measured | Limit |
 |---|---|---|
-| Launch to window (median, after the first) | 0.34–0.37 s | 0.4 s |
+| Launch to window (median, after the first) | 0.26–0.37 s | 0.4 s |
 | Memory while idle | 29–39 MB | 50 MB |
 | CPU while idle, over 10 s | 0–0.02 s | 0.02 s |
-| One keystroke in a 1,000-line note (median) | 1.4 ms | 4 ms |
-| Executable | 23.9 MB | 30 MB |
+| One keystroke in a 1,000-line note (median) | 1.5 ms | 4 ms |
+| Search of 1,000 notes, 6 MB in all | 0.2 s | 0.5 s |
+| Executable | 24.1 MB | 30 MB |
 
 ## Install
 
@@ -50,6 +53,8 @@ On Linux and Windows, use Ctrl in place of ⌘.
 | ⌘D | Today's note |
 | ⌘N | New note |
 | ⌘O | Open a file |
+| ⇧⌘F | Search all notes (Esc to leave) |
+| ⌘\ | Show or hide the sidebar |
 | ⌘B / ⌘I | Bold / italic |
 | ⇧⌘V | Paste as plain text |
 | ⇧⌘C | Copy with formatting, for mail and chat (the whole note if nothing is selected) |
@@ -58,6 +63,8 @@ On Linux and Windows, use Ctrl in place of ⌘.
 | ⌘, | Open the settings file |
 
 Click a `[ ]` to check it. Notes are saved 0.3 seconds after you stop typing.
+
+Point at a note in the sidebar and click the pin to pin or unpin it. Search ignores case, and words separated by spaces must all be on the same line.
 
 Tables, front matter and `[[wiki links]]` are shown as written and left unchanged.
 
@@ -71,7 +78,7 @@ daily = "daily"              # daily notes, inside that folder
 language = "en"              # "en" or "ja"; follows the system if left out
 ```
 
-| | Settings and recent files |
+| | Settings, recent files and pins |
 |---|---|
 | macOS | `~/Library/Application Support/memo` |
 | Linux | `~/.config/memo` |
