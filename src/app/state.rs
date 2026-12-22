@@ -365,6 +365,8 @@ impl State {
                 }
             }
             Ok(DiskState::Missing) if self.let_go => {}
+            // 保存できない知らせのほうが大事。保存できれば、ファイルも元に戻る。
+            Ok(DiskState::Missing) if matches!(self.notice, Some(Notice::SaveFailed(_))) => {}
             Ok(DiskState::Missing) => self.notice = Some(Notice::Deleted),
             Ok(DiskState::Same) if self.notice == Some(Notice::Deleted) => self.notice = None,
             // 一時的に読めないだけのこともある。保存のときに改めて確かめる。

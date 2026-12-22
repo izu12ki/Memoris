@@ -121,6 +121,11 @@ impl Ui {
         self.rt.ime(Ime::Preedit(s.into(), Some((s.len(), s.len())), vec![]));
         self.rt.frame(0.0);
     }
+    /// ⌘O で開く。
+    fn open(&mut self, path: &Path) {
+        self.command('o');
+        self.answer_dialog(path);
+    }
     fn answer_dialog(&mut self, path: &Path) {
         self.rt.resolve_file_dialog(Some(path.to_owned())).unwrap();
         self.rt.frame(0.0);
@@ -589,7 +594,11 @@ fn failed_save_shows_why_and_retries() {
     fs::remove_dir_all(ui.notes()).unwrap();
     ui.typed("b");
     ui.wait(0.4);
-    assert!(matches!(ui.rt.state.notice, Some(Notice::SaveFailed(_))));
+    ui.rt.state.check_disk();
+    assert!(
+        matches!(ui.rt.state.notice, Some(Notice::SaveFailed(_))),
+        "消えた知らせより、保存できないことを優先する"
+    );
     assert_eq!(ui.text(), "ab");
     ui.click("notice-close");
     assert!(ui.shown().contains("未保存"), "知らせを閉じても、保存済みとは出さない");
@@ -821,8 +830,7 @@ fn pinning_moves_a_note_out_of_recent() {
     let mut ui = Ui::with("t の本文");
     let b = ui.notes().join("b.md");
     fs::write(&b, "b の本文").unwrap();
-    ui.rt.state.open_path(&b);
-    ui.rt.frame(0.0);
+    ui.open(&b);
     let before = fs::metadata(ui.note()).unwrap().modified().unwrap();
     assert!(!ui.shown().contains("ピン留め"), "1 件もなければ見出しも出さない");
 
@@ -844,7 +852,7 @@ fn pinned_notes_stay_after_twenty_others() {
     for n in 0..20 {
         let path = ui.notes().join(format!("{n}.md"));
         fs::write(&path, "x").unwrap();
-        ui.rt.state.open_path(&path);
+        ui.open(&path);
     }
     assert!(!ui.rt.state.recent.entries().contains(&ui.note()));
     let mut ui = ui.restart();
@@ -861,7 +869,7 @@ fn a_pinned_note_that_disappears_comes_back() {
     let b = ui.dir.path().join("far/b.md");
     fs::create_dir(ui.dir.path().join("far")).unwrap();
     fs::write(&b, "b").unwrap();
-    ui.rt.state.open_path(&b);
+    ui.open(&b);
     fs::remove_file(ui.note()).unwrap();
     // 戻った瞬間には行を動かさない。次に一覧を整えるときに外す。
     ui.rt.window_focus(false);
