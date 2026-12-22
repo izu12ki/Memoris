@@ -813,3 +813,76 @@ fn every_build_can_show_the_file_dialogs() {
         assert!(found, "{target} の rune に native-file-dialog がない");
     }
 }
+
+// ---- ピン留め ----
+
+#[test]
+fn pinning_moves_a_note_out_of_recent() {
+    let mut ui = Ui::with("t の本文");
+    let b = ui.notes().join("b.md");
+    fs::write(&b, "b の本文").unwrap();
+    ui.rt.state.open_path(&b);
+    ui.rt.frame(0.0);
+    let before = fs::metadata(ui.note()).unwrap().modified().unwrap();
+    assert!(!ui.shown().contains("ピン留め"), "1 件もなければ見出しも出さない");
+
+    ui.click("pin-recent-1");
+    assert!(ui.has("pinned-0") && ui.has("recent-0") && !ui.has("recent-1"));
+    assert!(ui.shown().contains("ピン留め"));
+    assert_eq!(ui.open_file(), b, "押しても、メモは切り替わらない");
+    assert_eq!(ui.on_disk(), "t の本文");
+    assert_eq!(fs::metadata(ui.note()).unwrap().modified().unwrap(), before);
+
+    ui.click("pin-pinned-0");
+    assert!(!ui.has("pinned-0") && ui.has("recent-1"));
+}
+
+#[test]
+fn pinned_notes_stay_after_twenty_others() {
+    let mut ui = Ui::with("留めた");
+    ui.click("pin-recent-0");
+    for n in 0..20 {
+        let path = ui.notes().join(format!("{n}.md"));
+        fs::write(&path, "x").unwrap();
+        ui.rt.state.open_path(&path);
+    }
+    assert!(!ui.rt.state.recent.entries().contains(&ui.note()));
+    let mut ui = ui.restart();
+    ui.click("pinned-0");
+    assert_eq!(ui.open_file(), ui.note());
+    assert_eq!(ui.text(), "留めた");
+}
+
+#[test]
+fn a_pinned_note_that_disappears_comes_back() {
+    let mut ui = Ui::with("t");
+    ui.click("pin-recent-0");
+    // 監視しているのは、開いているメモのフォルダだけ。
+    let b = ui.dir.path().join("far/b.md");
+    fs::create_dir(ui.dir.path().join("far")).unwrap();
+    fs::write(&b, "b").unwrap();
+    ui.rt.state.open_path(&b);
+    fs::remove_file(ui.note()).unwrap();
+    // 戻った瞬間には行を動かさない。次に一覧を整えるときに外す。
+    ui.rt.window_focus(false);
+    ui.rt.window_focus(true);
+    ui.rt.frame(0.0);
+    assert!(ui.has("pinned-0"));
+    ui.typed("+");
+    ui.wait(1.0);
+    assert!(!ui.has("pinned-0"));
+
+    fs::write(ui.note(), "戻った").unwrap();
+    ui.typed("+");
+    ui.wait(1.0);
+    assert!(ui.has("pinned-0") && ui.shown().contains("戻った"));
+}
+
+#[test]
+fn a_pin_that_cannot_be_saved_is_reported() {
+    let mut ui = Ui::with("t");
+    fs::create_dir(ui.dir.path().join("cfg/pinned.txt")).unwrap();
+    ui.click("pin-recent-0");
+    assert!(matches!(ui.rt.state.notice, Some(Notice::PinFailed(_))), "{:?}", ui.rt.state.notice);
+    assert!(ui.has("recent-0") && !ui.has("pinned-0"));
+}

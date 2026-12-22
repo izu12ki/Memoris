@@ -1,4 +1,4 @@
-//! 新しいメモ、デイリーノート、一覧に出す題名、最近開いたファイル。
+//! 新しいメモ、デイリーノート、一覧に出す題名、最近開いたファイル、ピン留め。
 use super::document::{Document, OpenError, free_path, replace};
 use chrono::{NaiveDate, NaiveDateTime};
 use std::fs;
@@ -56,17 +56,15 @@ pub struct Recent {
 
 impl Recent {
     pub fn load(file: PathBuf) -> Recent {
-        let text = fs::read_to_string(&file).unwrap_or_default();
-        let entries = text.lines().filter(|l| !l.is_empty()).map(PathBuf::from).take(MOST_RECENT).collect();
+        let mut entries = read_paths(&file);
+        entries.truncate(MOST_RECENT);
         Recent { file, entries }
     }
     pub fn touch(&mut self, note: &Path) -> io::Result<()> {
         self.entries.retain(|e| e != note);
         self.entries.insert(0, note.to_owned());
         self.entries.truncate(MOST_RECENT);
-        let text: String = self.entries.iter().map(|e| format!("{}\n", e.display())).collect();
-        fs::create_dir_all(self.file.parent().unwrap_or(Path::new("")))?;
-        replace(&self.file, text.as_bytes())
+        write_paths(&self.file, &self.entries)
     }
     pub fn entries(&self) -> &[PathBuf] {
         &self.entries
@@ -75,6 +73,47 @@ impl Recent {
     pub fn prune(&mut self, open: Option<&Path>) {
         self.entries.retain(|e| Some(e.as_path()) == open || e.is_file());
     }
+}
+
+/// ピン留めしたメモの絶対パス。留めた順。なくなったファイルも、戻ったときのために残す。
+#[derive(Debug)]
+pub struct Pins {
+    file: PathBuf,
+    entries: Vec<PathBuf>,
+}
+
+impl Pins {
+    pub fn load(file: PathBuf) -> Pins {
+        Pins { entries: read_paths(&file), file }
+    }
+    /// 留める、または外す。書けなければ何も変えない。
+    pub fn toggle(&mut self, note: &Path) -> io::Result<()> {
+        let mut entries = self.entries.clone();
+        entries.retain(|e| e != note);
+        if entries.len() == self.entries.len() {
+            entries.push(note.to_owned());
+        }
+        write_paths(&self.file, &entries)?;
+        self.entries = entries;
+        Ok(())
+    }
+    pub fn contains(&self, note: &Path) -> bool {
+        self.entries.iter().any(|e| e == note)
+    }
+    pub fn entries(&self) -> &[PathBuf] {
+        &self.entries
+    }
+}
+
+fn read_paths(file: &Path) -> Vec<PathBuf> {
+    let text = fs::read_to_string(file).unwrap_or_default();
+    text.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()
+}
+
+fn write_paths(file: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    let text: String = paths.iter().map(|p| format!("{}\n", p.display())).collect();
+    fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
+    replace(file, text.as_bytes())
 }
 
 #[cfg(test)]
@@ -162,5 +201,38 @@ mod tests {
         assert_eq!(r.entries().len(), 2, "開いているメモは残す");
         r.prune(None);
         assert_eq!(r.entries(), [a]);
+    }
+
+    #[test]
+    fn pins_keep_their_order_and_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("cfg").join("pinned.txt");
+        let [a, b, c] = ["a.md", "b.md", "c.md"].map(|n| dir.path().join(n));
+        let mut pins = Pins::load(file.clone());
+        for note in [&a, &b, &c, &b] {
+            pins.toggle(note).unwrap();
+        }
+        assert_eq!(pins.entries(), [a.clone(), c]);
+        assert!(pins.contains(&a) && !pins.contains(&b));
+        assert_eq!(Pins::load(file).entries(), pins.entries());
+    }
+
+    #[test]
+    fn pins_remember_missing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, note) = (dir.path().join("pinned.txt"), dir.path().join("a.md"));
+        fs::write(&note, "").unwrap();
+        Pins::load(file.clone()).toggle(&note).unwrap();
+        fs::remove_file(&note).unwrap();
+        assert_eq!(Pins::load(file).entries(), [note]);
+    }
+
+    #[test]
+    fn a_pin_that_cannot_be_written_is_not_shown_as_pinned() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("cfg"), "フォルダではない").unwrap();
+        let mut pins = Pins::load(dir.path().join("cfg").join("pinned.txt"));
+        assert!(pins.toggle(Path::new("/a.md")).is_err());
+        assert!(pins.entries().is_empty());
     }
 }

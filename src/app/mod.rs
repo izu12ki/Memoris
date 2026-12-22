@@ -1,6 +1,7 @@
 //! Rune の画面。
 mod editor;
 mod keys;
+mod sidebar;
 mod state;
 mod view;
 mod watch;

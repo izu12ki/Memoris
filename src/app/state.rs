@@ -1,7 +1,7 @@
 //! アプリの状態と、メモの切り替え。
 use super::watch::Watch;
 use crate::i18n::{Lang, Words};
-use crate::store::{self, Autosave, Config, DiskState, Document, OpenError, Recent, SaveOutcome};
+use crate::store::{self, Autosave, Config, DiskState, Document, OpenError, Pins, Recent, SaveOutcome};
 use chrono::{NaiveDate, NaiveDateTime};
 use rune::{FileDialogOptions, TextEdit, Tx};
 use std::path::{Path, PathBuf};
@@ -18,6 +18,7 @@ pub enum Notice {
     Deleted,
     FolderMissing(PathBuf),
     ConfigError(String),
+    PinFailed(String),
 }
 
 pub struct State {
@@ -27,7 +28,10 @@ pub struct State {
     pub edit: TextEdit,
     pub config: Config,
     pub recent: Recent,
-    /// 一覧に出すパスと題名。`recent` と同じ順。
+    pub pins: Pins,
+    /// 画面に出すピン留め。`pins` のうち、ファイルがあるもの。
+    pub pinned: Vec<(PathBuf, String)>,
+    /// 最近開いたファイルのパスと題名。`recent` と同じ順で、ピン留めしたものは除く。
     pub titles: Vec<(PathBuf, String)>,
     pub notice: Option<Notice>,
     pub lang: Lang,
@@ -68,12 +72,15 @@ impl State {
         let lang = config.language.as_ref().map_or_else(|| Lang::pick(languages), |l| Lang::pick(&[l]));
         let mut recent = Recent::load(config_dir.join("recent.txt"));
         recent.prune(None);
+        let pins = Pins::load(config_dir.join("pinned.txt"));
         let edit = TextEdit::new("");
         let mut s = State {
             doc: None,
             edit,
             config,
             recent,
+            pins,
+            pinned: vec![],
             titles: vec![],
             notice: error,
             lang,
@@ -90,7 +97,7 @@ impl State {
             watch: None,
             config_dir,
         };
-        s.sync_list();
+        s.prune_list();
         match &s.config.folder {
             Some(folder) if !folder.is_dir() => s.notice = Some(Notice::FolderMissing(folder.clone())),
             Some(_) => s.resume(),
@@ -188,20 +195,38 @@ impl State {
 
     /// なくなったファイルを一覧から外す。
     fn prune_list(&mut self) {
-        self.recent.prune(self.doc.as_ref().map(|d| d.path.as_path()));
-        self.sync_list();
+        let open = self.doc.as_ref().map(|d| d.path.as_path());
+        self.recent.prune(open);
+        let there = |p: &&PathBuf| Some(p.as_path()) == open || p.is_file();
+        let pinned = self.pins.entries().iter().filter(there).cloned().collect();
+        self.list(pinned);
     }
 
-    /// 一覧を `recent` に合わせる。読むのは、開いているメモと、まだ題名を知らないものだけ。
+    /// 題名だけを新しくし、ピン留めの行は増減させない。
     fn sync_list(&mut self) {
+        self.list(self.pinned.iter().map(|(path, _)| path.clone()).collect());
+    }
+
+    /// 一覧を作り直す。読むのは、開いているメモと、まだ題名を知らないものだけ。
+    fn list(&mut self, pinned: Vec<PathBuf>) {
         let open = self.doc.as_ref().map(|d| d.path.as_path());
         let mut known = std::mem::take(&mut self.titles);
-        let title = |path: &PathBuf| {
-            let known = known.iter_mut().find(|(p, _)| p == path && Some(p.as_path()) != open);
-            known.map_or_else(|| store::title(path), |(_, title)| std::mem::take(title))
+        known.append(&mut self.pinned);
+        let mut titled = |path: PathBuf| {
+            let known = known.iter_mut().find(|(p, _)| *p == path && Some(p.as_path()) != open);
+            let title = known.map_or_else(|| store::title(&path), |(_, title)| std::mem::take(title));
+            (path, title)
         };
-        let titles: Vec<String> = self.recent.entries().iter().map(title).collect();
-        self.titles = self.recent.entries().iter().cloned().zip(titles).collect();
+        self.pinned = pinned.into_iter().map(&mut titled).collect();
+        let recent = self.recent.entries().iter().filter(|p| !self.pins.contains(p));
+        self.titles = recent.cloned().map(titled).collect();
+    }
+
+    pub fn toggle_pin(&mut self, path: &Path) {
+        match self.pins.toggle(path) {
+            Ok(()) => self.prune_list(),
+            Err(e) => self.notice = Some(Notice::PinFailed(e.to_string())),
+        }
     }
 
     /// ほかのアプリから戻った。その間の変更を取り込む。
@@ -210,6 +235,12 @@ impl State {
         self.check_disk();
         // 題名だけを読み直す。戻るためのクリックが別のメモに当たらないよう、行は動かさない。
         self.titles.retain(|(path, _)| !path.is_file());
+        // `list` が覚えている題名は使わず、あるファイルは読み直す。
+        for (path, title) in &mut self.pinned {
+            if path.is_file() {
+                *title = store::title(path);
+            }
+        }
         self.sync_list();
     }
 
