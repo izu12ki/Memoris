@@ -776,8 +776,9 @@ fn deleted_notes_leave_the_list_while_running() {
     assert!(ui.has("recent-1") && !ui.has("recent-2"));
 
     // 押した瞬間になくなっていたとき。
+    // 監視の知らせが先に届くと行が消えるので、クリックを通さずに確かめる。
     fs::remove_file(&b).unwrap();
-    ui.click("recent-1");
+    ui.rt.state.open_path(&b);
     assert!(matches!(ui.rt.state.notice, Some(Notice::OpenFailed(_))));
     assert_eq!(ui.rt.state.recent.entries(), [ui.note()]);
 }
@@ -1135,4 +1136,81 @@ fn an_idle_search_asks_for_no_more_frames() {
     assert!(!ui.rt.state.caret_blinks());
     assert_eq!(ui.rt.state.next_save(), None);
     assert!(!ui.rt.state.find.is_busy());
+}
+
+#[test]
+fn enter_pressed_before_the_search_ends_still_opens_the_hit() {
+    let mut ui = Ui::with("a");
+    let b = ui.notes().join("b.md");
+    fs::write(&b, "合言葉").unwrap();
+    ui.shift_command('f');
+    ui.typed("合言葉");
+    ui.key(Key::Enter);
+    ui.settle();
+    assert_eq!(ui.open_file(), b);
+    assert_eq!((ui.selected(), ui.focused().as_deref()), ("合言葉", Some("editor")));
+
+    // 言葉を変えたら、前の Enter は忘れる。
+    ui.open(&ui.note());
+    ui.shift_command('f');
+    ui.typed("合言");
+    ui.key(Key::Enter);
+    ui.typed("葉");
+    ui.settle();
+    assert_eq!(ui.open_file(), ui.note());
+}
+
+#[test]
+fn a_search_mark_does_not_stay_on_the_wrong_words() {
+    let mut ui = Ui::with("合言葉");
+    ui.search("合言葉");
+    ui.click("hit-0");
+    assert!(ui.rt.state.find.jumped.is_some());
+    fs::write(ui.note(), "外で足した行\n合言葉").unwrap();
+    ui.rt.state.check_disk();
+    ui.rt.frame(0.0);
+    assert!(ui.text().starts_with("外で"));
+    assert_eq!(ui.rt.state.find.jumped, None);
+}
+
+#[test]
+fn a_new_search_starts_at_the_top_of_its_hits() {
+    let mut ui = Ui::with("a");
+    for n in 0..60 {
+        fs::write(ui.notes().join(format!("{n}.md")), "合言葉").unwrap();
+    }
+    ui.search("合言");
+    let top = ui.rect("hit-0")[1];
+    let list = ui.rect("hits");
+    ui.rt.wheel(list[0] + 20.0, list[1] + 50.0, -800.0);
+    ui.wait(1.0);
+    assert!(!ui.has("hit-0") || ui.rect("hit-0")[1] < top - 100.0);
+    ui.typed("葉");
+    ui.settle();
+    ui.wait(0.5);
+    assert_eq!(ui.rect("hit-0")[1], top);
+}
+
+#[test]
+fn a_search_hit_opens_again_after_its_line_was_edited() {
+    let mut ui = Ui::with("一\nここに合言葉");
+    ui.search("合言葉");
+    ui.click("hit-0");
+    ui.key(Key::End);
+    ui.typed("！");
+    ui.click("hit-0");
+    assert_eq!((ui.selected(), ui.text()), ("合言葉", "一\nここに合言葉！"));
+}
+
+#[test]
+fn leaving_the_search_box_ends_its_composition() {
+    let mut ui = Ui::with("- a");
+    ui.shift_command('f');
+    ui.composing("か");
+    // メニューから閉じたとき。
+    ui.rt.update(|s, _| s.toggle_sidebar());
+    assert!(!ui.rt.state.find.query.is_composing());
+    ui.wait(0.1);
+    ui.key(Key::Enter);
+    assert_eq!(ui.text(), "- a\n- ");
 }

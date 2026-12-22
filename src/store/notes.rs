@@ -61,7 +61,7 @@ pub struct Recent {
 
 impl Recent {
     pub fn load(file: PathBuf) -> Recent {
-        let mut entries = read_paths(&file);
+        let mut entries = read_paths(&file).unwrap_or_default();
         entries.truncate(MOST_RECENT);
         Recent { file, entries }
     }
@@ -84,22 +84,27 @@ impl Recent {
 #[derive(Debug)]
 pub struct Pins {
     file: PathBuf,
+    /// 記録を読めたか。読めないまま書くと、前のピンを失う。
+    loaded: bool,
     entries: Vec<PathBuf>,
 }
 
 impl Pins {
     pub fn load(file: PathBuf) -> Pins {
-        Pins { entries: read_paths(&file), file }
+        let read = read_paths(&file);
+        Pins { loaded: read.is_ok(), entries: read.unwrap_or_default(), file }
     }
     /// 留める、または外す。書けなければ何も変えない。
     pub fn toggle(&mut self, note: &Path) -> io::Result<()> {
-        let mut entries = self.entries.clone();
+        let old = if self.loaded { self.entries.clone() } else { read_paths(&self.file)? };
+        let mut entries = old.clone();
         entries.retain(|e| e != note);
-        if entries.len() == self.entries.len() {
+        if entries.len() == old.len() {
             entries.push(note.to_owned());
         }
         write_paths(&self.file, &entries)?;
         self.entries = entries;
+        self.loaded = true;
         Ok(())
     }
     pub fn contains(&self, note: &Path) -> bool {
@@ -110,9 +115,12 @@ impl Pins {
     }
 }
 
-fn read_paths(file: &Path) -> Vec<PathBuf> {
-    let text = fs::read_to_string(file).unwrap_or_default();
-    text.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()
+fn read_paths(file: &Path) -> io::Result<Vec<PathBuf>> {
+    let text = match fs::read_to_string(file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+        read => read?,
+    };
+    Ok(text.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect())
 }
 
 fn write_paths(file: &Path, paths: &[PathBuf]) -> io::Result<()> {
@@ -239,5 +247,14 @@ mod tests {
         let mut pins = Pins::load(dir.path().join("cfg").join("pinned.txt"));
         assert!(pins.toggle(Path::new("/a.md")).is_err());
         assert!(pins.entries().is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_pin_file_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pinned.txt");
+        fs::write(&file, b"/a.md\n/\xff.md\n").unwrap();
+        assert!(Pins::load(file.clone()).toggle(Path::new("/b.md")).is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"/a.md\n/\xff.md\n");
     }
 }

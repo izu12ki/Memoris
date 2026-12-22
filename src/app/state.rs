@@ -172,6 +172,7 @@ impl State {
     pub(super) fn focus_editor(&mut self) {
         self.edit.focused = true;
         self.find.query.focused = false;
+        self.find.query.finish_composition();
     }
 
     fn show(&mut self, mut doc: Document) {
@@ -336,7 +337,7 @@ impl State {
         let mut redraw = self.keep_in_sync(clock, tx);
         // 変換の確定は、知らせなしに起きることもある。
         self.look(false);
-        redraw |= self.take_found();
+        redraw |= self.take_found(tx);
         let rests = self.caret_blinks().then_some(self.caret_rests);
         // 過ぎた時刻は、変換が終わるのを待っている保存。次の入力で起きる。
         let next = self.next_save().into_iter().chain(rests).filter(|&t| t > clock).reduce(f64::min);
@@ -428,6 +429,7 @@ impl State {
         let caret =
             (0..=self.edit.focus.min(text.len())).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
         let focused = self.edit.focused;
+        self.find.jumped = None;
         self.edit = TextEdit::new(text);
         self.edit.set_selection(caret, caret);
         self.edit.focused = focused;
