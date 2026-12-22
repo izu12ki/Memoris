@@ -35,7 +35,12 @@ pub fn title(path: &Path) -> String {
         let _ = file.take(4096).read_to_end(&mut head);
     }
     let valid = std::str::from_utf8(&head).map_or_else(|e| e.valid_up_to(), str::len);
-    let text = std::str::from_utf8(&head[..valid]).unwrap_or_default().trim_start_matches('\u{feff}');
+    title_of(std::str::from_utf8(&head[..valid]).unwrap_or_default(), path)
+}
+
+/// `text` は本文か、その先頭の部分。
+pub(super) fn title_of(text: &str, path: &Path) -> String {
+    let text = text.trim_start_matches('\u{feff}');
     let mut lines = text.lines().map(str::trim);
     if text.starts_with("---\n") || text.starts_with("---\r\n") {
         lines.next();
