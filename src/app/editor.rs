@@ -267,6 +267,9 @@ impl State {
             }
             return true;
         }
+        if ev.is_command('a') && !ev.mods.shift && !ev.mods.alt && !self.edit.is_composing() {
+            return self.select_body();
+        }
         if !self.takes_key(ev) || self.edit.secondary_carets().next().is_some() {
             return false;
         }
@@ -277,6 +280,19 @@ impl State {
             _ => None,
         };
         edit.map(|e| self.apply(e)).is_some()
+    }
+
+    /// 題名を除いて選ぶ。題名がなければ false を返し、入力欄に全体を選ばせる。
+    /// 本文だけを選んだ状態でもう一度押したときも、題名まで広げる。
+    fn select_body(&mut self) -> bool {
+        let Some(start) = markdown::body_start(&self.edit.text) else { return false };
+        let body = start..self.edit.text.len();
+        if !body.is_empty() && self.selection() == body {
+            return false;
+        }
+        self.edit.set_selection(body.start, body.end);
+        self.stirred();
+        true
     }
 
     fn selection(&self) -> Range<usize> {

@@ -55,6 +55,7 @@ On Linux and Windows, use Ctrl in place of ⌘.
 | ⌘O | Open a file |
 | ⇧⌘F | Search all notes (Esc to leave) |
 | ⌘\ | Show or hide the sidebar |
+| ⌘A | Select the text below the `# title`; press again to include the title |
 | ⌘B / ⌘I | Bold / italic |
 | ⇧⌘V | Paste as plain text |
 | ⇧⌘C | Copy with formatting, for mail and chat (the whole note if nothing is selected) |

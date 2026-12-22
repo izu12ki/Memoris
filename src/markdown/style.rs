@@ -343,6 +343,20 @@ pub fn settings_end(src: &str) -> usize {
     if settings { end } else { 0 }
 }
 
+/// 題名（最初の行の `# 見出し`）の後の、本文の始まり。題名がなければ None。
+pub fn body_start(src: &str) -> Option<usize> {
+    let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+    let line_from = |at: usize| {
+        let text = at + src[at..].len() - src[at..].trim_start_matches(blank).len();
+        src[at..text].rfind('\n').map_or(at, |n| at + n + 1)
+    };
+    let title = line_from(front_matter_end(src));
+    if !src[title..].trim_start_matches(blank).starts_with("# ") {
+        return None;
+    }
+    Some(src[title..].find('\n').map_or(src.len(), |n| line_from(title + n + 1)))
+}
+
 /// 先頭の `---` から次の `---` までの長さ。なければ 0。
 fn front_matter_end(src: &str) -> usize {
     let mut at = 0;
@@ -781,6 +795,24 @@ mod tests {
         assert_eq!(visible("a == b と x==y"), "a == b と x==y");
         assert_eq!(visible("[[a]] [[b|c]] [[]] [[d|]]"), "a c [[]] d|");
         assert_eq!(styled("#タグ a#b #29 # 9 #x/y。`#z`", Style::Tag), ["#タグ", "#x/y"]);
+    }
+
+    #[test]
+    fn the_body_starts_after_the_title() {
+        for (src, body) in [
+            ("# 題\n本文", Some("本文")),
+            ("\n# 題\r\n\r\n  - a\n", Some("  - a\n")),
+            ("---\na: 1\n---\n\n# 題\n\n本文", Some("本文")),
+            ("\u{feff}# 題\n本文", Some("本文")),
+            ("# 題", Some("")),
+            ("# 題\n\n", Some("")),
+            ("本文\n# 途中", None),
+            ("## 節\n本文", None),
+            ("#タグ\n本文", None),
+            ("", None),
+        ] {
+            assert_eq!(body_start(src).map(|n| &src[n..]), body, "{src:?}");
+        }
     }
 
     #[test]

@@ -6,6 +6,6 @@ mod style;
 pub use convert::{paste_text, to_html};
 pub use edit::{Edit, enter, indent, toggle_task, toggle_tasks, wrap};
 pub use style::{
-    Align, Glyph, Lead, Style, Styled, Table, in_code_block, link_at, settings_end, style, style_cell,
-    task_box_at,
+    Align, Glyph, Lead, Style, Styled, Table, body_start, in_code_block, link_at, settings_end, style,
+    style_cell, task_box_at,
 };

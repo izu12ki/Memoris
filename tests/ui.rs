@@ -520,6 +520,32 @@ fn plain_paste_shortcut_ignores_html() {
 }
 
 #[test]
+fn select_all_leaves_out_the_title() {
+    let mut ui = Ui::with("# 題\n\n本文\n二行目");
+    let copied = |ui: &mut Ui| {
+        ui.command('c');
+        ui.rt.take_copy_request().unwrap().content().text().to_owned()
+    };
+    ui.command('a');
+    assert_eq!(copied(&mut ui), "本文\n二行目");
+    ui.command('a');
+    assert_eq!(copied(&mut ui), "# 題\n\n本文\n二行目", "もう一度押すと題名も");
+    ui.command('a');
+    ui.key(Key::Backspace);
+    ui.command('a');
+    ui.key(Key::Backspace);
+    ui.typed("新");
+    assert!(ui.text().starts_with("# 題"), "本文が空でも題名は選ばない: {:?}", ui.text());
+
+    // 検索欄では、検索の語を選ぶ。
+    ui.shift_command('f');
+    ui.typed("語");
+    ui.command('a');
+    ui.typed("別");
+    assert_eq!(ui.rt.state.find.query.text, "別");
+}
+
+#[test]
 fn copy_is_markdown_only() {
     let mut ui = Ui::with("**太字**");
     ui.command('a');
