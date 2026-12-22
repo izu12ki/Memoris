@@ -43,7 +43,7 @@ pub fn button(key: impl Into<String>, label: &str, on: bool, dark: bool) -> El {
             text(label.to_owned())
                 .font(type_::LABEL)
                 .color(if on { t.text } else { t.text_secondary })
-                .max_lines(1),
+                .truncate(),
         )
 }
 
@@ -134,11 +134,11 @@ fn hits(s: &State, dark: bool) -> El {
             .hover(t.hover)
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_hit(n, tx));
         if last.replace(&hit.path) != Some(&hit.path) {
-            item = item.child(text(hit.title.clone()).font(type_::LABEL).color(t.text).max_lines(1));
+            item = item.child(text(hit.title.clone()).font(type_::LABEL).color(t.text).truncate());
         }
         let (line, at) = excerpt(&hit.text, &hit.range);
         let mark = Span::new(at.start, at.end).color(t.text).bold();
-        let line = rich(line, vec![mark]).font(type_::LABEL).color(t.text_secondary).max_lines(1);
+        let line = rich(line, vec![mark]).font(type_::LABEL).color(t.text_secondary).truncate();
         list = list.child(item.child(line));
     }
     if found.more { list.child(note(w.more_hits)) } else { list }

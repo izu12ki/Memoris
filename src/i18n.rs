@@ -63,6 +63,17 @@ impl Lang {
         prefs.iter().find_map(known).unwrap_or(Lang::En)
     }
 
+    /// 漢字の字形を決める言語。日本語・中国語・韓国語のどれも使わない人なら `None`。
+    pub fn han<S: AsRef<str>>(self, prefs: &[S]) -> Option<&str> {
+        if self == Lang::Ja {
+            return Some("ja");
+        }
+        prefs.iter().map(AsRef::as_ref).find(|p| {
+            let language = p.split(['-', '_']).next().unwrap_or_default().to_ascii_lowercase();
+            ["ja", "zh", "ko"].contains(&language.as_str())
+        })
+    }
+
     pub fn words(self) -> &'static Words {
         match self {
             Lang::Ja => &JA,
@@ -171,5 +182,19 @@ mod tests {
         assert_eq!(Lang::pick(&["en_GB", "ja"]), Lang::En);
         assert_eq!(Lang::pick(&["fr"]), Lang::En);
         assert_eq!(Lang::pick::<&str>(&[]), Lang::En);
+    }
+
+    /// 画面が英語でも、漢字は使う人の言語の字形で出す。
+    #[test]
+    fn han_characters_follow_the_readers_language() {
+        for (lang, prefs, want) in [
+            (Lang::En, &["en-JP", "ja-JP"][..], Some("ja-JP")),
+            (Lang::En, &["en-US", "zh-Hant-TW", "ja-JP"], Some("zh-Hant-TW")),
+            (Lang::En, &["en-US", "ko_KR"], Some("ko_KR")),
+            (Lang::Ja, &["en-US"], Some("ja")),
+            (Lang::En, &["en-US", "fr-FR"], None),
+        ] {
+            assert_eq!(lang.han(prefs), want, "{lang:?} {prefs:?}");
+        }
     }
 }

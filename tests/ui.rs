@@ -850,6 +850,27 @@ fn pinning_moves_a_note_out_of_recent() {
 }
 
 #[test]
+fn a_long_title_stops_before_the_pin() {
+    for title in
+        ["C&G様_PC版トレナビ_260528_打ち合わせの議事録", "日本語 と spaces が 混ざった とても 長い 題名"]
+    {
+        let mut ui = Ui::with(title);
+        for kind in ["recent", "pinned"] {
+            let pin = ui.rect(&format!("pin-{kind}-0"));
+            let row = ui.rect(&format!("{kind}-0"));
+            let label = ui.rt.elements().into_iter().find(|e| {
+                e.text.as_deref() == Some(title) && e.rect[1] >= row[1] && e.rect[1] < row[1] + row[3]
+            });
+            let label = label.expect("題名がない").rect;
+            assert!(label[0] + label[2] <= pin[0], "{kind}: 題名 {label:?} がピン {pin:?} に重なる");
+            if kind == "recent" {
+                ui.click("pin-recent-0");
+            }
+        }
+    }
+}
+
+#[test]
 fn pinned_notes_stay_after_twenty_others() {
     let mut ui = Ui::with("留めた");
     ui.click("pin-recent-0");

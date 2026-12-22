@@ -44,7 +44,10 @@ pub fn app(state: State) -> App<State> {
 }
 
 pub fn run() {
-    let state = State::start(config_dir(), &rune::system_languages());
+    let languages = rune::system_languages();
+    let state = State::start(config_dir(), &languages);
+    // 伝えないと、かなのない行の漢字が中国語の字形になる。
+    rune::text::set_language(state.lang.han(&languages));
     app(state)
         .on_ready(|_| {
             // 起動時間の計測用。
