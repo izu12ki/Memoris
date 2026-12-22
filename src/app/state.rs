@@ -123,8 +123,15 @@ impl State {
             return;
         }
         match open(self) {
+            // もう開いているなら、キャレットと取り消しの履歴を残す。
+            Ok(doc) if self.doc.as_ref().is_some_and(|d| d.path == doc.path && d.text == doc.text) => {
+                self.edit.focused = true;
+            }
             Ok(doc) => {
-                self.notice = None;
+                // 控えを残した知らせは、読んで閉じるまで出しておく。
+                if !matches!(self.notice, Some(Notice::Conflict(_))) {
+                    self.notice = None;
+                }
                 self.show(doc);
             }
             Err(OpenError::NotUtf8) => self.notice = Some(Notice::NotUtf8),
@@ -333,13 +340,12 @@ impl State {
     }
 
     pub fn use_folder(&mut self, folder: &Path) {
-        if let Err(e) = Config::set_folder(&self.config_dir.join("config.toml"), folder) {
-            self.notice = Some(Notice::ConfigError(e.to_string()));
-        } else {
-            self.notice = None;
-        }
+        let written = Config::set_folder(&self.config_dir.join("config.toml"), folder);
         self.config.folder = Some(folder.to_owned());
         self.new_note(now());
+        if let Err(e) = written {
+            self.notice = Some(Notice::ConfigError(e.to_string()));
+        }
     }
 
     pub fn use_default_folder(&mut self) {

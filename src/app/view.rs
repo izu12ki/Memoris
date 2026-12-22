@@ -50,7 +50,7 @@ fn quit_question(s: &State, dark: bool) -> El {
         .fill(t.card)
         .border(1.0, t.text_secondary.alpha(0.3))
         .child(text(w.quit_title).font(type_::TITLE).color(t.text))
-        .child(text(reason).font(type_::LABEL).color(t.text_secondary))
+        .child(text(reason).font(type_::LABEL).color(t.text_secondary).wrap())
         .child(
             row()
                 .gap(10.0)
@@ -147,8 +147,8 @@ fn welcome(s: &State, dark: bool) -> El {
         .gap(14.0)
         .padding(32.0)
         .child(text(w.welcome).font(type_::TITLE).color(t.text))
-        .child(text(w.welcome_detail).font(type_::LABEL).color(t.text_secondary))
-        .child(text(default_folder().display().to_string()).font(type_::LABEL).color(t.text))
+        .child(text(w.welcome_detail).font(type_::LABEL).color(t.text_secondary).wrap())
+        .child(text(default_folder().display().to_string()).font(type_::LABEL).color(t.text).wrap())
         .child(
             row()
                 .gap(10.0)
@@ -185,6 +185,6 @@ fn banner(s: &State, notice: &Notice, dark: bool) -> El {
         .gap(12.0)
         .center_y()
         .fill(t.press)
-        .child(text(message).font(type_::LABEL).color(t.text).grow(1.0).min_w(0.0))
+        .child(text(message).font(type_::LABEL).color(t.text).wrap().grow(1.0).min_w(0.0))
         .child(button("notice-close", w.close, false, dark).on_press(|s: &mut State| s.notice = None))
 }

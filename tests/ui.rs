@@ -646,3 +646,51 @@ fn quitting_with_unsaved_text_asks_first() {
     assert_eq!(ui.on_disk(), "ab");
     assert!(ui.leaving(), "保存できたら、頼まれたとおり終了する");
 }
+
+#[test]
+fn a_long_notice_wraps_beside_its_button() {
+    let ui = Ui::with("a");
+    let missing = ui.dir.path().join("とても長い名前のフォルダ".repeat(12));
+    Config::set_folder(&ui.cfg(), &missing).unwrap();
+    let ui = ui.restart();
+    let close = ui.rect("notice-close");
+    let elements = ui.rt.elements();
+    let message =
+        elements.iter().find(|e| e.text.as_deref().is_some_and(|t| t.contains("見つかりません"))).unwrap();
+    assert!(message.rect[0] + message.rect[2] <= close[0], "{:?} {close:?}", message.rect);
+    assert!(message.rect[3] > 30.0, "折り返して全部見せる");
+    assert!(close[0] + close[2] <= 900.0);
+}
+
+#[test]
+fn a_conflict_found_while_leaving_is_still_reported() {
+    let mut ui = Ui::with("元");
+    ui.typed("+手元");
+    fs::write(ui.note(), "外").unwrap();
+    ui.click("new");
+    assert_eq!(ui.text(), "");
+    assert!(matches!(ui.rt.state.notice, Some(Notice::Conflict(_))), "{:?}", ui.rt.state.notice);
+}
+
+#[test]
+fn choosing_a_folder_with_a_broken_config_still_reports_it() {
+    let ui = Ui::with("a");
+    fs::write(ui.cfg(), "folder =\n").unwrap();
+    let mut ui = ui.restart();
+    let notes = ui.notes();
+    ui.click("choose-folder");
+    ui.answer_dialog(&notes);
+    assert!(ui.has("editor"));
+    assert!(matches!(ui.rt.state.notice, Some(Notice::ConfigError(_))), "{:?}", ui.rt.state.notice);
+    assert_eq!(fs::read_to_string(ui.cfg()).unwrap(), "folder =\n");
+}
+
+#[test]
+fn reopening_the_open_note_keeps_its_undo() {
+    let mut ui = Ui::with("a");
+    ui.typed("b");
+    ui.click("recent-0");
+    assert_eq!(ui.focused().as_deref(), Some("editor"));
+    ui.command('z');
+    assert_eq!(ui.text(), "a");
+}
