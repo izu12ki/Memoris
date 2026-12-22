@@ -88,7 +88,10 @@ impl State {
     /// アプリが先に受けるキーか。変換中は、どれも日本語入力に渡す。
     pub fn takes_key(&self, ev: &KeyEvent) -> bool {
         let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
-        plain && !self.edit.is_composing() && matches!(ev.key, Key::Escape | Key::Enter | Key::Tab)
+        plain
+            && !self.quitting
+            && !self.edit.is_composing()
+            && matches!(ev.key, Key::Escape | Key::Enter | Key::Tab)
     }
 
     fn edit_key(&mut self, ev: &KeyEvent) -> bool {

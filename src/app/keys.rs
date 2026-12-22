@@ -47,6 +47,9 @@ impl Command {
 
 /// どこにフォーカスがあっても先に受ける。true なら入力欄には渡さない。
 pub fn capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.quitting {
+        return false;
+    }
     match Command::of(ev) {
         Some(command) => {
             command.run(s, tx);

@@ -8,6 +8,7 @@ publish = false
 description = "A small, fast Markdown notepad with live preview."
 
 [dependencies]
+rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 dirs = "7"
 htmd = "0.5"

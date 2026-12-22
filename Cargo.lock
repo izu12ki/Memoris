@@ -298,6 +298,7 @@ dependencies = [
  "htmd",
  "pulldown-cmark",
  "rune",
+ "rune-fs-watch",
  "tempfile",
  "toml_edit",
 ]
@@ -677,6 +678,15 @@ source = "git+https://github.com/anomalyco/rune?rev=583410fb68aa635aab9d6f74bacb
 dependencies = [
  "rune-alloc",
  "rune-unicode",
+]
+
+[[package]]
+name = "rune-fs-watch"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=583410fb68aa635aab9d6f74bacb60fc9ee97164#583410fb68aa635aab9d6f74bacb60fc9ee97164"
+dependencies = [
+ "libc",
+ "rune-win32",
 ]
 
 [[package]]

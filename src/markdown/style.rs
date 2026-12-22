@@ -351,6 +351,7 @@ fn bare_url(rest: &str) -> usize {
 }
 
 #[cfg(test)]
+#[allow(clippy::single_range_in_vec_init)] // 範囲 1 つの一覧と比べるため
 mod tests {
     use super::*;
 

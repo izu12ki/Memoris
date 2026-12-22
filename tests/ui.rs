@@ -59,7 +59,7 @@ impl Ui {
     }
 
     fn has(&self, key: &str) -> bool {
-        self.rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
+        self.rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
     }
     fn focused(&self) -> Option<String> {
         self.rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key)
@@ -74,6 +74,10 @@ impl Ui {
             .join("\n")
     }
 
+    /// アプリが終了を頼んだか。
+    fn leaving(&mut self) -> bool {
+        format!("{:?}", self.rt.take_shell_request()) == "Some(Quit)"
+    }
     fn wait(&mut self, seconds: f64) {
         let mut left = seconds;
         while left > 1e-9 {
@@ -499,4 +503,146 @@ fn modified_click_opens_only_safe_links() {
     let (urls, caret) = click(0.0, false);
     assert!(urls.is_empty() && caret < 12, "普通のクリックはキャレットだけ動かす: {caret}");
     assert!(click(1.0, true).0.is_empty());
+}
+
+// ---- 外での変更、保存の失敗、終了 ----
+
+#[test]
+fn outside_edit_reloads_a_clean_note() {
+    let mut ui = Ui::with("一行目\n二行目\n");
+    fs::write(ui.note(), "外で直した").unwrap();
+    ui.rt.state.check_disk();
+    assert_eq!(ui.text(), "外で直した");
+    assert!(ui.rt.state.notice.is_none());
+    ui.typed("!");
+    assert_eq!(ui.text(), "外で直した!");
+
+    ui.wait(0.4);
+    fs::write(ui.note(), "二度目").unwrap();
+    ui.rt.window_focus(false);
+    ui.rt.window_focus(true);
+    ui.rt.frame(0.0);
+    assert_eq!(ui.text(), "二度目", "窓に戻ったときにも確かめる");
+}
+
+#[test]
+fn outside_edit_with_local_changes_keeps_both() {
+    let mut ui = Ui::with("元");
+    ui.typed("+手元");
+    fs::write(ui.note(), "外").unwrap();
+    ui.rt.state.check_disk();
+    assert_eq!((ui.text(), ui.on_disk().as_str()), ("外", "外"));
+    let Some(Notice::Conflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
+    assert!(copy.file_name().unwrap().to_string_lossy().starts_with("t (競合 "));
+    assert_eq!(fs::read_to_string(copy).unwrap(), "元+手元");
+}
+
+#[test]
+fn outside_edit_during_composition_waits() {
+    let mut ui = Ui::with("元");
+    ui.typed("+");
+    ui.composing("へん");
+    fs::write(ui.note(), "外").unwrap();
+    ui.rt.state.check_disk();
+    ui.wait(1.0);
+    assert!(ui.rt.state.edit.is_composing(), "変換を壊さない");
+    assert_eq!((ui.text(), ui.on_disk().as_str()), ("元+", "外"));
+    ui.typed("変");
+    ui.wait(0.4);
+    assert_eq!(ui.text(), "外");
+    let Some(Notice::Conflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
+    assert_eq!(fs::read_to_string(copy).unwrap(), "元+変");
+}
+
+#[test]
+fn our_own_save_is_not_an_outside_edit() {
+    let mut ui = Ui::with("abc");
+    ui.key(Key::Left);
+    ui.typed("X");
+    ui.wait(0.4);
+    let caret = ui.rt.state.edit.focus;
+    ui.rt.state.check_disk();
+    ui.rt.frame(0.0);
+    assert_eq!((ui.text(), ui.rt.state.edit.focus), ("abXc", caret));
+    ui.command('z');
+    assert_eq!(ui.text(), "abc", "取り消しの履歴も残る");
+}
+
+#[test]
+fn deleted_note_stays_and_returns_on_typing() {
+    let mut ui = Ui::with("残る");
+    fs::remove_file(ui.note()).unwrap();
+    ui.rt.state.check_disk();
+    ui.wait(1.0);
+    assert!(matches!(ui.rt.state.notice, Some(Notice::Deleted)));
+    assert_eq!(ui.text(), "残る");
+    assert!(!ui.note().exists());
+    ui.typed("!");
+    ui.wait(0.4);
+    assert_eq!(ui.on_disk(), "残る!");
+    assert!(ui.rt.state.notice.is_none());
+}
+
+#[test]
+fn failed_save_shows_why_and_retries() {
+    let mut ui = Ui::with("a");
+    fs::remove_dir_all(ui.notes()).unwrap();
+    ui.typed("b");
+    ui.wait(0.4);
+    assert!(matches!(ui.rt.state.notice, Some(Notice::SaveFailed(_))));
+    assert_eq!(ui.text(), "ab");
+    ui.click("notice-close");
+    assert!(ui.shown().contains("未保存"), "知らせを閉じても、保存済みとは出さない");
+    ui.command('n');
+    assert_eq!(ui.text(), "ab", "保存できないまま別のメモに移らない");
+    fs::create_dir(ui.notes()).unwrap();
+    ui.wait(5.2);
+    assert_eq!(ui.on_disk(), "ab");
+    assert!(ui.rt.state.notice.is_none());
+    assert!(ui.shown().contains("保存済み"));
+}
+
+#[test]
+fn quitting_with_unsaved_text_asks_first() {
+    let broken = || {
+        let mut ui = Ui::with("a");
+        fs::remove_dir_all(ui.notes()).unwrap();
+        ui.typed("b");
+        ui.rt.request_quit(rune::QuitReason::User);
+        ui.rt.frame(0.0);
+        assert!(!ui.rt.quitted() && ui.has("quit-anyway"));
+        ui
+    };
+    let mut ui = broken();
+    ui.click("go-back");
+    assert!(!ui.has("quit-anyway"));
+    ui.typed("c");
+    assert_eq!(ui.text(), "abc");
+    ui.rt.request_close();
+    ui.rt.frame(0.0);
+    assert!(ui.has("quit-anyway"), "窓を閉じるときも確かめる");
+
+    let mut ui = broken();
+    ui.wait(0.1);
+    assert_eq!(ui.focused().as_deref(), Some("go-back"));
+    ui.key(Key::Escape);
+    assert!(!ui.has("quit-anyway"), "Esc でも戻る");
+
+    let mut ui = broken();
+    ui.wait(0.1);
+    ui.key(Key::Enter);
+    assert!(!ui.has("quit-anyway") && !ui.rt.quitted(), "Enter は安全な方");
+    assert_eq!(ui.text(), "ab");
+
+    let mut ui = broken();
+    ui.click("quit-anyway");
+    assert!(ui.leaving());
+    ui.rt.request_quit(rune::QuitReason::User);
+    assert!(ui.rt.quitted(), "もう一度は聞かない");
+
+    let mut ui = broken();
+    fs::create_dir(ui.notes()).unwrap();
+    ui.wait(5.2);
+    assert_eq!(ui.on_disk(), "ab");
+    assert!(ui.leaving(), "保存できたら、頼まれたとおり終了する");
 }

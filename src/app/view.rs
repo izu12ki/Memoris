@@ -23,7 +23,49 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.doc.is_some() {
         root = root.child(sidebar(s, dark));
     }
-    root.child(right.child(main))
+    root = root.child(right.child(main));
+    if s.quitting {
+        root = root.child(quit_question(s, dark));
+    }
+    root
+}
+
+/// 保存できないまま終了するかの確認。
+fn quit_question(s: &State, dark: bool) -> El {
+    let (t, w) = (tok::theme(dark), s.words());
+    let reason = match &s.notice {
+        Some(Notice::SaveFailed(e)) => e.clone(),
+        _ => w.save_failed.to_owned(),
+    };
+    let framed = |b: El| b.focusable(true).border(1.0, t.text_secondary.alpha(0.3));
+    let question = col()
+        .key("quit-question")
+        .role("alertdialog")
+        .label(w.quit_title)
+        .modal_tx(false, |s: &mut State, tx: &mut Tx| s.keep_editing(tx))
+        .center()
+        .gap(12.0)
+        .padding(24.0)
+        .radius(10.0)
+        .fill(t.card)
+        .border(1.0, t.text_secondary.alpha(0.3))
+        .child(text(w.quit_title).font(type_::TITLE).color(t.text))
+        .child(text(reason).font(type_::LABEL).color(t.text_secondary))
+        .child(
+            row()
+                .gap(10.0)
+                .child(
+                    framed(button("go-back", w.go_back, true, dark))
+                        .autofocus()
+                        .default_button()
+                        .on_press(|s: &mut State, tx: &mut Tx| s.keep_editing(tx)),
+                )
+                .child(
+                    framed(button("quit-anyway", w.quit_anyway, false, dark))
+                        .on_press(|s: &mut State, tx: &mut Tx| s.quit_anyway(tx)),
+                ),
+        );
+    row().absolute(0.0, 0.0).w_full().h_full().center().fill(t.bg.alpha(0.7)).child(question)
 }
 
 fn button(key: impl Into<String>, label: &str, on: bool, dark: bool) -> El {
@@ -97,7 +139,7 @@ fn page(s: &State, dark: bool) -> El {
 /// フォルダを選ぶ画面。
 fn welcome(s: &State, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
-    let framed = |b: El| b.border(1.0, t.text_secondary.alpha(0.3));
+    let framed = |b: El| b.focusable(true).border(1.0, t.text_secondary.alpha(0.3));
     col()
         .grow(1.0)
         .w_full()
@@ -112,6 +154,7 @@ fn welcome(s: &State, dark: bool) -> El {
                 .gap(10.0)
                 .child(
                     framed(button("use-default", w.use_folder, true, dark))
+                        .default_button()
                         .on_press(State::use_default_folder),
                 )
                 .child(

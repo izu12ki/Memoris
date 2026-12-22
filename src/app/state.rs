@@ -1,6 +1,7 @@
 //! アプリの状態と、メモの切り替え。
+use super::watch::Watch;
 use crate::i18n::{Lang, Words};
-use crate::store::{self, Autosave, Config, Document, OpenError, Recent, SaveOutcome};
+use crate::store::{self, Autosave, Config, DiskState, Document, OpenError, Recent, SaveOutcome};
 use chrono::{NaiveDate, NaiveDateTime};
 use rune::{FileDialogOptions, TextEdit, Tx};
 use std::path::{Path, PathBuf};
@@ -33,8 +34,21 @@ pub struct State {
     pub(super) autosave: Autosave,
     /// 前のフレームから本文が変わった。
     touched: bool,
+    /// 外で変わったかもしれない。変換中は確かめずに待つ。
+    check: bool,
+    /// 保存に失敗したとき、次に試す時刻。
+    retry: Option<f64>,
+    clock: f64,
+    /// 保存できないまま終了しようとして、確認を出している。
+    pub quitting: bool,
+    /// 保存せずに終了すると決めた。
+    discard: bool,
+    watch: Option<Watch>,
     config_dir: PathBuf,
 }
+
+/// 保存に失敗したあと、次に試すまでの秒数。
+const RETRY: f64 = 5.0;
 
 impl State {
     /// `languages` は OS の優先順。
@@ -57,6 +71,12 @@ impl State {
             lang,
             autosave: Autosave::default(),
             touched: false,
+            check: false,
+            retry: None,
+            clock: 0.0,
+            quitting: false,
+            discard: false,
+            watch: None,
             config_dir,
         };
         s.refresh_titles();
@@ -119,8 +139,20 @@ impl State {
         self.edit.focused = true;
         let exists = doc.path.is_file();
         self.doc = Some(doc);
+        self.follow();
         if exists {
             self.remember();
+        }
+    }
+
+    pub fn start_watching(&mut self, wake: impl Fn() + Send + 'static) {
+        self.watch = Some(Watch::new(wake));
+        self.follow();
+    }
+
+    fn follow(&mut self) {
+        if let (Some(watch), Some(doc)) = (&mut self.watch, &self.doc) {
+            watch.follow(&doc.path);
         }
     }
 
@@ -143,7 +175,7 @@ impl State {
 
     /// 状態の行に「保存済み」と出してよいか。
     pub fn is_saved(&self) -> bool {
-        !self.touched && self.next_save().is_none() && !matches!(self.notice, Some(Notice::SaveFailed(_)))
+        !self.touched && self.next_save().is_none()
     }
 
     /// 変換中の文字を確定し、必要なら今すぐ保存する。メモを切り替える前に必ず呼ぶ。
@@ -158,11 +190,17 @@ impl State {
 
     /// 次に保存する時刻。待つものがなければ None で、画面は止まったままになる。
     pub fn next_save(&self) -> Option<f64> {
-        self.autosave.due_at()
+        self.autosave.due_at().into_iter().chain(self.retry).reduce(f64::min)
     }
 
     /// 描く前に毎回呼ばれる。`clock` は起動からの秒数。
     pub fn tick(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        self.clock = clock;
+        self.check |= self.watch.as_ref().is_some_and(Watch::take_changed);
+        let checked = self.check && !self.edit.is_composing();
+        if checked {
+            self.check_disk();
+        }
         // クリックで変換が確定したときなど、知らせなしに本文が変わることもある。
         let differs = self.doc.as_ref().is_some_and(|d| d.text != self.edit.text);
         if differs && (self.touched || self.next_save().is_none()) {
@@ -170,37 +208,127 @@ impl State {
         }
         self.touched = false;
         match self.next_save() {
+            // 外でも変わっていると画面が入れ替わるので、変換が終わるまで待つ。
+            Some(due) if clock >= due && self.edit.is_composing() && self.changed_outside() => {
+                self.check = true;
+                checked
+            }
             Some(due) if clock >= due => {
                 self.save();
+                if self.quitting && !self.is_dirty() {
+                    tx.quit();
+                }
                 true
             }
             Some(due) => {
                 tx.wake_after(Duration::from_secs_f64(due - clock));
-                false
+                checked
             }
-            None => false,
+            None => checked,
         }
+    }
+
+    fn changed_outside(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| !matches!(d.disk_state(), Ok(DiskState::Same)))
+    }
+
+    /// 外での変更を取り込む。変換中なら、確定してから次の `tick` で行う。
+    pub fn check_disk(&mut self) {
+        self.check = self.edit.is_composing();
+        if self.check {
+            return;
+        }
+        let Some(doc) = &mut self.doc else { return };
+        match doc.disk_state() {
+            Ok(DiskState::Changed) => {
+                doc.text.clone_from(&self.edit.text);
+                if doc.is_dirty() {
+                    self.save();
+                } else {
+                    self.reload();
+                }
+            }
+            Ok(DiskState::Missing) => self.notice = Some(Notice::Deleted),
+            Ok(DiskState::Same) if self.notice == Some(Notice::Deleted) => self.notice = None,
+            // 一時的に読めないだけのこともある。保存のときに改めて確かめる。
+            Ok(DiskState::Same) | Err(_) => {}
+        }
+    }
+
+    fn reload(&mut self) {
+        let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) else { return };
+        match Document::open(&path) {
+            Ok(mut doc) => {
+                doc.conflict_label = self.words().conflict_label;
+                self.replace_text(&doc.text);
+                self.doc = Some(doc);
+                if self.notice == Some(Notice::Deleted) {
+                    self.notice = None;
+                }
+                self.refresh_titles();
+            }
+            Err(OpenError::NotUtf8) => self.notice = Some(Notice::NotUtf8),
+            Err(OpenError::Io(_)) => {}
+        }
+    }
+
+    /// 本文を入れ替え、キャレットはなるべく同じ場所に置く。
+    fn replace_text(&mut self, text: &str) {
+        let caret =
+            (0..=self.edit.focus.min(text.len())).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+        let focused = self.edit.focused;
+        self.edit = TextEdit::new(text);
+        self.edit.set_selection(caret, caret);
+        self.edit.focused = focused;
+    }
+
+    pub fn quit_anyway(&mut self, tx: &mut Tx) {
+        self.discard = true;
+        self.quitting = false;
+        tx.quit();
+    }
+
+    pub fn keep_editing(&mut self, tx: &mut Tx) {
+        self.quitting = false;
+        tx.cancel_quit();
+        self.edit.focused = true;
+    }
+
+    /// 終了してよいか。保存できない内容があれば、画面で確かめる。
+    pub fn may_quit(&mut self) -> bool {
+        self.flush();
+        self.quitting = self.is_dirty() && !self.discard;
+        !self.quitting
     }
 
     fn save(&mut self) {
         self.autosave.saved();
+        self.retry = None;
         self.touched = false;
         let Some(doc) = &mut self.doc else { return };
         doc.text.clone_from(&self.edit.text);
         match doc.save(now()) {
-            Ok(SaveOutcome::Unchanged) => {}
+            Ok(SaveOutcome::Unchanged) => {
+                if matches!(self.notice, Some(Notice::SaveFailed(_))) {
+                    self.notice = None;
+                }
+            }
             Ok(SaveOutcome::Saved) => {
                 if matches!(self.notice, Some(Notice::SaveFailed(_) | Notice::Deleted)) {
                     self.notice = None;
                 }
+                self.follow();
                 self.remember();
             }
             Ok(SaveOutcome::Conflict { copy }) => {
-                self.edit = TextEdit::new(doc.text.clone());
-                self.edit.focused = true;
+                let text = doc.text.clone();
+                self.replace_text(&text);
                 self.notice = Some(Notice::Conflict(copy));
             }
-            Err(e) => self.notice = Some(Notice::SaveFailed(e.to_string())),
+            Err(e) => {
+                self.notice = Some(Notice::SaveFailed(e.to_string()));
+                self.retry = Some(self.clock + RETRY);
+            }
         }
     }
 
