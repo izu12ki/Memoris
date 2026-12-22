@@ -694,3 +694,19 @@ fn reopening_the_open_note_keeps_its_undo() {
     ui.command('z');
     assert_eq!(ui.text(), "a");
 }
+
+#[test]
+fn the_caret_stops_blinking_when_nothing_happens() {
+    let mut ui = Ui::with("abc");
+    ui.wait(1.0);
+    assert!(ui.rt.state.caret_blinks());
+    ui.wait(4.5);
+    assert!(!ui.rt.state.caret_blinks(), "待機中は描き直さない");
+    ui.key(Key::Left);
+    ui.wait(0.1);
+    assert!(ui.rt.state.caret_blinks());
+    ui.wait(5.5);
+    ui.typed("d");
+    ui.wait(0.1);
+    assert!(ui.rt.state.caret_blinks());
+}

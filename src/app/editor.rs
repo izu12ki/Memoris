@@ -60,7 +60,8 @@ pub fn editor(s: &State, dark: bool) -> El {
         .on_edit(|s: &mut State| &mut s.edit)
         .on_input_change(|s: &mut State, _| s.touched())
         // キャレットの行が変わったら、記号の表示を変えるために描き直す。
-        .on_input_selection(|_: &mut State, _| {})
+        .on_input_selection(|s: &mut State, _| s.stirred())
+        .caret_blink(s.caret_blinks())
         .on_input_key(|s: &mut State, ev, _: &mut Tx| s.edit_key(ev))
         .on_input_press(|s: &mut State, press, tx: &mut Tx| s.press(press, tx))
         .on_input_paste(|s: &mut State, content, _: &mut Tx| s.paste(content))

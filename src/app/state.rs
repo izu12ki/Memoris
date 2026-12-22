@@ -39,6 +39,10 @@ pub struct State {
     /// 保存に失敗したとき、次に試す時刻。
     retry: Option<f64>,
     clock: f64,
+    /// 入力やキャレットの移動があった。
+    stirred: bool,
+    /// キャレットの点滅を止める時刻。点滅のたびの描き直しをなくし、待機中の CPU を 0 にする。
+    caret_rests: f64,
     /// 保存できないまま終了しようとして、確認を出している。
     pub quitting: bool,
     /// 保存せずに終了すると決めた。
@@ -49,6 +53,8 @@ pub struct State {
 
 /// 保存に失敗したあと、次に試すまでの秒数。
 const RETRY: f64 = 5.0;
+/// 何もしないとき、キャレットの点滅を止めるまでの秒数。
+const CARET_REST: f64 = 5.0;
 
 impl State {
     /// `languages` は OS の優先順。
@@ -74,6 +80,8 @@ impl State {
             check: false,
             retry: None,
             clock: 0.0,
+            stirred: true,
+            caret_rests: 0.0,
             quitting: false,
             discard: false,
             watch: None,
@@ -193,6 +201,15 @@ impl State {
 
     pub(super) fn touched(&mut self) {
         self.touched = true;
+        self.stirred = true;
+    }
+
+    pub(super) fn stirred(&mut self) {
+        self.stirred = true;
+    }
+
+    pub fn caret_blinks(&self) -> bool {
+        self.clock < self.caret_rests
     }
 
     /// 次に保存する時刻。待つものがなければ None で、画面は止まったままになる。
@@ -202,7 +219,22 @@ impl State {
 
     /// 描く前に毎回呼ばれる。`clock` は起動からの秒数。
     pub fn tick(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let blinked = self.caret_blinks();
         self.clock = clock;
+        if std::mem::take(&mut self.stirred) {
+            self.caret_rests = clock + CARET_REST;
+        }
+        let redraw = self.keep_in_sync(clock, tx);
+        let rests = self.caret_blinks().then_some(self.caret_rests);
+        // 過ぎた時刻は、変換が終わるのを待っている保存。次の入力で起きる。
+        let next = self.next_save().into_iter().chain(rests).filter(|&t| t > clock).reduce(f64::min);
+        if let Some(next) = next {
+            tx.wake_after(Duration::from_secs_f64(next - clock));
+        }
+        redraw || blinked != self.caret_blinks()
+    }
+
+    fn keep_in_sync(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.check |= self.watch.as_ref().is_some_and(Watch::take_changed);
         let checked = self.check && !self.edit.is_composing();
         if checked {
@@ -227,11 +259,7 @@ impl State {
                 }
                 true
             }
-            Some(due) => {
-                tx.wake_after(Duration::from_secs_f64(due - clock));
-                checked
-            }
-            None => checked,
+            _ => checked,
         }
     }
 
