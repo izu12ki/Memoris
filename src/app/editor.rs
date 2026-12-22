@@ -140,9 +140,14 @@ impl State {
     /// 選んだ範囲を、Markdown の文字と HTML の両方で渡す。選んでいなければ全文。
     pub fn copy_rich(&self, tx: &mut Tx) {
         let range = self.selection();
-        let source = if range.is_empty() { self.edit.text.as_str() } else { &self.edit.text[range] };
+        let range = if range.is_empty() { 0..self.edit.text.len() } else { range };
+        let start = range.start;
+        let source = &self.edit.text[range];
         if !source.is_empty() {
-            tx.copy_rich(ClipboardContent::new(source).with_html(markdown::to_html(source)));
+            // 先頭の設定は、読む人には要らない。設定だけを選んでいれば、そのまま渡す。
+            let settings = markdown::settings_end(&self.edit.text).saturating_sub(start);
+            let body = source.get(settings..).filter(|b| !b.trim().is_empty()).unwrap_or(source);
+            tx.copy_rich(ClipboardContent::new(source).with_html(markdown::to_html(body)));
         }
     }
 

@@ -6,5 +6,5 @@ mod notes;
 
 pub use autosave::Autosave;
 pub use config::{Config, config_dir, default_folder};
-pub use document::{DiskState, Document, OpenError, SaveOutcome};
+pub use document::{DiskState, Document, OpenError, SaveOutcome, link_target};
 pub use notes::{Recent, daily_note, new_note, title};

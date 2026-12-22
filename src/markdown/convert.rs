@@ -3,11 +3,13 @@
 use htmd::element_handler::{HandlerResult, Handlers};
 use htmd::options::{BulletListMarker, Options};
 use htmd::{Element, HtmlToMarkdown};
+use markup5ever_rcdom::{Node, NodeData};
 use pulldown_cmark::{CowStr, Event, Parser, Tag};
 use std::borrow::Cow;
+use std::rc::Rc;
 
 /// これがなければ書式のない貼り付けとみなし、文字をそのまま使う。
-const FORMATTED: [&str; 19] = [
+const FORMATTED: [&str; 22] = [
     "<h1",
     "<h2",
     "<h3",
@@ -27,11 +29,15 @@ const FORMATTED: [&str; 19] = [
     "<pre",
     "<blockquote",
     "<del",
+    "<s>",
+    "<s ",
+    "<strike",
 ];
 
 /// 貼り付けで実際に入れる文字。書式があれば Markdown に直す。
 pub fn paste_text(plain: &str, html: Option<&str>, in_code: bool) -> String {
-    let converted = html.filter(|_| !in_code).and_then(|html| from_html(&with_header_rows(plain, html)?));
+    let converted =
+        html.filter(|_| !in_code).and_then(|html| from_html(&with_header_rows(plain, &lower_tags(html))?));
     match converted {
         Some(md) if !is_source(plain, &md) => unescape(&md),
         _ => plain.to_owned(),
@@ -64,6 +70,17 @@ fn safe(url: CowStr) -> CowStr {
         None | Some("http" | "https" | "mailto") => url,
         Some(_) => "".into(),
     }
+}
+
+/// 古いメールソフトなどの `<B>` を `<b>` にそろえる。
+fn lower_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut in_name = false;
+    for c in html.chars() {
+        in_name = c == '<' || in_name && (c == '/' || c.is_ascii_alphanumeric());
+        out.push(if in_name { c.to_ascii_lowercase() } else { c });
+    }
+    out
 }
 
 /// 表計算の表には見出しの行がなく、そのままでは表にならない。最初の行を見出しにする。
@@ -171,12 +188,11 @@ fn is_source(plain: &str, md: &str) -> bool {
 fn from_html(html: &str) -> Option<String> {
     let block = ["<p", "<li", "<h1", "<h2", "<h3"].iter().any(|t| html.contains(t));
     let from_code_editor = !block && (html.contains("white-space: pre") || html.contains("white-space:pre"));
-    let weighted = |h: &str| {
-        ["font-weight:700", "font-weight:bold", "font-weight: 700", "font-weight: bold"]
-            .iter()
-            .any(|t| h.contains(t))
-    };
-    if from_code_editor || !(FORMATTED.iter().any(|t| html.contains(t)) || weighted(html)) {
+    let css = html.to_ascii_lowercase().replace(": ", ":");
+    let styled = ["font-weight:700", "font-weight:bold", "font-style:italic", "line-through"]
+        .iter()
+        .any(|t| css.contains(t));
+    if from_code_editor || !(FORMATTED.iter().any(|t| html.contains(t)) || styled) {
         return None;
     }
     let md = HtmlToMarkdown::builder()
@@ -187,7 +203,7 @@ fn from_html(html: &str) -> Option<String> {
             ..Options::default()
         })
         .skip_tags(vec!["script", "style", "meta", "title", "head"])
-        .add_handler(vec!["b", "strong", "span"], weight)
+        .add_handler(vec!["b", "strong", "i", "em", "del", "s", "strike", "span"], emphasis)
         .build()
         .convert(html)
         .ok()?;
@@ -195,27 +211,76 @@ fn from_html(html: &str) -> Option<String> {
     (!md.is_empty()).then(|| md.to_owned())
 }
 
-/// 太字かどうかを、タグではなく見た目の指定で決める。Google ドキュメントは全体を細字の `<b>` で包む。
-fn weight(handlers: &dyn Handlers, element: Element) -> Option<HandlerResult> {
-    let css: String = element
-        .attrs
-        .iter()
-        .filter(|a| &*a.name.local == "style")
-        .flat_map(|a| a.value.chars().filter(|c| !c.is_whitespace()))
-        .collect();
-    let weight = css.split(';').filter_map(|d| d.strip_prefix("font-weight:")).next_back();
-    let bold = match weight {
-        Some("bold" | "bolder" | "600" | "700" | "800" | "900") => true,
-        Some(_) => false,
-        None => element.tag != "span",
-    };
+/// 太字、斜体、取り消し線の記号。
+const MARKS: [&str; 3] = ["~~", "**", "*"];
+
+/// 書式を、タグだけでなく見た目の指定でも決める。Google ドキュメントは全体を細字の `<b>` で包む。
+fn emphasis(handlers: &dyn Handlers, element: Element) -> Option<HandlerResult> {
     let inner = handlers.walk_children(element.node);
     let text = inner.content.trim();
-    if !bold || text.is_empty() || text.contains("\n\n") || (text.starts_with("**") && text.ends_with("**")) {
+    let mut given = given(element.node);
+    if text.is_empty() || text.contains("\n\n") || has_block(element.node) {
         return Some(inner);
     }
+    let mut node = element.node.clone();
+    while let Some(outer) = parent(&node) {
+        if ["pre", "code"].contains(&tag(&outer)) {
+            return Some(inner);
+        }
+        // 外側ですでに付くものは重ねない。
+        let outside = self::given(&outer);
+        if outside.contains(&true) && !has_block(&outer) {
+            given = std::array::from_fn(|n| given[n] && !outside[n]);
+        }
+        node = outer;
+    }
+    let marks: Vec<&str> = MARKS.into_iter().zip(given).filter_map(|(m, on)| on.then_some(m)).collect();
+    let closing: String = marks.iter().rev().copied().collect();
     let lead = inner.content.len() - inner.content.trim_start().len();
-    Some(format!("{}**{text}**{}", &inner.content[..lead], &inner.content[lead + text.len()..]).into())
+    let (before, after) = (&inner.content[..lead], &inner.content[lead + text.len()..]);
+    Some(format!("{before}{}{text}{closing}{after}", marks.concat()).into())
+}
+
+/// この要素が付ける書式。順は `MARKS` と同じ。
+fn given(node: &Node) -> [bool; 3] {
+    let NodeData::Element { attrs, .. } = &node.data else { return [false; 3] };
+    let css: String = attrs
+        .borrow()
+        .iter()
+        .filter(|a| &*a.name.local == "style")
+        .flat_map(|a| a.value.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_ascii_lowercase()))
+        .collect();
+    let value =
+        |name: &str| css.split(';').filter_map(|d| d.strip_prefix(name)?.strip_prefix(':')).next_back();
+    let tag = tag(node);
+    let strike = ["text-decoration", "text-decoration-line"]
+        .iter()
+        .any(|name| value(name).is_some_and(|v| v.contains("line-through")));
+    [
+        strike || ["del", "s", "strike"].contains(&tag),
+        value("font-weight").map_or(["b", "strong"].contains(&tag), |v| {
+            ["bold", "bolder", "600", "700", "800", "900"].contains(&v)
+        }),
+        value("font-style").map_or(["i", "em"].contains(&tag), |v| v == "italic" || v.starts_with("oblique")),
+    ]
+}
+
+fn tag(node: &Node) -> &str {
+    if let NodeData::Element { name, .. } = &node.data { &name.local } else { "" }
+}
+
+fn parent(node: &Node) -> Option<Rc<Node>> {
+    let up = node.parent.take();
+    let found = up.as_ref().and_then(|p| p.upgrade());
+    node.parent.set(up);
+    found
+}
+
+/// 段落などを含むか。Markdown の強調は、段落をまたげない。
+fn has_block(node: &Node) -> bool {
+    const BLOCKS: [&str; 14] =
+        ["p", "div", "li", "ul", "ol", "table", "pre", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"];
+    node.children.borrow().iter().any(|c| BLOCKS.contains(&tag(c)) || has_block(c))
 }
 
 #[cfg(test)]
@@ -341,5 +406,27 @@ mod tests {
         let code = "<p><b>a</b> <code>x\\_y</code></p><pre><code>p\\_q\n</code></pre>";
         let got = paste_text("x", Some(code), false);
         assert!(got.contains("`x\\_y`") && got.contains("p\\_q"), "コードは変えない: {got}");
+    }
+
+    #[test]
+    fn styles_given_by_css_or_nested_tags_become_one_mark() {
+        for (html, want) in [
+            ("<p><b><span style=\"font-weight:700\">x</span> y</b></p>", "**x y**"),
+            ("<p><strong><em><b>x</b></em></strong></p>", "***x***"),
+            ("<p>a <span style=\"font-style:italic\">b</span> c</p>", "a *b* c"),
+            ("<p><em><span style=\"font-style: italic;\">b</span></em></p>", "*b*"),
+            ("<p><span style=\"font-weight:700;font-style:italic\">b</span></p>", "***b***"),
+            ("<p>a <s>b</s> <strike>c</strike> <del>d</del></p>", "a ~~b~~ ~~c~~ ~~d~~"),
+            ("<p>a <span style=\"text-decoration:line-through\">b</span></p>", "a ~~b~~"),
+            ("<P>a <B>b</B> <I>c</I></P>", "a **b** *c*"),
+            ("<UL><LI>a</LI></UL>", "- a"),
+            (
+                "<p><b>a</b></p><pre><code><span style=\"font-weight:700\">let</span> x</code></pre>",
+                "**a**\n\n```\nlet x\n```",
+            ),
+            ("<b><p>a</p><p><b>b</b></p></b>", "a\n\n**b**"),
+        ] {
+            assert_eq!(paste_text("x", Some(html), false), want, "{html}");
+        }
     }
 }

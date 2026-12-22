@@ -18,6 +18,7 @@ jobs:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev
+      - run: rustup show   # rust-toolchain.toml の版を入れる
       - run: cargo test --locked
       - run: cargo build --release --locked
       - if: runner.os == 'macOS'

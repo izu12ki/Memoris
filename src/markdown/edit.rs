@@ -1,5 +1,5 @@
 //! Enter、Tab、太字、チェックの編集。1 つの置き換えとして返し、取り消しも 1 回で戻る。
-use super::style::{prefix, task_box_at, text_line};
+use super::style::{Kind, line_at, prefix, task_box_at};
 use std::ops::Range;
 
 /// `range` を `insert` に置き換え、`select` を選ぶ。`select` は置き換えた後の位置。
@@ -15,27 +15,44 @@ pub fn enter(src: &str, sel: Range<usize>) -> Option<Edit> {
     if !sel.is_empty() {
         return None;
     }
-    let line = text_line(src, sel.start)?;
+    // 改行が混ざったファイルでは `\r` も本文にある。その前で改行し、行の改行をそろえる。
+    let inside_crlf = src[..sel.start].ends_with('\r') && src[sel.start..].starts_with('\n');
+    let at = sel.start - usize::from(inside_crlf);
+    let (line, kind) = line_at(src, at)?;
     let text = &src[line.clone()];
-    let p = prefix(text);
-    if p.content == 0 || sel.start < line.start + p.content {
-        return None;
+    let crlf = text.ends_with('\r') && line.end < src.len();
+    let text = if crlf { &text[..text.len() - 1] } else { text };
+    let newline = if crlf { "\r\n" } else { "\n" };
+    let insert = |more: &str| {
+        let caret = at + newline.len() + more.len();
+        Some(Edit { range: at..at, insert: format!("{newline}{more}"), select: caret..caret })
+    };
+    let ordinary = if crlf { insert("") } else { None };
+    let p = match kind {
+        Kind::Text => prefix(text),
+        Kind::Fence(quote) | Kind::Code(quote) if quote > 0 && at >= line.start + quote => {
+            return insert(&text[..quote]);
+        }
+        _ => return ordinary,
+    };
+    if p.content == 0 || at < line.start + p.content {
+        return ordinary;
     }
     if text[p.content..].trim().is_empty() {
-        return Some(Edit { range: line.clone(), insert: String::new(), select: line.start..line.start });
+        let range = line.start..line.start + text.len();
+        return Some(Edit { range, insert: String::new(), select: line.start..line.start });
     }
-    let mut insert = format!("\n{}", &text[..p.quote]);
+    let mut more = text[..p.quote].to_owned();
     if let Some(b) = p.bullet {
-        insert += &text[p.quote..b.start];
+        more += &text[p.quote..b.start];
         let bullet = &text[b];
         match bullet[..bullet.len() - 1].parse::<u32>() {
-            Ok(n) => insert += &format!("{}{}", n + 1, &bullet[bullet.len() - 1..]),
-            Err(_) => insert += bullet,
+            Ok(n) => more += &format!("{}{}", n + 1, &bullet[bullet.len() - 1..]),
+            Err(_) => more += bullet,
         }
-        insert += if p.task.is_some() { " [ ] " } else { " " };
+        more += if p.task.is_some() { " [ ] " } else { " " };
     }
-    let caret = sel.start + insert.len();
-    Some(Edit { range: sel, insert, select: caret..caret })
+    insert(&more)
 }
 
 /// 選んだ行の字下げを増やす。`out` なら減らす。
@@ -224,5 +241,28 @@ mod tests {
         assert_eq!(flip("- [x] a", 3).as_deref(), Some("- [ ] a"));
         assert_eq!(flip("- [X] a", 3).as_deref(), Some("- [ ] a"));
         assert_eq!(flip("- [ ] a", 6), None);
+    }
+
+    #[test]
+    fn enter_in_a_quoted_code_block_stays_in_the_quote() {
+        for (from, to) in
+            [("> ```\n> a|\n> ```", "> ```\n> a\n> |\n> ```"), ("> ```|", "> ```\n> |"), (">a|", ">a\n>|")]
+        {
+            assert_eq!(on_enter(from).as_deref(), Some(to), "{from}");
+        }
+    }
+
+    #[test]
+    fn enter_keeps_the_newlines_of_the_line() {
+        for (from, to) in [
+            ("- a|\r\n- b\nc", "- a\r\n- |\r\n- b\nc"),
+            ("- a\r|\n- b\nc", "- a\r\n- |\r\n- b\nc"),
+            ("- |\r\nb\nc", "|\r\nb\nc"),
+            ("a|b\r\nc\nd", "a\r\n|b\r\nc\nd"),
+            ("```\r\na|\r\n```\n", "```\r\na\r\n|\r\n```\n"),
+        ] {
+            assert_eq!(on_enter(from).as_deref(), Some(to), "{from:?}");
+        }
+        assert_eq!(on_enter("a\r\nb|\nc"), None);
     }
 }

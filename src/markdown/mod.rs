@@ -5,4 +5,4 @@ mod style;
 
 pub use convert::{paste_text, to_html};
 pub use edit::{Edit, enter, indent, toggle_task, wrap};
-pub use style::{Style, Styled, in_code_block, link_at, style, task_box_at};
+pub use style::{Style, Styled, in_code_block, link_at, settings_end, style, task_box_at};

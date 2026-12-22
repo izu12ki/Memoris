@@ -31,11 +31,17 @@ pub fn style(src: &str, active: Range<usize>) -> Styled {
         let shown = active.start <= line.end && active.end >= line.start;
         match kind {
             Kind::Verbatim => {}
-            Kind::Fence => {
-                out.styles.push((line.clone(), Style::CodeBlock));
-                out.styles.push((line, Style::Marker));
+            Kind::Fence(quote) | Kind::Code(quote) => {
+                let body = line.start + quote..line.end;
+                if quote > 0 {
+                    out.styles.push((line.clone(), Style::Quote));
+                    out.mark(line.start..body.start, shown);
+                }
+                out.styles.push((body.clone(), Style::CodeBlock));
+                if matches!(kind, Kind::Fence(_)) {
+                    out.styles.push((body, Style::Marker));
+                }
             }
-            Kind::Code => out.styles.push((line, Style::CodeBlock)),
             Kind::Text => out.line(src, line, shown),
         }
     }
@@ -57,7 +63,7 @@ pub fn link_at(src: &str, at: usize) -> Option<&str> {
 
 /// 囲みコードの中か。囲みの行も含む。
 pub fn in_code_block(src: &str, at: usize) -> bool {
-    lines(src).find(|(l, _)| at <= l.end).is_some_and(|(_, k)| matches!(k, Kind::Fence | Kind::Code))
+    line_at(src, at).is_some_and(|(_, k)| matches!(k, Kind::Fence(_) | Kind::Code(_)))
 }
 
 /// `at` を含む `[ ]` や `[x]` の範囲。
@@ -68,52 +74,95 @@ pub fn task_box_at(src: &str, at: usize) -> Option<Range<usize>> {
 }
 
 /// `at` のある行。囲みコードや表の中なら None。
-pub(super) fn text_line(src: &str, at: usize) -> Option<Range<usize>> {
-    lines(src).find(|(l, _)| at <= l.end).filter(|(_, k)| *k == Kind::Text).map(|(l, _)| l)
+fn text_line(src: &str, at: usize) -> Option<Range<usize>> {
+    line_at(src, at).filter(|(_, k)| *k == Kind::Text).map(|(l, _)| l)
+}
+
+pub(super) fn line_at(src: &str, at: usize) -> Option<(Range<usize>, Kind)> {
+    lines(src).find(|(l, _)| at <= l.end)
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Text,
     /// 先頭の設定と表。書いたまま見せる。
     Verbatim,
-    Fence,
-    Code,
+    /// 囲みコード。数は、引用の中にあるときの `> ` の長さ。
+    Fence(usize),
+    Code(usize),
 }
 
 /// 行ごとの範囲（改行は含まない）と種類。
 fn lines(src: &str) -> impl Iterator<Item = (Range<usize>, Kind)> {
     let front = front_matter_end(src);
     let mut next = Some(0);
-    let mut fence: Option<(char, usize)> = None;
+    let mut fence: Option<(char, usize, bool)> = None;
+    let mut table = false;
     std::iter::from_fn(move || {
         let start = next?;
         let end = src[start..].find('\n').map_or(src.len(), |n| start + n);
         next = (end < src.len()).then_some(end + 1);
-        let line = src[start..end].trim();
+        let quote = prefix(&src[start..end]).quote;
+        // 引用が終われば、その中のコードも終わる。
+        fence = fence.filter(|(_, _, quoted)| !quoted || quote > 0);
+        let quote = if fence.is_some_and(|(_, _, quoted)| !quoted) { 0 } else { quote };
+        let line = src[start + quote..end].trim();
+        let header = !table && quote == 0 && line.contains('|') && {
+            let below = src[next.unwrap_or(src.len())..].lines().next().unwrap_or_default();
+            is_table_rule(below) && cells(below).count() == cells(line).count()
+        };
+        table = quote == 0 && line.contains('|') && (table || header || line.starts_with('|'));
         let kind = if start < front {
             Kind::Verbatim
-        } else if let Some((mark, len)) = fence {
+        } else if let Some((mark, len, _)) = fence {
             if line.len() >= len && line.chars().all(|c| c == mark) {
                 fence = None;
-                Kind::Fence
+                Kind::Fence(quote)
             } else {
-                Kind::Code
+                Kind::Code(quote)
             }
         } else if let Some(mark @ ('`' | '~')) = line.chars().next()
             && let len = line.chars().take_while(|c| *c == mark).count()
             && len >= 3
             && !line[len..].contains('`')
         {
-            fence = Some((mark, len));
-            Kind::Fence
-        } else if line.starts_with('|') {
+            fence = Some((mark, len, quote > 0));
+            Kind::Fence(quote)
+        } else if table {
             Kind::Verbatim
         } else {
             Kind::Text
         };
         Some((start..end, kind))
     })
+}
+
+fn cells(row: &str) -> impl Iterator<Item = &str> {
+    let row = row.trim();
+    row.strip_prefix('|').unwrap_or(row).trim_end_matches('|').split('|').map(str::trim)
+}
+
+/// 表の見出しの下の、`--- | :-:` のような行か。
+fn is_table_rule(line: &str) -> bool {
+    let rule = |cell: &str| {
+        let dashes = cell.strip_prefix(':').unwrap_or(cell);
+        let dashes = dashes.strip_suffix(':').unwrap_or(dashes);
+        !dashes.is_empty() && dashes.bytes().all(|b| b == b'-')
+    };
+    line.contains('|') && cells(line).all(rule)
+}
+
+/// 先頭の設定の長さ。区切り線に挟まれただけの文章なら 0。
+pub fn settings_end(src: &str) -> usize {
+    let end = front_matter_end(src);
+    let key = |l: &str| {
+        l.split_once(':').is_some_and(|(k, v)| !k.is_empty() && (v.is_empty() || v.starts_with(' ')))
+    };
+    let mut inside =
+        src[..end].lines().map(str::trim_end).filter(|l| !l.is_empty() && *l != "---").peekable();
+    let settings = inside.peek().is_some_and(|l| key(l) || l.starts_with('#'))
+        && inside.all(|l| key(l) || l.starts_with([' ', '\t', '-', '#']));
+    if settings { end } else { 0 }
 }
 
 /// 先頭の `---` から次の `---` までの長さ。なければ 0。
@@ -146,8 +195,9 @@ pub(super) struct Prefix {
 pub(super) fn prefix(line: &str) -> Prefix {
     let indent = |at: usize| at + line[at..].len() - line[at..].trim_start_matches([' ', '\t']).len();
     let mut quote = 0;
-    while line[indent(quote)..].starts_with("> ") {
-        quote = indent(quote) + 2;
+    while line[indent(quote)..].starts_with('>') {
+        quote = indent(quote) + 1;
+        quote += usize::from(line[quote..].starts_with(' '));
     }
     let mut p = Prefix { quote, bullet: None, task: None, content: quote };
     let start = indent(quote);
@@ -518,5 +568,29 @@ mod tests {
         let t = std::time::Instant::now();
         style(&src, 0..0);
         assert!(t.elapsed().as_secs() < 5, "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn quotes_need_no_space_and_may_hold_code() {
+        assert_eq!(styled(">a\n>\n> b", Style::Quote), [">a", ">", "> b"]);
+        assert_eq!(visible(">**a**"), "a");
+        let src = "> ```\n> **a**\n> ```\n> **b**";
+        assert_eq!(styled(src, Style::Bold), ["b"]);
+        assert_eq!(styled(src, Style::CodeBlock), ["```", "**a**", "```"]);
+        assert_eq!(styled(src, Style::Quote).len(), 4);
+        assert!(in_code_block(src, 10));
+        // 引用が終われば、閉じていないコードも終わる。
+        assert_eq!(styled("> ```\n> a\n**b**", Style::Bold), ["b"]);
+        assert_eq!(styled("```\n> a\n```", Style::Quote), [""; 0]);
+    }
+
+    #[test]
+    fn tables_without_a_leading_bar_stay_as_written() {
+        let src = "**見出し** | b\n--- | :-:\n**1** | 2\n\n**後** | x";
+        assert_eq!(styled(src, Style::Bold), ["後"]);
+        // 区切りの行がなければ、ただの文章。
+        assert_eq!(styled("**a** | b\nc", Style::Bold), ["a"]);
+        assert_eq!(styled("**a**\n---", Style::Bold), ["a"]);
+        assert_eq!(styled("**a** | b\n---", Style::Bold), ["a"]);
     }
 }

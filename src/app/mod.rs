@@ -25,8 +25,7 @@ pub fn app(state: State) -> App<State> {
         .on_key_capture(keys::capture)
         .on_focus(|s, focused, _| {
             if focused {
-                s.stirred();
-                s.check_disk();
+                s.returned();
             } else {
                 s.flush();
             }

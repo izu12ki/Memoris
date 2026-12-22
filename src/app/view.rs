@@ -98,7 +98,7 @@ fn sidebar(s: &State, dark: bool) -> El {
     };
     let current = s.doc.as_ref().map(|d| &d.path);
     let mut list = col().key("recent").w_full().grow(1.0).min_h(0.0).gap(2.0).scroll(ScrollSpec::default());
-    for (n, (path, title)) in s.recent.entries().iter().zip(&s.titles).enumerate() {
+    for (n, (path, title)) in s.titles.iter().enumerate() {
         let open = path.clone();
         let item = button(format!("recent-{n}"), title, Some(path) == current, dark);
         list = list.child(item.w_full().on_press(move |s: &mut State| s.open_path(&open)));

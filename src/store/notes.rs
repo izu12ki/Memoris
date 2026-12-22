@@ -9,7 +9,7 @@ const MOST_RECENT: usize = 20;
 
 /// 時刻を名前にした空のメモ。何か書かれるまでファイルは作らない。
 pub fn new_note(folder: &Path, now: NaiveDateTime) -> Document {
-    Document::unsaved(free_path(folder, &now.format("%Y-%m-%d %H%M%S").to_string()), String::new())
+    Document::unsaved(free_path(folder, &now.format("%Y-%m-%d %H%M%S").to_string(), None), String::new())
 }
 
 /// その日のノート。なければ日付の見出しを入れて作る。
@@ -71,9 +71,9 @@ impl Recent {
     pub fn entries(&self) -> &[PathBuf] {
         &self.entries
     }
-    /// なくなったファイルを外す。
-    pub fn prune(&mut self) {
-        self.entries.retain(|e| e.is_file());
+    /// なくなったファイルを外す。`open` は、開いている間は残す。
+    pub fn prune(&mut self, open: Option<&Path>) {
+        self.entries.retain(|e| Some(e.as_path()) == open || e.is_file());
     }
 }
 
@@ -158,7 +158,9 @@ mod tests {
         let mut r = Recent::load(dir.path().join("recent.txt"));
         r.touch(&a).unwrap();
         r.touch(&b).unwrap();
-        r.prune();
+        r.prune(Some(&b));
+        assert_eq!(r.entries().len(), 2, "開いているメモは残す");
+        r.prune(None);
         assert_eq!(r.entries(), [a]);
     }
 }

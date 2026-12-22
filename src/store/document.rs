@@ -1,5 +1,6 @@
 //! 1 つのメモの読み書き。開いただけでは書き込まず、外での変更を上書きしない。
 use chrono::NaiveDateTime;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
@@ -76,8 +77,7 @@ impl Document {
             return Ok(SaveOutcome::Conflict { copy });
         }
         // リンクはそのまま残し、リンク先を置き換える。
-        let target = fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
-        replace(&target, &ours)?;
+        replace(&link_target(&self.path), &ours)?;
         self.disk = Some(ours);
         Ok(SaveOutcome::Saved)
     }
@@ -134,19 +134,34 @@ impl Document {
     fn write_conflict_copy(&self, bytes: &[u8], now: NaiveDateTime) -> io::Result<PathBuf> {
         let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
         let base = format!("{stem} ({} {})", self.conflict_label, now.format("%Y-%m-%d %H%M%S"));
-        let copy = free_path(self.path.parent().unwrap_or(Path::new("")), &base);
+        let copy = free_path(self.path.parent().unwrap_or(Path::new("")), &base, self.path.extension());
         fs::File::create_new(&copy)?.write_all(bytes)?;
         Ok(copy)
     }
 }
 
-/// `folder` の中でまだ使われていない `base.md`。使われていれば `base-2.md` から順に探す。
-pub(super) fn free_path(folder: &Path, base: &str) -> PathBuf {
-    let first = folder.join(format!("{base}.md"));
+/// リンクをたどった先。先のファイルが消えていても、あるべき場所を返す。
+pub fn link_target(path: &Path) -> PathBuf {
+    if let Ok(found) = fs::canonicalize(path) {
+        return found;
+    }
+    let mut at = path.to_owned();
+    // 輪になったリンクで止まらなくならないよう、回数を限る。
+    for _ in 0..40 {
+        let Ok(next) = fs::read_link(&at) else { break };
+        at = at.parent().unwrap_or(Path::new("")).join(next);
+    }
+    at
+}
+
+/// `folder` の中でまだ使われていない名前。使われていれば `base-2` から順に探す。拡張子がなければ `.md`。
+pub(super) fn free_path(folder: &Path, base: &str, extension: Option<&OsStr>) -> PathBuf {
+    let extension = extension.unwrap_or(OsStr::new("md")).to_string_lossy();
+    let first = folder.join(format!("{base}.{extension}"));
     if !first.exists() {
         return first;
     }
-    (2..).map(|n| folder.join(format!("{base}-{n}.md"))).find(|p| !p.exists()).unwrap()
+    (2..).map(|n| folder.join(format!("{base}-{n}.{extension}"))).find(|p| !p.exists()).unwrap()
 }
 
 /// 別名で書いてから置き換え、書きかけで壊れないようにする。
@@ -380,5 +395,36 @@ mod tests {
         assert_eq!(saved.unwrap(), SaveOutcome::Saved);
         assert_eq!(fs::read(&path).unwrap(), b"c");
         assert_eq!(names(dir.path()), ["t.md"]);
+    }
+
+    #[test]
+    fn a_conflict_copy_keeps_the_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, want) in
+            [("a.txt", "a (競合 2026-12-22 153045).txt"), ("b", "b (競合 2026-12-22 153045).md")]
+        {
+            let path = dir.path().join(name);
+            fs::write(&path, "元").unwrap();
+            let mut doc = Document::open(&path).unwrap();
+            doc.text = "手元".into();
+            fs::write(&path, "外").unwrap();
+            assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Conflict { copy: dir.path().join(want) });
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_whose_target_was_deleted_stays_a_link() {
+        let (dir, path) = file("a");
+        let (first, second) = (dir.path().join("first.md"), dir.path().join("second.md"));
+        // 相対パスのリンクが 2 段になっていてもたどる。
+        std::os::unix::fs::symlink("t.md", &second).unwrap();
+        std::os::unix::fs::symlink("second.md", &first).unwrap();
+        let mut doc = Document::open(&first).unwrap();
+        fs::remove_file(&path).unwrap();
+        doc.text = "b".into();
+        assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Saved);
+        assert!(first.is_symlink() && second.is_symlink());
+        assert_eq!(fs::read(&path).unwrap(), b"b");
     }
 }

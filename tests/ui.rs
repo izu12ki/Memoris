@@ -745,3 +745,60 @@ fn a_conflict_copy_made_while_quitting_is_listed() {
     assert_eq!(entries[0], ui.note());
     assert_eq!(fs::read_to_string(&entries[1]).unwrap(), "元+手元");
 }
+
+#[test]
+fn deleted_notes_leave_the_list_while_running() {
+    let mut ui = Ui::with("t");
+    // 監視しているのは、開いているメモのフォルダだけ。ここで消えたことには、すぐには気づかない。
+    let far = ui.dir.path().join("far");
+    fs::create_dir(&far).unwrap();
+    let (b, c) = (far.join("b.md"), far.join("c.md"));
+    for path in [&b, &c, &ui.note()] {
+        fs::write(path, path.file_stem().unwrap().as_encoded_bytes()).unwrap();
+        ui.rt.state.open_path(path);
+    }
+    fs::remove_file(&c).unwrap();
+    ui.typed("+");
+    ui.wait(3.0);
+    assert_eq!(ui.rt.state.recent.entries(), [ui.note(), b.clone()]);
+    assert!(ui.has("recent-1") && !ui.has("recent-2"));
+
+    // 押した瞬間になくなっていたとき。
+    fs::remove_file(&b).unwrap();
+    ui.click("recent-1");
+    assert!(matches!(ui.rt.state.notice, Some(Notice::OpenFailed(_))));
+    assert_eq!(ui.rt.state.recent.entries(), [ui.note()]);
+}
+
+#[test]
+fn titles_follow_saves_and_are_read_again_on_return() {
+    let mut ui = Ui::with("t");
+    let b = ui.notes().join("b.md");
+    fs::write(&b, "前の題").unwrap();
+    ui.rt.state.open_path(&b);
+    ui.rt.state.open_path(&ui.note());
+    ui.typed("いとる");
+    ui.wait(3.0);
+    assert!(ui.shown().contains("tいとる") && ui.shown().contains("前の題"));
+    ui.rt.window_focus(false);
+    fs::write(&b, "次の題").unwrap();
+    ui.rt.window_focus(true);
+    ui.rt.frame(0.0);
+    assert!(ui.shown().contains("次の題"), "{}", ui.shown());
+}
+
+#[test]
+fn rich_copy_leaves_out_front_matter() {
+    let html = |text: &str| {
+        let mut ui = Ui::with(text);
+        ui.rt.state.edit.set_selection(0, 0);
+        ui.shift_command('c');
+        let copied = ui.rt.take_copy_request().unwrap();
+        assert_eq!(copied.content().text(), text, "文字のほうは全文");
+        copied.content().html().unwrap().to_owned()
+    };
+    let got = html("---\ntags:\n  - a\n---\n本文");
+    assert!(got.contains("本文") && !got.contains("tags"), "{got}");
+    let got = html("---\n区切り線の間の文章\n---\n本文");
+    assert!(got.contains("区切り線の間の文章"), "設定でなければ残す: {got}");
+}

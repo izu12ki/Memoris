@@ -296,6 +296,7 @@ dependencies = [
  "chrono",
  "dirs",
  "htmd",
+ "markup5ever_rcdom",
  "pulldown-cmark",
  "rune",
  "rune-fs-watch",

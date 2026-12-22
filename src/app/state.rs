@@ -27,8 +27,8 @@ pub struct State {
     pub edit: TextEdit,
     pub config: Config,
     pub recent: Recent,
-    /// 一覧に出す題名。`recent` と同じ順。
-    pub titles: Vec<String>,
+    /// 一覧に出すパスと題名。`recent` と同じ順。
+    pub titles: Vec<(PathBuf, String)>,
     pub notice: Option<Notice>,
     pub lang: Lang,
     pub(super) autosave: Autosave,
@@ -67,7 +67,7 @@ impl State {
         };
         let lang = config.language.as_ref().map_or_else(|| Lang::pick(languages), |l| Lang::pick(&[l]));
         let mut recent = Recent::load(config_dir.join("recent.txt"));
-        recent.prune();
+        recent.prune(None);
         let edit = TextEdit::new("");
         let mut s = State {
             doc: None,
@@ -90,7 +90,7 @@ impl State {
             watch: None,
             config_dir,
         };
-        s.refresh_titles();
+        s.sync_list();
         match &s.config.folder {
             Some(folder) if !folder.is_dir() => s.notice = Some(Notice::FolderMissing(folder.clone())),
             Some(_) => s.resume(),
@@ -146,7 +146,10 @@ impl State {
                 self.show(doc);
             }
             Err(OpenError::NotUtf8) => self.notice = Some(Notice::NotUtf8),
-            Err(OpenError::Io(e)) => self.notice = Some(Notice::OpenFailed(e.to_string())),
+            Err(OpenError::Io(e)) => {
+                self.notice = Some(Notice::OpenFailed(e.to_string()));
+                self.prune_list();
+            }
         }
     }
 
@@ -180,11 +183,34 @@ impl State {
         if let Some(doc) = &self.doc {
             let _ = self.recent.touch(&doc.path);
         }
-        self.refresh_titles();
+        self.prune_list();
     }
 
-    fn refresh_titles(&mut self) {
-        self.titles = self.recent.entries().iter().map(|p| store::title(p)).collect();
+    /// なくなったファイルを一覧から外す。
+    fn prune_list(&mut self) {
+        self.recent.prune(self.doc.as_ref().map(|d| d.path.as_path()));
+        self.sync_list();
+    }
+
+    /// 一覧を `recent` に合わせる。読むのは、開いているメモと、まだ題名を知らないものだけ。
+    fn sync_list(&mut self) {
+        let open = self.doc.as_ref().map(|d| d.path.as_path());
+        let mut known = std::mem::take(&mut self.titles);
+        let title = |path: &PathBuf| {
+            let known = known.iter_mut().find(|(p, _)| p == path && Some(p.as_path()) != open);
+            known.map_or_else(|| store::title(path), |(_, title)| std::mem::take(title))
+        };
+        let titles: Vec<String> = self.recent.entries().iter().map(title).collect();
+        self.titles = self.recent.entries().iter().cloned().zip(titles).collect();
+    }
+
+    /// ほかのアプリから戻った。その間の変更を取り込む。
+    pub(super) fn returned(&mut self) {
+        self.stirred();
+        self.check_disk();
+        // 題名だけを読み直す。戻るためのクリックが別のメモに当たらないよう、行は動かさない。
+        self.titles.retain(|(path, _)| !path.is_file());
+        self.sync_list();
     }
 
     /// まだディスクにない入力があるか。
@@ -262,6 +288,7 @@ impl State {
         let checked = self.check && !self.edit.is_composing();
         if checked {
             self.check_disk();
+            self.prune_list();
         }
         // クリックで変換が確定したときなど、知らせなしに本文が変わることもある。
         let differs = self.doc.as_ref().is_some_and(|d| d.text != self.edit.text);
@@ -321,10 +348,10 @@ impl State {
                 doc.conflict_label = self.words().conflict_label;
                 self.replace_text(&doc.text);
                 self.doc = Some(doc);
+                self.sync_list();
                 if self.notice == Some(Notice::Deleted) {
                     self.notice = None;
                 }
-                self.refresh_titles();
             }
             Err(OpenError::NotUtf8) => self.notice = Some(Notice::NotUtf8),
             Err(OpenError::Io(_)) => {}
@@ -458,4 +485,26 @@ impl State {
 
 pub(super) fn now() -> NaiveDateTime {
     chrono::Local::now().naive_local()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_do_not_move_on_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = State::start(dir.path().join("cfg"), &[]);
+        let paths = ["a.md", "b.md", "c.md"].map(|n| dir.path().join(n));
+        for path in &paths {
+            fs::write(path, "前").unwrap();
+            s.open_path(path);
+        }
+        fs::remove_file(&paths[1]).unwrap();
+        fs::write(&paths[0], "後").unwrap();
+        s.returned();
+        // 戻るためのクリックが、別のメモに当たらないようにする。
+        let titles: Vec<&str> = s.titles.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(titles, ["前", "前", "後"]);
+    }
 }
