@@ -15,6 +15,46 @@ pub enum Style {
     CodeBlock,
     /// 済んだチェックの文章。
     Done,
+    Highlight,
+    Tag,
+}
+
+/// 原文の代わりに描くもの。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Glyph {
+    Bullet,
+    Task(bool),
+    /// 隠したコードの囲み。行の高さと背景は残す。
+    Blank,
+}
+
+/// 行頭の記号の後ろに、折り返した行をそろえるための情報。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lead {
+    /// 0 から数えた行番号。
+    pub line: usize,
+    /// 箇条書きの字下げ。隠した空白の桁数。
+    pub indent: usize,
+    pub quote: Range<usize>,
+    /// 記号と、その後の空白。引用だけなら空。
+    pub marker: Range<usize>,
+    /// 原文の代わりに描いているもの。
+    pub glyph: Option<Glyph>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+/// 罫線つきで見せる表。セルは本文の範囲。最初の行が見出し。
+#[derive(Debug, PartialEq)]
+pub struct Table {
+    pub range: Range<usize>,
+    pub aligns: Vec<Align>,
+    pub rows: Vec<Vec<Range<usize>>>,
 }
 
 /// 範囲はバイト位置で、開始位置の昇順。
@@ -22,32 +62,143 @@ pub enum Style {
 pub struct Styled {
     pub styles: Vec<(Range<usize>, Style)>,
     pub hidden: Vec<Range<usize>>,
+    pub glyphs: Vec<(Range<usize>, Glyph)>,
+    pub leads: Vec<Lead>,
+    /// 横線にする行の先頭。
+    pub rules: Vec<usize>,
+    pub tables: Vec<Table>,
 }
 
-/// `active` は選択範囲。触れている行では記号を見せる。
+/// `active` は選択範囲。触れている行では記号を見せる。箇条書きとチェックは、記号に触れたときだけ見せる。
 pub fn style(src: &str, active: Range<usize>) -> Styled {
     let mut out = Walker::default();
-    for (line, kind) in lines(src) {
-        let shown = active.start <= line.end && active.end >= line.start;
+    let lines: Vec<_> = lines(src).collect();
+    let touches = |r: &Range<usize>| active.start <= r.end && active.end >= r.start;
+    let mut n = 0;
+    while let Some((line, kind)) = lines.get(n).cloned() {
+        let end = n + block_len(&lines[n..]);
+        let block = line.start..lines[end - 1].0.end;
         match kind {
             Kind::Verbatim => {}
-            Kind::Fence(quote) | Kind::Code(quote) => {
-                let body = line.start + quote..line.end;
-                if quote > 0 {
-                    out.styles.push((line.clone(), Style::Quote));
-                    out.mark(line.start..body.start, shown);
-                }
-                out.styles.push((body.clone(), Style::CodeBlock));
-                if matches!(kind, Kind::Fence(_)) {
-                    out.styles.push((body, Style::Marker));
+            Kind::Table => {
+                if !touches(&block)
+                    && let Some(table) = table(src, &lines[n..end])
+                {
+                    // 前の行の改行から隠し、空の行を残さない。
+                    out.hidden.push(block.start.saturating_sub(1)..block.end);
+                    out.tables.push(table);
                 }
             }
-            Kind::Text => out.line(src, line, shown),
+            Kind::Fence(_) | Kind::Code(_) => {
+                for (line, kind) in &lines[n..end] {
+                    let (Kind::Fence(quote) | Kind::Code(quote)) = *kind else { continue };
+                    let body = line.start + quote..line.end;
+                    if quote > 0 {
+                        out.styles.push((line.clone(), Style::Quote));
+                        out.mark(line.start..body.start, touches(line));
+                    }
+                    out.styles.push((body.clone(), Style::CodeBlock));
+                    if matches!(kind, Kind::Fence(_)) {
+                        if !touches(&block) {
+                            out.glyphs.push((body.clone(), Glyph::Blank));
+                        }
+                        out.styles.push((body, Style::Marker));
+                    }
+                }
+            }
+            Kind::Text => {
+                let after_text = n > 0 && lines[n - 1].1 == Kind::Text && {
+                    let above = src[lines[n - 1].0.clone()].trim();
+                    !above.is_empty() && !is_rule(above) && !above.starts_with('#')
+                };
+                let text = src[line.clone()].trim();
+                // 文章のすぐ下の `---` は、見出しの記法でもあるので線にしない。
+                if is_rule(text) && !(after_text && text.starts_with('-')) {
+                    if touches(&line) {
+                        out.styles.push((line, Style::Marker));
+                    } else {
+                        out.glyphs.push((line.clone(), Glyph::Blank));
+                        out.rules.push(line.start);
+                    }
+                } else {
+                    out.lead(src, n, &line, &active);
+                    out.line(src, line.clone(), touches(&line));
+                }
+            }
         }
+        n = end;
     }
     out.styles.sort_by_key(|(r, _)| r.start);
     out.hidden.sort_by_key(|r| r.start);
-    Styled { styles: out.styles, hidden: out.hidden }
+    Styled {
+        styles: out.styles,
+        hidden: out.hidden,
+        glyphs: out.glyphs,
+        leads: out.leads,
+        rules: out.rules,
+        tables: out.tables,
+    }
+}
+
+/// 先頭の行から続く、1 つの表や囲みコードの行数。
+fn block_len(lines: &[(Range<usize>, Kind)]) -> usize {
+    let same = |f: fn(&Kind) -> bool| lines.iter().take_while(|(_, k)| f(k)).count();
+    match lines[0].1 {
+        Kind::Table => same(|k| *k == Kind::Table),
+        Kind::Fence(_) => {
+            let code = lines[1..].iter().take_while(|(_, k)| matches!(k, Kind::Code(_))).count();
+            let closed = lines.get(code + 1).is_some_and(|(_, k)| matches!(k, Kind::Fence(_)));
+            1 + code + usize::from(closed)
+        }
+        _ => 1,
+    }
+}
+
+/// `---`、`***`、`___`。間に空白があってもよい。
+fn is_rule(line: &str) -> bool {
+    let mut marks = line.chars().filter(|c| !c.is_whitespace());
+    let Some(first @ ('-' | '*' | '_')) = marks.next() else { return false };
+    let mut more = 0;
+    marks.all(|c| {
+        more += 1;
+        c == first
+    }) && more >= 2
+}
+
+/// 見出しと区切りの行がそろっていれば、表として読む。
+fn table(src: &str, lines: &[(Range<usize>, Kind)]) -> Option<Table> {
+    let (head, rule) = (&lines.first()?.0, &src[lines.get(1)?.0.clone()]);
+    let columns = cell_ranges(&src[head.clone()]).len();
+    if !is_table_rule(rule) || cells(rule).count() != columns {
+        return None;
+    }
+    let aligns = cells(rule).map(|c| match (c.starts_with(':'), c.ends_with(':')) {
+        (true, true) => Align::Center,
+        (false, true) => Align::Right,
+        _ => Align::Left,
+    });
+    let row = |line: &Range<usize>| {
+        let mut row: Vec<_> = cell_ranges(&src[line.clone()])
+            .into_iter()
+            .map(|c| line.start + c.start..line.start + c.end)
+            .collect();
+        row.resize(columns, line.end..line.end);
+        row
+    };
+    Some(Table {
+        range: head.start..lines.last()?.0.end,
+        aligns: aligns.collect(),
+        rows: std::iter::once(head).chain(lines[2..].iter().map(|(l, _)| l)).map(row).collect(),
+    })
+}
+
+/// 表のセルの装飾。記号は隠す。位置は `cell` の中のバイト数。
+pub fn style_cell(cell: &str) -> Styled {
+    let mut out = Walker::default();
+    out.inline(cell, 0..cell.len(), false);
+    out.hidden.extend(cell.match_indices("\\|").map(|(n, _)| n..n + 1));
+    out.hidden.sort_by_key(|r| r.start);
+    Styled { styles: out.styles, hidden: out.hidden, ..Styled::default() }
 }
 
 /// `at` にあるリンクの行き先。開いてよい種類だけ。
@@ -85,15 +236,16 @@ pub(super) fn line_at(src: &str, at: usize) -> Option<(Range<usize>, Kind)> {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {
     Text,
-    /// 先頭の設定と表。書いたまま見せる。
+    /// 先頭の設定。書いたまま見せる。
     Verbatim,
+    Table,
     /// 囲みコード。数は、引用の中にあるときの `> ` の長さ。
     Fence(usize),
     Code(usize),
 }
 
 /// 行ごとの範囲（改行は含まない）と種類。
-fn lines(src: &str) -> impl Iterator<Item = (Range<usize>, Kind)> {
+pub(super) fn lines(src: &str) -> impl Iterator<Item = (Range<usize>, Kind)> {
     let front = front_matter_end(src);
     let mut next = Some(0);
     let mut fence: Option<(char, usize, bool)> = None;
@@ -129,7 +281,7 @@ fn lines(src: &str) -> impl Iterator<Item = (Range<usize>, Kind)> {
             fence = Some((mark, len, quote > 0));
             Kind::Fence(quote)
         } else if table {
-            Kind::Verbatim
+            Kind::Table
         } else {
             Kind::Text
         };
@@ -138,8 +290,34 @@ fn lines(src: &str) -> impl Iterator<Item = (Range<usize>, Kind)> {
 }
 
 fn cells(row: &str) -> impl Iterator<Item = &str> {
-    let row = row.trim();
-    row.strip_prefix('|').unwrap_or(row).trim_end_matches('|').split('|').map(str::trim)
+    cell_ranges(row).into_iter().map(|r| &row[r])
+}
+
+/// セルの中身の範囲。`\|` では区切らない。
+fn cell_ranges(row: &str) -> Vec<Range<usize>> {
+    let mut start = row.len() - row.trim_start().len();
+    let end = row.trim_end().len().max(start);
+    if row[start..end].starts_with('|') {
+        start += 1;
+    }
+    let mut out = Vec::new();
+    let mut push = |from: usize, to: usize| {
+        let text = &row[from..to];
+        let from = from + text.len() - text.trim_start().len();
+        out.push(from..from + text.trim().len());
+    };
+    let mut escaped = false;
+    for (n, b) in row.bytes().enumerate().take(end).skip(start) {
+        if b == b'|' && !escaped {
+            push(start, n);
+            start = n + 1;
+        }
+        escaped = b == b'\\' && !escaped;
+    }
+    if start < end || row[..end].is_empty() {
+        push(start, end);
+    }
+    out
 }
 
 /// 表の見出しの下の、`--- | :-:` のような行か。
@@ -225,9 +403,54 @@ struct Walker {
     hidden: Vec<Range<usize>>,
     /// リンク全体と、行き先の範囲。
     links: Vec<(Range<usize>, Range<usize>)>,
+    glyphs: Vec<(Range<usize>, Glyph)>,
+    leads: Vec<Lead>,
+    rules: Vec<usize>,
+    tables: Vec<Table>,
 }
 
 impl Walker {
+    /// 行頭の記号を、点や四角に置き換える。`n` は行番号。
+    fn lead(&mut self, src: &str, n: usize, line: &Range<usize>, active: &Range<usize>) {
+        let text = &src[line.clone()];
+        let p = prefix(text);
+        let at = |n: usize| line.start + n;
+        let quote = at(0)..at(p.quote);
+        let Some(bullet) = p.bullet else {
+            if p.quote > 0 {
+                let marker = quote.end..quote.end;
+                self.leads.push(Lead { line: n, indent: 0, quote, marker, glyph: None });
+            }
+            return;
+        };
+        if bullet.start > p.quote {
+            self.hidden.push(at(p.quote)..at(bullet.start));
+        }
+        let indent =
+            text[p.quote..bullet.start].chars().fold(0, |n, c| if c == '\t' { n / 4 * 4 + 4 } else { n + 1 });
+        let end = at(p.task.map_or(bullet.end, |t| t + 3));
+        let touched = [active.start, active.end].iter().any(|a| (at(p.quote)..=end).contains(a));
+        let glyph = match p.task {
+            _ if touched => None,
+            Some(t) => {
+                let glyph = Glyph::Task(!text[t..].starts_with("[ ]"));
+                // 番号つきのチェックは、番号を残す。
+                if bullet.len() == 1 {
+                    self.hidden.push(at(bullet.start)..at(t));
+                }
+                self.glyphs.push((at(t)..at(t + 3), glyph));
+                Some(glyph)
+            }
+            None if bullet.len() == 1 => {
+                self.glyphs.push((at(bullet.start)..at(bullet.end), Glyph::Bullet));
+                Some(Glyph::Bullet)
+            }
+            None => None,
+        };
+        let marker = at(bullet.start)..at(p.content);
+        self.leads.push(Lead { line: n, indent, quote, marker, glyph });
+    }
+
     fn mark(&mut self, r: Range<usize>, shown: bool) {
         if shown { self.styles.push((r, Style::Marker)) } else { self.hidden.push(r) }
     }
@@ -283,8 +506,27 @@ impl Walker {
                         }
                     }
                 }
+                '!' if rest.starts_with("![[") => rest.find("]]").map_or(3, |n| n + 2),
                 '!' if rest[1..].starts_with('[') => 1 + link(&rest[1..]).map_or(0, |(_, url)| url.end + 1),
-                '[' if run > 1 => rest.find("]]").map_or(run, |n| n + 2),
+                '[' if run > 1 => match rest.find("]]").filter(|n| run == 2 && *n > 2) {
+                    Some(n) => {
+                        // `[[行き先|別名]]` は別名だけを見せる。表の中では `\|` と書く。
+                        let name = rest[2..n].find('|').map_or(2, |bar| bar + 3);
+                        let name = if name < n { name } else { 2 };
+                        self.mark(i..i + name, shown);
+                        self.styles.push((i + name..i + n, Style::Link));
+                        self.mark(i + n..i + n + 2, shown);
+                        n + 2
+                    }
+                    None => run,
+                },
+                '#' if before.is_none_or(char::is_whitespace) => match tag(rest) {
+                    0 => run,
+                    n => {
+                        self.styles.push((i..i + n, Style::Tag));
+                        n
+                    }
+                },
                 '[' if !unmatched.contains(&"[") => match link(rest) {
                     Some((text, url)) => {
                         let end = i + url.end + 1;
@@ -310,11 +552,11 @@ impl Walker {
                         n
                     }
                 },
-                '*' | '_' | '~' => {
+                '*' | '_' | '~' | '=' => {
                     let d = run.min(2);
                     let mark = &rest[..d];
                     let word = c == '_' && before.is_some_and(char::is_alphanumeric);
-                    let opens = run <= 3 && !(c == '~' && run != 2) && !word;
+                    let opens = run <= 3 && !(matches!(c, '~' | '=') && run != 2) && !word;
                     let opens = opens && rest[run..].chars().next().is_some_and(|x| !x.is_whitespace());
                     if !opens || unmatched.contains(&mark) {
                         run
@@ -322,6 +564,7 @@ impl Walker {
                         let (a, b) = (i + d, i + d + n);
                         let kind = match (c, d) {
                             ('~', _) => Style::Strike,
+                            ('=', _) => Style::Highlight,
                             (_, 2) => Style::Bold,
                             _ => Style::Italic,
                         };
@@ -383,6 +626,13 @@ fn link(rest: &str) -> Option<(Range<usize>, Range<usize>)> {
         }
     }
     None
+}
+
+/// `#タグ` の長さ。数字だけのものはタグではない。
+fn tag(rest: &str) -> usize {
+    let name = rest[1..].find(|c: char| !(c.is_alphanumeric() || "_-/".contains(c)));
+    let name = &rest[1..name.map_or(rest.len(), |n| n + 1)];
+    if name.chars().any(|c| !c.is_ascii_digit()) { name.len() + 1 } else { 0 }
 }
 
 /// 裸の URL の長さ。URL でなければ 0。
@@ -473,12 +723,64 @@ mod tests {
             ("- [x] a", "- [x]"),
         ] {
             assert_eq!(styled(src, Style::Marker), [mark], "{src}");
-            assert_eq!(visible(src), src, "一覧の記号は隠さない");
         }
         assert_eq!(styled("- [x] 済み", Style::Done), ["済み"]);
         assert_eq!(styled("> 引用", Style::Quote), ["> 引用"]);
         assert_eq!(visible("> 引用"), "引用");
         assert_eq!(styled("```\na\n```\nb", Style::CodeBlock), ["```", "a", "```"]);
+    }
+
+    const AWAY: Range<usize> = usize::MAX..usize::MAX;
+
+    #[test]
+    fn list_marks_become_glyphs_until_touched() {
+        let src = "  - a\n- [ ] b\n1. [x] c\n2. d";
+        let s = style(src, AWAY);
+        let glyphs: Vec<_> = s.glyphs.iter().map(|(r, g)| (&src[r.clone()], *g)).collect();
+        assert_eq!(glyphs, [("-", Glyph::Bullet), ("[ ]", Glyph::Task(false)), ("[x]", Glyph::Task(true))]);
+        assert_eq!(visible(src), "- a\n[ ] b\n1. [x] c\n2. d");
+        assert_eq!(
+            s.leads.iter().map(|l| (l.line, l.indent)).collect::<Vec<_>>(),
+            [(0, 2), (1, 0), (2, 0), (3, 0)]
+        );
+        let b = src.find('b').unwrap();
+        assert_eq!(style(src, b..b).glyphs.len(), 3, "本文にキャレットがあっても点や四角のまま");
+        assert_eq!(style(src, b - 1..b - 1).glyphs.len(), 2, "記号に触れたら原文");
+    }
+
+    #[test]
+    fn code_fences_and_rules_hide_away_from_the_caret() {
+        let src = "a\n\n---\n```\nb\n```\nc\n---";
+        let blank = |at: Range<usize>| style(src, at).glyphs.len();
+        assert_eq!(style(src, AWAY).rules, [3], "文章のすぐ下は線にしない");
+        assert_eq!(blank(AWAY), 3);
+        let b = src.find('b').unwrap();
+        assert_eq!(blank(b..b), 1, "コードの中では囲みを見せる");
+        assert!(style(src, 4..4).rules.is_empty());
+    }
+
+    #[test]
+    fn tables_are_read_into_cells() {
+        let src = "前\n| a | b |\n|:-:|--:|\n| [[x\\|y]] | |\n| 1 |\n後";
+        let s = style(src, 0..0);
+        let t = &s.tables[0];
+        assert_eq!(t.aligns, [Align::Center, Align::Right]);
+        let rows: Vec<Vec<&str>> =
+            t.rows.iter().map(|r| r.iter().map(|c| &src[c.clone()]).collect()).collect();
+        assert_eq!(rows, [["a", "b"], ["[[x\\|y]]", ""], ["1", ""]]);
+        assert_eq!(visible(src), "前\n後");
+        assert!(style(src, t.range.start..t.range.start).tables.is_empty(), "触れたら原文");
+        for src in ["| a |", "|", "||", "| a | b |\n|---|", "|\n|-|\n|"] {
+            style(src, AWAY);
+        }
+    }
+
+    #[test]
+    fn highlights_wikilinks_and_tags() {
+        assert_eq!(styled("a ==b== c", Style::Highlight), ["b"]);
+        assert_eq!(visible("a == b と x==y"), "a == b と x==y");
+        assert_eq!(visible("[[a]] [[b|c]] [[]] [[d|]]"), "a c [[]] d|");
+        assert_eq!(styled("#タグ a#b #29 # 9 #x/y。`#z`", Style::Tag), ["#タグ", "#x/y"]);
     }
 
     #[test]
@@ -496,13 +798,8 @@ mod tests {
     }
 
     #[test]
-    fn front_matter_tables_and_wikilinks_stay_as_written() {
-        for src in [
-            "---\n# コメント\ntags:\n- a\n---",
-            "| **a** | b |\n|---|---|",
-            "[[リンク|**別名**]]",
-            "![図](a.png)",
-        ] {
+    fn front_matter_and_images_stay_as_written() {
+        for src in ["---\n# コメント\ntags:\n- a\n---", "![図](a.png)", "![[図.png]]"] {
             let s = style(src, usize::MAX..usize::MAX);
             assert!(s.hidden.is_empty() && s.styles.is_empty(), "{src}: {s:?}");
         }
@@ -519,10 +816,10 @@ mod tests {
 
     #[test]
     fn ranges_are_on_character_boundaries() {
-        let src = "# 👨‍👩‍👧 **が\u{3099}** `é` [🗾](https://x.jp)\n- [x] *👍🏽*\\";
+        let src = "# 👨‍👩‍👧 **が\u{3099}** `é` [🗾](https://x.jp)\n- [x] *👍🏽*\\\n　| é |\n|---|\n| [[🗾\\|が]] |\n\n　---\n==あ== #タグ";
         for at in 0..=src.len() {
             let s = style(src, at..at);
-            for r in s.styles.iter().map(|(r, _)| r).chain(&s.hidden) {
+            for r in s.styles.iter().map(|(r, _)| r).chain(&s.hidden).chain(s.glyphs.iter().map(|(r, _)| r)) {
                 assert!(
                     src.is_char_boundary(r.start) && src.is_char_boundary(r.end) && r.start < r.end,
                     "{r:?}"
@@ -585,7 +882,7 @@ mod tests {
     }
 
     #[test]
-    fn tables_without_a_leading_bar_stay_as_written() {
+    fn tables_need_a_rule_under_the_header() {
         let src = "**見出し** | b\n--- | :-:\n**1** | 2\n\n**後** | x";
         assert_eq!(styled(src, Style::Bold), ["後"]);
         // 区切りの行がなければ、ただの文章。

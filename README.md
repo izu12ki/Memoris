@@ -59,14 +59,15 @@ On Linux and Windows, use Ctrl in place of ⌘.
 | ⇧⌘V | Paste as plain text |
 | ⇧⌘C | Copy with formatting, for mail and chat (the whole note if nothing is selected) |
 | ⌘-click | Open a link |
+| ⌘Enter | Check or uncheck the task on this line, or every selected task |
 | Tab / ⇧Tab | Indent / outdent |
 | ⌘, | Open the settings file |
 
-Click a `[ ]` to check it. Notes are saved 0.3 seconds after you stop typing.
+Click a checkbox to check it. Bullets and checkboxes turn back into `-` and `[ ]` when the caret touches them; tables and code fences do while the caret is inside. Notes are saved 0.3 seconds after you stop typing.
 
 Point at a note in the sidebar and click the pin to pin or unpin it. Right-click a note, a search result or the file name at the bottom to copy its path or show it in Finder (macOS and Windows). Search ignores case, and words separated by spaces must all be on the same line.
 
-Tables, front matter and `[[wiki links]]` are shown as written and left unchanged.
+`==highlights==`, `[[wiki links]]` and `#tags` are styled, but wiki links and tags do nothing when clicked. Front matter and images are shown as written.
 
 ## Settings
 

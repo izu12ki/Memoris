@@ -373,7 +373,7 @@ fn tab_indents_and_keeps_focus() {
 fn clicking_a_checkbox_toggles_it() {
     let mut ui = Ui::with("- [ ] 買い物\n\n下の行");
     let r = ui.rect("editor");
-    ui.click_at(r[0] + 18.0, r[1] + 13.0);
+    ui.click_at(r[0] + 8.0, r[1] + 13.0);
     assert_eq!(ui.text(), "- [x] 買い物\n\n下の行");
     ui.wait(0.4);
     assert_eq!(ui.on_disk(), "- [x] 買い物\n\n下の行");
@@ -381,6 +381,61 @@ fn clicking_a_checkbox_toggles_it() {
     assert_eq!(ui.text(), "- [x] 買い物\n\n下の行!", "キャレットは動かない");
     ui.click_at(r[0] + 80.0, r[1] + 13.0);
     assert!(ui.text().starts_with("- [x]"), "文章のクリックでは切り替えない");
+}
+
+#[test]
+fn command_enter_toggles_the_task_on_the_caret_line() {
+    let enter = Mods { cmd: true, ..Mods::default() };
+    let mut ui = Ui::with("- [ ] a\n- [ ] 買い物");
+    ui.chord(Key::Enter, enter);
+    assert_eq!(ui.text(), "- [ ] a\n- [x] 買い物");
+    ui.typed("!");
+    assert_eq!(ui.text(), "- [ ] a\n- [x] 買い物!", "キャレットは動かない");
+    ui.chord(Key::Enter, enter);
+    assert_eq!(ui.text(), "- [ ] a\n- [ ] 買い物!");
+    ui.command('z');
+    assert_eq!(ui.text(), "- [ ] a\n- [x] 買い物!");
+    ui.command('a');
+    ui.chord(Key::Enter, enter);
+    assert_eq!(ui.text(), "- [x] a\n- [x] 買い物!");
+    let mut ui = Ui::with("普通の行");
+    ui.chord(Key::Enter, enter);
+    assert_eq!(ui.text(), "普通の行");
+}
+
+#[test]
+fn a_nested_task_is_clicked_where_it_is_drawn() {
+    let mut ui = Ui::with("- a\n    - [ ] b\n\nc");
+    let r = ui.rect("editor");
+    ui.click_at(r[0] + 48.0, r[1] + 40.0);
+    assert_eq!(ui.text(), "- a\n    - [x] b\n\nc");
+}
+
+#[test]
+fn a_table_opens_for_editing_when_pressed() {
+    let src = "上\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- 下";
+    let mut ui = Ui::with(src);
+    assert!(ui.has("table-0"));
+    ui.click("cell-0-1-1");
+    assert!(!ui.has("table-0"), "キャレットが中にあれば原文");
+    assert_eq!(ui.focused().as_deref(), Some("editor"));
+    ui.typed("3");
+    assert_eq!(ui.text(), src.replace("| 2 |", "| 23 |"));
+    for _ in 0..3 {
+        ui.key(Key::Down);
+    }
+    assert!(ui.has("table-0"));
+    // 変換中も、表の後ろの行がずれない。
+    ui.composing("へんかん");
+    ui.typed("変換");
+    assert!(ui.text().contains("変換"));
+}
+
+#[test]
+fn backspace_after_a_mark_removes_only_what_is_seen() {
+    let mut ui = Ui::with("- [ ] ");
+    ui.key(Key::Backspace);
+    assert_eq!(ui.text(), "- [ ]");
 }
 
 #[test]
@@ -405,7 +460,12 @@ fn an_idle_window_asks_for_no_more_frames() {
 #[ignore = "計測。release で動かす"]
 fn typing_cost() {
     let line = "これは **太字** と [リンク](https://example.com) を含む行です。\n";
-    let mut ui = Ui::with(&line.repeat(1000));
+    one_letter("文章", &line.repeat(1000));
+    one_letter("箇条書き", &"- [ ] これは **太字** を含む項目\n  - 入れ子の項目\n".repeat(500));
+}
+
+fn one_letter(name: &str, text: &str) {
+    let mut ui = Ui::with(text);
     ui.wait(0.2);
     let mut ms: Vec<f64> = (0..40)
         .map(|_| {
@@ -416,7 +476,7 @@ fn typing_cost() {
         })
         .collect();
     ms.sort_by(f64::total_cmp);
-    println!("1,000 行での 1 文字: 中央値 {:.1} ms、最大 {:.1} ms", ms[20], ms[39]);
+    println!("1,000 行の{name}での 1 文字: 中央値 {:.1} ms、最大 {:.1} ms", ms[20], ms[39]);
     assert!(ms[20] <= 4.0);
 }
 

@@ -1,5 +1,5 @@
 //! Enter、Tab、太字、チェックの編集。1 つの置き換えとして返し、取り消しも 1 回で戻る。
-use super::style::{Kind, line_at, prefix, task_box_at};
+use super::style::{Kind, line_at, lines, prefix, task_box_at};
 use std::ops::Range;
 
 /// `range` を `insert` に置き換え、`select` を選ぶ。`select` は置き換えた後の位置。
@@ -126,6 +126,26 @@ pub fn toggle_task(src: &str, at: usize) -> Option<Edit> {
     Some(Edit { range: inside..inside + 1, insert: insert.into(), select: at..at })
 }
 
+/// 選んだ行のチェックをまとめて切り替える。1 つでも空きがあれば、すべてに付ける。
+pub fn toggle_tasks(src: &str, sel: Range<usize>) -> Option<Edit> {
+    let start = src[..sel.start].rfind('\n').map_or(0, |n| n + 1);
+    // 次の行の頭まで選んでいるだけなら、その行は含めない。
+    let last = if sel.end > sel.start && src[..sel.end].ends_with('\n') { sel.end - 1 } else { sel.end };
+    let inside: Vec<usize> = lines(src)
+        .skip_while(|(l, _)| l.end < start)
+        .take_while(|(l, _)| l.start <= last)
+        .filter(|(_, k)| *k == Kind::Text)
+        .filter_map(|(l, _)| Some(l.start + prefix(&src[l]).task? + 1))
+        .collect();
+    let (first, end) = (*inside.first()?, inside.last()? + 1);
+    let mark = if inside.iter().any(|n| src[*n..].starts_with(' ')) { "x" } else { " " };
+    let mut insert = src[first..end].to_owned();
+    for n in inside {
+        insert.replace_range(n - first..n - first + 1, mark);
+    }
+    Some(Edit { range: first..end, insert, select: sel })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +176,23 @@ mod tests {
     fn on_wrap(s: &str, mark: &str) -> String {
         let (src, sel) = parse(s);
         show(&src, &wrap(&src, sel, mark))
+    }
+
+    #[test]
+    fn toggles_every_selected_task() {
+        for (from, to) in [
+            ("- [ ] a|", Some("- [x] a|")),
+            ("|- [x] a", Some("|- [ ] a")),
+            ("1. [ ] あ|", Some("1. [x] あ|")),
+            ("|- [ ] a\n字\n  - [x] b|\n- [ ] c", Some("|- [x] a\n字\n  - [x] b|\n- [ ] c")),
+            ("|- [x] a\n|- [x] b", Some("|- [ ] a\n|- [x] b")),
+            ("- a|", None),
+            ("- [ ] a\n|", None),
+            ("```\n- [ ] a|\n```", None),
+        ] {
+            let (src, sel) = parse(from);
+            assert_eq!(toggle_tasks(&src, sel).map(|e| show(&src, &e)).as_deref(), to, "{from}");
+        }
     }
 
     #[test]
