@@ -28,10 +28,10 @@ Measured with `scripts/measure.sh` on an M2 Mac with a 100-line note.
 
 | | Measured | Limit |
 |---|---|---|
-| Launch to window (median, after the first) | 0.36 s | 0.4 s |
+| Launch to window (median, after the first) | 0.34–0.37 s | 0.4 s |
 | Memory while idle | 29–39 MB | 50 MB |
-| CPU while idle, over 10 s | 0 s | 0.02 s |
-| One keystroke in a 1,000-line note (median) | 1.5 ms | 4 ms |
+| CPU while idle, over 10 s | 0–0.02 s | 0.02 s |
+| One keystroke in a 1,000-line note (median) | 1.4 ms | 4 ms |
 | Executable | 23.9 MB | 30 MB |
 
 ## Install
