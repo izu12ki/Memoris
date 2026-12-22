@@ -1,0 +1,311 @@
+//! 1 つのメモの読み書き。開いただけでは書き込まず、外での変更を上書きしない。
+use chrono::NaiveDateTime;
+use std::fs;
+use std::io::{self, ErrorKind, Write as _};
+use std::path::{Path, PathBuf};
+
+const BOM: &[u8] = b"\xef\xbb\xbf";
+
+#[derive(Debug)]
+pub struct Document {
+    pub path: PathBuf,
+    /// 編集中の本文。改行がすべて CRLF のファイルでは LF に直して持つ。
+    pub text: String,
+    /// 競合の控えのファイル名に入れる言葉。
+    pub conflict_label: &'static str,
+    crlf: bool,
+    bom: bool,
+    /// 最後に見たディスクの中身。まだファイルがなければ None。
+    disk: Option<Vec<u8>>,
+}
+
+#[derive(Debug)]
+pub enum OpenError {
+    NotUtf8,
+    Io(io::Error),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum SaveOutcome {
+    Saved,
+    Unchanged,
+    /// 外でも変わっていた。手元の内容は `copy` に残し、`text` は外の内容になった。
+    Conflict {
+        copy: PathBuf,
+    },
+}
+
+#[derive(Debug, PartialEq)]
+pub enum DiskState {
+    Same,
+    Changed,
+    Missing,
+}
+
+impl Document {
+    pub fn open(path: &Path) -> Result<Document, OpenError> {
+        let bytes = fs::read(path).map_err(OpenError::Io)?;
+        let mut doc = Document::unsaved(path.to_owned(), String::new());
+        if doc.adopt(bytes) { Ok(doc) } else { Err(OpenError::NotUtf8) }
+    }
+
+    /// まだファイルがないメモ。書かれて初めて `save` で作る。
+    pub fn unsaved(path: PathBuf, text: String) -> Document {
+        Document { path, text, conflict_label: "競合", crlf: false, bom: false, disk: None }
+    }
+
+    /// 手元に変更があるときだけ書く。外でも変わっていたら、両方を残す。
+    pub fn save(&mut self, now: NaiveDateTime) -> io::Result<SaveOutcome> {
+        if !self.is_dirty() {
+            return Ok(SaveOutcome::Unchanged);
+        }
+        let ours = self.encode();
+        let theirs = self.read_disk()?;
+        if theirs.as_ref() == Some(&ours) {
+            self.disk = Some(ours);
+            return Ok(SaveOutcome::Unchanged);
+        }
+        if let Some(theirs) = theirs
+            && self.disk.as_ref() != Some(&theirs)
+        {
+            if std::str::from_utf8(&theirs).is_err() {
+                return Err(io::Error::new(ErrorKind::InvalidData, "the file on disk is no longer UTF-8"));
+            }
+            let copy = self.write_conflict_copy(&ours, now)?;
+            self.adopt(theirs);
+            return Ok(SaveOutcome::Conflict { copy });
+        }
+        // リンクはそのまま残し、リンク先を置き換える。
+        let target = fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+        replace(&target, &ours)?;
+        self.disk = Some(ours);
+        Ok(SaveOutcome::Saved)
+    }
+
+    /// 最後に読み書きしてから、ファイルが外で変わったか。
+    pub fn disk_state(&self) -> io::Result<DiskState> {
+        Ok(match (self.read_disk()?, &self.disk) {
+            (None, None) => DiskState::Same,
+            (None, Some(_)) => DiskState::Missing,
+            (now, seen) if now == *seen => DiskState::Same,
+            _ => DiskState::Changed,
+        })
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.encode() != self.disk.as_deref().unwrap_or_default()
+    }
+
+    fn read_disk(&self) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(&self.path) {
+            Ok(b) => Ok(Some(b)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// ディスクの中身を今の内容にする。UTF-8 でなければ何も変えず false。
+    fn adopt(&mut self, bytes: Vec<u8>) -> bool {
+        let bom = bytes.starts_with(BOM);
+        let Ok(raw) = std::str::from_utf8(&bytes[if bom { BOM.len() } else { 0 }..]) else { return false };
+        // 混ざった改行は直さない。触っていない行まで変わってしまう。
+        let pairs = raw.matches("\r\n").count();
+        let crlf = pairs > 0 && pairs == raw.matches('\n').count() && pairs == raw.matches('\r').count();
+        self.text = if crlf { raw.replace("\r\n", "\n") } else { raw.to_owned() };
+        (self.crlf, self.bom, self.disk) = (crlf, bom, Some(bytes));
+        true
+    }
+
+    fn encode(&self) -> Vec<u8> {
+        let mut out = if self.bom { BOM.to_vec() } else { Vec::new() };
+        if self.crlf {
+            out.extend(self.text.replace("\r\n", "\n").replace('\n', "\r\n").into_bytes());
+        } else {
+            out.extend_from_slice(self.text.as_bytes());
+        }
+        out
+    }
+
+    fn write_conflict_copy(&self, bytes: &[u8], now: NaiveDateTime) -> io::Result<PathBuf> {
+        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
+        let base = format!("{stem} ({} {})", self.conflict_label, now.format("%Y-%m-%d %H%M%S"));
+        let copy = free_path(self.path.parent().unwrap_or(Path::new("")), &base);
+        fs::File::create_new(&copy)?.write_all(bytes)?;
+        Ok(copy)
+    }
+}
+
+/// `folder` の中でまだ使われていない `base.md`。使われていれば `base-2.md` から順に探す。
+pub(super) fn free_path(folder: &Path, base: &str) -> PathBuf {
+    let first = folder.join(format!("{base}.md"));
+    if !first.exists() {
+        return first;
+    }
+    (2..).map(|n| folder.join(format!("{base}-{n}.md"))).find(|p| !p.exists()).unwrap()
+}
+
+/// 別名で書いてから置き換え、書きかけで壊れないようにする。
+pub(super) fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let old = fs::metadata(target).ok().map(|m| m.permissions());
+    if old.as_ref().is_some_and(fs::Permissions::readonly) {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    let tmp = target.with_file_name(format!(".memo-{}.memo-tmp", std::process::id()));
+    let written = fs::write(&tmp, bytes)
+        .and_then(|()| old.map_or(Ok(()), |p| fs::set_permissions(&tmp, p)))
+        .and_then(|()| fs::rename(&tmp, target));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+    use tempfile::TempDir;
+
+    fn now() -> NaiveDateTime {
+        NaiveDate::from_ymd_opt(2026, 12, 22).unwrap().and_hms_opt(15, 30, 45).unwrap()
+    }
+
+    fn file(bytes: impl AsRef<[u8]>) -> (TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.md");
+        fs::write(&path, bytes).unwrap();
+        (dir, path)
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<_> =
+            fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn opening_does_not_touch_the_file() {
+        let (_dir, path) = file("a\n");
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Unchanged);
+        assert_eq!(fs::read(&path).unwrap(), b"a\n");
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), before);
+    }
+
+    #[test]
+    fn keeps_crlf_and_missing_final_newline() {
+        let (_dir, path) = file("a\r\nb");
+        let mut doc = Document::open(&path).unwrap();
+        assert_eq!(doc.text, "a\nb");
+        doc.text = "a\nc".into();
+        assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Saved);
+        assert_eq!(fs::read(&path).unwrap(), b"a\r\nc");
+    }
+
+    #[test]
+    fn mixed_newlines_are_left_alone() {
+        let (_dir, path) = file("a\r\nb\nc");
+        let mut doc = Document::open(&path).unwrap();
+        assert_eq!(doc.text, "a\r\nb\nc");
+        doc.text = "a\r\nb\nd".into();
+        doc.save(now()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"a\r\nb\nd");
+    }
+
+    #[test]
+    fn keeps_a_utf8_bom() {
+        let (_dir, path) = file(b"\xef\xbb\xbfa");
+        let mut doc = Document::open(&path).unwrap();
+        assert_eq!(doc.text, "a");
+        doc.text = "b".into();
+        doc.save(now()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"\xef\xbb\xbfb");
+    }
+
+    #[test]
+    fn rejects_non_utf8() {
+        let (_dir, path) = file([0x93, 0xfa]);
+        assert!(matches!(Document::open(&path), Err(OpenError::NotUtf8)));
+        assert_eq!(fs::read(&path).unwrap(), [0x93, 0xfa]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saves_through_a_symlink() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let (dir, path) = file("a");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.path().join("link.md");
+        symlink(&path, &link).unwrap();
+        let mut doc = Document::open(&link).unwrap();
+        doc.text = "b".into();
+        doc.save(now()).unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read(&path).unwrap(), b"b");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn a_read_only_file_is_not_replaced() {
+        let (_dir, path) = file("a");
+        let mut perms = fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&path, perms).unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        doc.text = "b".into();
+        assert_eq!(doc.save(now()).unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&path).unwrap(), b"a");
+        #[cfg(windows)]
+        {
+            let mut perms = fs::metadata(&path).unwrap().permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perms.set_readonly(false);
+            fs::set_permissions(&path, perms).unwrap();
+        }
+    }
+
+    #[test]
+    fn conflict_keeps_both() {
+        let (dir, path) = file("元");
+        let mut doc = Document::open(&path).unwrap();
+        fs::write(&path, "外").unwrap();
+        doc.text = "内".into();
+        let copy = dir.path().join("t (競合 2026-12-22 153045).md");
+        assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Conflict { copy: copy.clone() });
+        assert_eq!(fs::read_to_string(&path).unwrap(), "外");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "内");
+        assert_eq!(doc.text, "外");
+        assert_eq!(doc.disk_state().unwrap(), DiskState::Same);
+        assert!(!doc.is_dirty());
+    }
+
+    #[test]
+    fn recreates_a_deleted_file() {
+        let (_dir, path) = file("a");
+        let mut doc = Document::open(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(doc.disk_state().unwrap(), DiskState::Missing);
+        assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Unchanged, "入力がなければ作り直さない");
+        assert!(!path.exists());
+        doc.text = "ab".into();
+        assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Saved);
+        assert_eq!(fs::read(&path).unwrap(), b"ab");
+    }
+
+    #[test]
+    fn failed_save_keeps_text_and_leaves_no_temp_file() {
+        let (dir, _) = file("a");
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        let mut doc = Document::unsaved(sub.join("n.md"), "本文".into());
+        fs::remove_dir(&sub).unwrap();
+        assert!(doc.save(now()).is_err());
+        assert_eq!(doc.text, "本文");
+        assert!(doc.is_dirty());
+        fs::create_dir(&sub).unwrap();
+        assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Saved);
+        assert_eq!(names(&sub), ["n.md"]);
+    }
+}

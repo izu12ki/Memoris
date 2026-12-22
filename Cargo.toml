@@ -1,0 +1,32 @@
+[package]
+name = "memo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+description = "A small, fast Markdown notepad with live preview."
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+dirs = "7"
+htmd = "0.5"
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+toml_edit = "0.25"
+
+# macOS は使う機能だけに絞る。ほかの OS は動作を確かめた既定の構成のまま使う。
+[target.'cfg(target_os = "macos")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164", default-features = false, features = ["accessibility", "text-edit", "text-full", "text-selection", "desktop-shell", "macos-standard-menus", "metal-backend", "metal-wgsl-compiler", "retained-paint", "partial-damage"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164" }
+
+[dev-dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164" }
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
