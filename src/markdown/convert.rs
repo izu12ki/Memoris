@@ -8,6 +8,8 @@ use pulldown_cmark::{CowStr, Event, Parser, Tag};
 use std::borrow::Cow;
 use std::rc::Rc;
 
+use super::style::prefix;
+
 /// これがなければ書式のない貼り付けとみなし、文字をそのまま使う。
 const FORMATTED: [&str; 22] = [
     "<h1",
@@ -182,7 +184,9 @@ fn is_source(plain: &str, md: &str) -> bool {
     // コードだけを選んでコピーしたとき。
     let only_code = md.starts_with("```") && md.ends_with("```") && md.matches("```").count() == 2
         || md.strip_prefix('`').and_then(|m| m.strip_suffix('`')) == Some(plain.trim());
-    escaped && marked || only_code
+    // チェックボックスは HTML では形がまちまちで、失われやすい。
+    let tasks = plain.lines().any(|l| prefix(l).task.is_some());
+    escaped && marked || only_code || tasks
 }
 
 fn from_html(html: &str) -> Option<String> {
@@ -204,11 +208,58 @@ fn from_html(html: &str) -> Option<String> {
         })
         .skip_tags(vec!["script", "style", "meta", "title", "head"])
         .add_handler(vec!["b", "strong", "i", "em", "del", "s", "strike", "span"], emphasis)
+        .add_handler(vec!["input"], checkbox)
+        .add_handler(vec!["li"], task_item)
         .build()
         .convert(html)
         .ok()?;
     let md = md.trim();
     (!md.is_empty()).then(|| md.to_owned())
+}
+
+fn attr(node: &Node, name: &str) -> Option<String> {
+    let NodeData::Element { attrs, .. } = &node.data else { return None };
+    attrs.borrow().iter().find(|a| &*a.name.local == name).map(|a| a.value.to_string())
+}
+
+fn is_checkbox(node: &Node) -> bool {
+    tag(node) == "input" && attr(node, "type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox"))
+}
+
+fn task_mark(checked: bool) -> &'static str {
+    if checked { "[x] " } else { "[ ] " }
+}
+
+/// 箇条書きの先頭のチェックボックスは、`task_item` で書く。ほかは捨てる。
+fn checkbox(_: &dyn Handlers, _: Element) -> Option<HandlerResult> {
+    None
+}
+
+/// 箇条書きの項目。チェックボックスは部品のほか、属性だけで示すものもある（Google ドキュメントなど）。
+fn task_item(handlers: &dyn Handlers, element: Element) -> Option<HandlerResult> {
+    let checked = match own_checkbox(element.node) {
+        Some(input) => Some(attr(&input, "checked").is_some()),
+        None if attr(element.node, "role").as_deref() == Some("checkbox") => {
+            Some(attr(element.node, "aria-checked").as_deref() == Some("true"))
+        }
+        None => attr(element.node, "data-task").map(|t| !t.trim().is_empty()),
+    };
+    let mut item = handlers.fallback(element)?;
+    if let Some(checked) = checked {
+        let lead = item.content.len() - item.content.trim_start().len();
+        let bullet = if item.content[lead..].starts_with("- ") { 2 } else { 0 };
+        item.content.insert_str(lead + bullet, task_mark(checked));
+    }
+    Some(item)
+}
+
+/// 項目自身のチェックボックス。入れ子の項目のものは含めない。
+fn own_checkbox(node: &Node) -> Option<Rc<Node>> {
+    node.children.borrow().iter().find_map(|c| match tag(c) {
+        "ul" | "ol" => None,
+        _ if is_checkbox(c) => Some(c.clone()),
+        _ => own_checkbox(c),
+    })
 }
 
 /// 太字、斜体、取り消し線の記号。
@@ -325,6 +376,31 @@ mod tests {
         let html = "<p>## 手順</p><p>**重要** <a href=\"https://x.jp\">x.jp</a></p>";
         assert_eq!(paste_text(plain, Some(html), false), plain);
         assert_eq!(paste_text("a = 1\nb", Some("<pre><code>a = 1\nb</code></pre>"), false), "a = 1\nb");
+    }
+
+    #[test]
+    fn checkboxes_survive_pasting() {
+        let source = "- [ ] **a**（論点 # 29）";
+        let html = "<ul><li><input type=\"checkbox\"> <strong>a</strong>（論点 # 29）</li></ul>";
+        assert_eq!(paste_text(source, Some(html), false), source);
+        for (html, want) in [
+            (html, source),
+            ("<ul><li><input type=checkbox checked><p><b>a</b></p></li></ul>", "- [x] **a**"),
+            (
+                "<ul><li><label><input type=checkbox> a</label><ul><li><input type=checkbox checked>b</li><li>c</li></ul></li></ul>",
+                "- [ ] a\n  - [x] b\n  - c",
+            ),
+            ("<ul><li>a<ul><li><input type=checkbox>b</li></ul></li></ul>", "- a\n  - [ ] b"),
+            ("<ol><li><input type=checkbox>a</li></ol>", "1. [ ] a"),
+            (
+                "<ul><li role=checkbox aria-checked=true>a</li><li role=checkbox aria-checked=false>b</li></ul>",
+                "- [x] a\n- [ ] b",
+            ),
+            ("<ul><li data-task=\"x\">a</li></ul>", "- [x] a"),
+            ("<p><b>a</b> <input type=checkbox> b</p>", "**a** b"),
+        ] {
+            assert_eq!(paste_text("a", Some(html), false), want, "{html}");
+        }
     }
 
     #[test]
