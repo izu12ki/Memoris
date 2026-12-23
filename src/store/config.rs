@@ -68,9 +68,38 @@ fn expand_home(path: String) -> PathBuf {
 
 /// 設定と履歴の置き場所。
 pub fn config_dir() -> PathBuf {
-    env::var_os("MEMO_CONFIG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| dirs::config_dir().unwrap_or_default().join("memo"))
+    if let Some(dir) = env::var_os("MEMORIS_CONFIG_DIR") {
+        return dir.into();
+    }
+    let base = dirs::config_dir().unwrap_or_default();
+    carry_over(base.join("memo"), base.join("memoris"))
+}
+
+/// 前の名前（memo）の設定を、最初の一度だけ新しい場所に写す。写せなければ前の場所を使い続ける。
+fn carry_over(old: PathBuf, new: PathBuf) -> PathBuf {
+    let ours = ["config.toml", "recent.txt"].iter().any(|f| old.join(f).is_file());
+    if new.exists() || !ours {
+        return new;
+    }
+    // 途中で止まっても半端な設定を使わないよう、別名で写してから名前を変える。
+    let tmp = new.with_file_name(format!(".memoris-{}", std::process::id()));
+    let copied = copy_files(&old, &tmp).and_then(|()| fs::rename(&tmp, &new));
+    if copied.is_ok() {
+        return new;
+    }
+    let _ = fs::remove_dir_all(&tmp);
+    old
+}
+
+fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let file = entry?.path();
+        if let (true, Some(name)) = (file.is_file(), file.file_name()) {
+            fs::copy(&file, to.join(name))?;
+        }
+    }
+    Ok(())
 }
 
 pub fn default_folder() -> PathBuf {
@@ -106,6 +135,31 @@ mod tests {
             fs::write(&file, format!("daily = \"{bad}\"\n")).unwrap();
             assert!(Config::load(&file).unwrap_err().contains("daily"), "{bad}");
         }
+    }
+
+    /// 改名の前の設定とピン留めを引き継ぎ、二度目からは新しい方だけを使う。
+    #[test]
+    fn settings_carry_over_from_the_old_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("memo"), dir.path().join("memoris"));
+        assert_eq!(carry_over(old.clone(), new.clone()), new);
+        assert!(!new.exists(), "前の設定がなければ何も作らない");
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("other"), "").unwrap();
+        assert_eq!(carry_over(old.clone(), new.clone()), new);
+        assert!(!new.exists(), "同じ名前のほかのアプリの設定は写さない");
+
+        fs::write(old.join("config.toml"), "folder = \"/n\"\n").unwrap();
+        fs::write(old.join("pinned.txt"), "/n/a.md\n").unwrap();
+        assert_eq!(carry_over(old.clone(), new.clone()), new);
+        assert_eq!(Config::load(&new.join("config.toml")).unwrap().folder, Some("/n".into()));
+        assert_eq!(fs::read_to_string(new.join("pinned.txt")).unwrap(), "/n/a.md\n");
+        assert!(old.join("config.toml").exists(), "前の設定は残す");
+
+        fs::write(new.join("pinned.txt"), "").unwrap();
+        carry_over(old, new.clone());
+        assert_eq!(fs::read_to_string(new.join("pinned.txt")).unwrap(), "", "上書きしない");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "途中のフォルダを残さない");
     }
 
     #[test]

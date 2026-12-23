@@ -1,5 +1,5 @@
 //! 窓を出さずに画面を画像にする。開発用。
-//! 例: `MEMO_CONFIG_DIR=… cargo run --example shot -- --snap out.png --settle`
+//! 例: `MEMORIS_CONFIG_DIR=… cargo run --example shot -- --snap out.png --settle`
 fn main() {
-    memo::app::run();
+    memoris::app::run();
 }

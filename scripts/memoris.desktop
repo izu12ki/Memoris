@@ -1,8 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=memo
+Name=Memoris
 Comment=A small, fast Markdown notepad
 Comment[ja]=小さくて速い Markdown のメモ帳
-Exec=memo
+Exec=memoris
+Icon=memoris
 Terminal=false
 Categories=Utility;TextEditor;

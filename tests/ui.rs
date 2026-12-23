@@ -1,6 +1,6 @@
 //! 窓を出さずに、画面とキー入力を通して確かめる。
-use memo::app::{self, Notice, State};
-use memo::store::Config;
+use memoris::app::{self, Notice, State};
+use memoris::store::Config;
 use rune::{ClipboardContent, Env, Ime, Key, KeyEvent, Mods, Runtime};
 use std::fs;
 use std::path::{Path, PathBuf};

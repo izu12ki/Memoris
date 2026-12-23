@@ -1,15 +1,15 @@
-# memo
+# Memoris
 
 A small, fast Markdown notepad for macOS, Linux and Windows. [日本語](README.ja.md)
 
-![memo with a note open](docs/screenshot.png)
+![Memoris with a note open](docs/screenshot.png)
 
 - **Live preview.** Headings, bold, lists, tasks, quotes and code look formatted as you type. The marks show only on the line you are editing.
 - **Rich paste.** Text copied from a web page or a document arrives as Markdown.
 - **Daily note.** One key opens today's note.
 - **Search.** Find text in every note in your folder, and jump to the line.
 - **Pinned notes.** Keep the notes you use most at the top of the sidebar.
-- **Your files stay yours.** Notes are plain `.md` files in a folder you choose, and an Obsidian vault works too. memo never writes to a file you only opened, and it keeps both versions when another app changed the same note.
+- **Your files stay yours.** Notes are plain `.md` files in a folder you choose, and an Obsidian vault works too. Memoris never writes to a file you only opened, and it keeps both versions when another app changed the same note.
 - **Offline.** No account, no telemetry, no network access.
 
 ## Status
@@ -72,7 +72,7 @@ Point at a note in the sidebar and click the pin to pin or unpin it. Right-click
 
 ## Settings
 
-⌘, opens `config.toml`. Changes apply when you reopen memo.
+⌘, opens `config.toml`. Changes apply when you reopen Memoris.
 
 ```toml
 folder = "~/Documents/memo"  # where notes are
@@ -82,9 +82,9 @@ language = "en"              # "en" or "ja"; follows the system if left out
 
 | | Settings, recent files and pins |
 |---|---|
-| macOS | `~/Library/Application Support/memo` |
-| Linux | `~/.config/memo` |
-| Windows | `%APPDATA%\memo` |
+| macOS | `~/Library/Application Support/memoris` |
+| Linux | `~/.config/memoris` |
+| Windows | `%APPDATA%\memoris` |
 
 ## Build
 
@@ -94,7 +94,7 @@ You need [Rust](https://rustup.rs) and, on macOS, the Xcode command line tools. 
 cargo run --release
 ```
 
-`scripts/package-macos.sh` makes `memo.app`. `scripts/linux-ime/run.sh` checks Japanese input on Linux with Docker.
+`scripts/package-macos.sh` makes `Memoris.app`. `scripts/linux-ime/run.sh` checks Japanese input on Linux with Docker.
 
 ### Add a language
 
@@ -102,4 +102,4 @@ Add it to `Lang` and `Words` in [src/i18n.rs](src/i18n.rs). A missing string is 
 
 ## Licence
 
-[MIT](LICENSE). memo is built with [Rune](https://github.com/anomalyco/rune); see [THIRD_PARTY.md](THIRD_PARTY.md) for everything it includes.
+[MIT](LICENSE). Memoris is built with [Rune](https://github.com/anomalyco/rune); see [THIRD_PARTY.md](THIRD_PARTY.md) for everything it includes.

@@ -174,7 +174,7 @@ pub(super) fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
     if has_other_names(target) {
         return write_synced(target, bytes);
     }
-    let tmp = target.with_file_name(format!(".memo-{}.memo-tmp", std::process::id()));
+    let tmp = target.with_file_name(format!(".memoris-{}.memoris-tmp", std::process::id()));
     // 写してから中身を入れ替え、Finder のタグ、作成日、権限を引き継ぐ。
     let copied = if old.is_some() { fs::copy(target, &tmp).map(drop) } else { Ok(()) };
     let written = copied.and_then(|()| write_synced(&tmp, bytes)).and_then(|()| fs::rename(&tmp, target));

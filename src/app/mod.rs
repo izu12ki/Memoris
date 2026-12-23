@@ -19,7 +19,7 @@ pub const CHROME: Chrome =
 /// 窓を出す前のアプリ。テストはこれを画面なしで動かす。
 pub fn app(state: State) -> App<State> {
     let spec =
-        AppSpec::new("memo", (900.0, 640.0), || unreachable!("init below supplies the state"), view::view);
+        AppSpec::new("Memoris", (900.0, 640.0), || unreachable!("init below supplies the state"), view::view);
     let app = App::new(AppSpec {
         min_size: Some((420.0, 360.0)),
         poll: Some(State::tick),
@@ -51,7 +51,7 @@ pub fn run() {
     app(state)
         .on_ready(|_| {
             // 起動時間の計測用。
-            if std::env::var_os("MEMO_TIMING").is_some() {
+            if std::env::var_os("MEMORIS_TIMING").is_some() {
                 use std::io::Write as _;
                 let now =
                     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();

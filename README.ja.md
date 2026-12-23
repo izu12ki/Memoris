@@ -1,4 +1,4 @@
-# memo
+# Memoris
 
 macOS・Linux・Windows 向けの、小さくて速い Markdown のメモ帳です。[English](README.md)
 
@@ -72,7 +72,7 @@ Linux と Windows では ⌘ を Ctrl に読み替えてください。
 
 ## 設定
 
-⌘, で `config.toml` を開きます。memo を開き直すと反映されます。
+⌘, で `config.toml` を開きます。Memoris を開き直すと反映されます。
 
 ```toml
 folder = "~/Documents/memo"  # メモのフォルダ
@@ -82,9 +82,9 @@ language = "ja"              # "ja" か "en"。書かなければ OS に合わ�
 
 | | 設定、履歴、ピン留めの場所 |
 |---|---|
-| macOS | `~/Library/Application Support/memo` |
-| Linux | `~/.config/memo` |
-| Windows | `%APPDATA%\memo` |
+| macOS | `~/Library/Application Support/memoris` |
+| Linux | `~/.config/memoris` |
+| Windows | `%APPDATA%\memoris` |
 
 ## ビルド
 
@@ -94,7 +94,7 @@ language = "ja"              # "ja" か "en"。書かなければ OS に合わ�
 cargo run --release
 ```
 
-`scripts/package-macos.sh` で `memo.app` を作れます。`scripts/linux-ime/run.sh` は、Docker の中の Linux で日本語入力を確かめます。
+`scripts/package-macos.sh` で `Memoris.app` を作れます。`scripts/linux-ime/run.sh` は、Docker の中の Linux で日本語入力を確かめます。
 
 ### 言語を足す
 

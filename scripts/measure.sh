@@ -3,7 +3,7 @@
 # 使い方: cargo build --release && scripts/measure.sh [実行ファイル]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-BIN=${1:-${CARGO_TARGET_DIR:-target}/release/memo}
+BIN=${1:-${CARGO_TARGET_DIR:-target}/release/memoris}
 T=$(mktemp -d); PID=
 trap '[ -z "$PID" ] || kill "$PID" 2>/dev/null || true; rm -rf "$T"' EXIT
 mkdir -p "$T/cfg" "$T/notes"
@@ -15,7 +15,7 @@ now() { /usr/bin/perl -MTime::HiRes=time -e 'printf "%.6f", time'; }
 launch() { # 窓が出るまでの秒数を $TOOK に入れる
   : > "$T/out"
   local from; from=$(now)
-  MEMO_CONFIG_DIR="$T/cfg" MEMO_TIMING=1 "$BIN" > "$T/out" 2>/dev/null & PID=$!
+  MEMORIS_CONFIG_DIR="$T/cfg" MEMORIS_TIMING=1 "$BIN" > "$T/out" 2>/dev/null & PID=$!
   for _ in $(seq 100); do grep -q '^ready' "$T/out" && break; sleep 0.05; done
   TOOK=$(awk -v a="$from" '/^ready/ { printf "%.3f", $2 - a }' "$T/out")
   [ -n "$TOOK" ] || { echo "窓が出ませんでした"; exit 1; }

@@ -2,12 +2,12 @@
 # コンテナの中で、本物の Mozc を使って日本語を入力する。引数: fcitx | ibus | wayland
 set -u
 KIND=$1; T=$(mktemp -d); NOTE=$T/notes/t.md; OUT=${OUT:-/tmp/out}
-export LANG=ja_JP.UTF-8 MEMO_CONFIG_DIR=$T/cfg XDG_RUNTIME_DIR=$T/run
+export LANG=ja_JP.UTF-8 MEMORIS_CONFIG_DIR=$T/cfg XDG_RUNTIME_DIR=$T/run
 mkdir -p "$T/cfg" "$T/notes" "$XDG_RUNTIME_DIR" "$OUT"; chmod 700 "$XDG_RUNTIME_DIR"
 printf 'A\n' > "$NOTE"
 printf 'folder = "%s"\n' "$T/notes" > "$T/cfg/config.toml"
 echo "$NOTE" > "$T/cfg/recent.txt"
-finish() { pkill -x memo; pkill fcitx5; pkill ibus-daemon; pkill mozc_server; pkill sway; pkill Xvfb; } 2>/dev/null
+finish() { pkill -x memoris; pkill fcitx5; pkill ibus-daemon; pkill mozc_server; pkill sway; pkill Xvfb; } 2>/dev/null
 trap finish EXIT
 
 if [ "$KIND" = wayland ]; then
@@ -17,7 +17,7 @@ if [ "$KIND" = wayland ]; then
   sway -c "$T/sway.conf" > "$OUT/sway.log" 2>&1 &
   sleep 2
   WAYLAND_DISPLAY=$(ls "$XDG_RUNTIME_DIR" | grep -E '^wayland-[0-9]+$' | head -1); export WAYLAND_DISPLAY
-  "$MEMO" > "$OUT/$KIND.log" 2>&1 &
+  "$MEMORIS" > "$OUT/$KIND.log" 2>&1 &
   sleep 3
   wtype -s 60000 -k Shift_L &   # fcitx5 は、キーボードがつながってから起動しないと入力を受けない
   sleep 1; fcitx5 --replace > "$OUT/fcitx-$KIND.log" 2>&1 &
@@ -29,8 +29,8 @@ else
   sleep 1; openbox > /dev/null 2>&1 &
   if [ "$KIND" = fcitx ]; then fcitx5 -d --replace > "$OUT/fcitx-$KIND.log" 2>&1; sleep 2
   else ibus-daemon -dx > "$OUT/ibus.log" 2>&1; sleep 3; ibus engine mozc-on; fi
-  "$MEMO" > "$OUT/$KIND.log" 2>&1 &
-  W=$(timeout 15 xdotool search --sync --onlyvisible --name '^memo$' | head -1)
+  "$MEMORIS" > "$OUT/$KIND.log" 2>&1 &
+  W=$(timeout 15 xdotool search --sync --onlyvisible --name '^Memoris$' | head -1)
   xdotool windowactivate --sync "$W"; sleep 1.5
   if [ "$KIND" = fcitx ]; then fcitx5-remote -s mozc; else ibus engine mozc-on; fi
   sleep .7

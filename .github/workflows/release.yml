@@ -9,9 +9,9 @@ jobs:
     strategy:
       matrix:
         include:
-          - { os: macos-latest, file: memo-macos-arm64.zip }
-          - { os: windows-latest, file: memo-windows-x86_64.zip }
-          - { os: ubuntu-22.04, file: memo-linux-x86_64.tar.gz }
+          - { os: macos-latest, file: memoris-macos-arm64.zip }
+          - { os: windows-latest, file: memoris-windows-x86_64.zip }
+          - { os: ubuntu-22.04, file: memoris-linux-x86_64.tar.gz }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -26,14 +26,14 @@ jobs:
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory dist/memo | Out-Null
-          Copy-Item target/release/memo.exe, LICENSE, THIRD_PARTY.md, README.md, README.ja.md dist/memo
-          Compress-Archive dist/memo dist/memo-windows-x86_64.zip
+          New-Item -ItemType Directory dist/memoris | Out-Null
+          Copy-Item target/release/memoris.exe, LICENSE, THIRD_PARTY.md, README.md, README.ja.md dist/memoris
+          Compress-Archive dist/memoris dist/memoris-windows-x86_64.zip
       - if: runner.os == 'Linux'
         run: |
-          mkdir -p dist/memo
-          cp target/release/memo LICENSE THIRD_PARTY.md README.md README.ja.md scripts/memo.desktop dist/memo
-          tar -C dist -czf dist/memo-linux-x86_64.tar.gz memo
+          mkdir -p dist/memoris
+          cp target/release/memoris LICENSE THIRD_PARTY.md README.md README.ja.md scripts/memoris.desktop assets/memoris.png dist/memoris
+          tar -C dist -czf dist/memoris-linux-x86_64.tar.gz memoris
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.file }}
