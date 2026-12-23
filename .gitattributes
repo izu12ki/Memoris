@@ -1,0 +1,2 @@
+# Windows でも改行を LF のまま取り出す。`assets/emoji.tsv` は改行で区切って読む。
+* text=auto eol=lf
