@@ -2,3 +2,8 @@
 /dist
 .superpowers/
 .DS_Store
+
+# 手元だけに置くもの
+/docs/superpowers/
+CLAUDE.local.md
+.claude/settings.local.json
