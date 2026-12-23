@@ -728,7 +728,8 @@ fn quitting_with_unsaved_text_asks_first() {
 #[test]
 fn a_long_notice_wraps_beside_its_button() {
     let ui = Ui::with("a");
-    let missing = ui.dir.path().join("とても長い名前のフォルダ".repeat(12));
+    // 日本語の書体がない環境でも、同じように長くなる名前。
+    let missing = ui.dir.path().join("long folder name ".repeat(20));
     Config::set_folder(&ui.cfg(), &missing).unwrap();
     let ui = ui.restart();
     let close = ui.rect("notice-close");
