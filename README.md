@@ -110,7 +110,7 @@ Quit Memoris first; otherwise the old version stays open.
 cargo build --release --locked &&
   scripts/package-macos.sh &&
   rm -rf /Applications/Memoris.app &&
-  cp -R dist/Memoris.app /Applications/ &&
+  mv dist/Memoris.app /Applications/ &&
   open /Applications/Memoris.app
 ```
 
