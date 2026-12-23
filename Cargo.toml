@@ -5,9 +5,9 @@ edition = "2024"
 rust-version = "1.99"
 license = "MIT"
 publish = false
-# 公開したら書く（例: "https://github.com/<名前>/memoris"）。空の間は、更新の確認をしない。
-repository = ""
-description = "A small, fast Markdown notepad with live preview."
+# 更新の確認先。空にすると、確認しない。
+repository = "https://github.com/izu12ki/Memoris"
+description = "A resource-efficient, Obsidian-like Markdown editor built with Rust and Rune."
 
 [dependencies]
 rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164" }

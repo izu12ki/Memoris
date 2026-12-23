@@ -96,7 +96,7 @@ indent_with_tabs = true      # false なら空白で字下げ
 indent_width = 4             # タブ 1 つを空白いくつ分の幅で見せるか（1〜8）
 ```
 
-更新の確認は、新しい版があることを知らせ、変更履歴とダウンロードのページを開けるようにするだけです。`Cargo.toml` の `repository` が空のビルドでは動きません（公開するまでは空です）。確認には `curl` を使います。macOS と Windows には最初から入っています。
+更新の確認は、新しい版があることを知らせ、変更履歴とダウンロードのページを開けるようにするだけです。`Cargo.toml` の `repository` が空のビルドでは動きません。確認には `curl` を使います。macOS と Windows には最初から入っています。
 
 スペルチェックは、macOS と Windows では OS の機能を、Linux では入っている Hunspell の辞書を使います。コード、URL、タグは調べません。
 

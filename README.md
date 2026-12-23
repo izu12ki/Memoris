@@ -96,7 +96,7 @@ indent_with_tabs = true      # false indents with spaces
 indent_width = 4             # how many spaces wide a tab looks, 1 to 8
 ```
 
-The update check only tells you about a new version and links to its changelog and download. It is inactive in builds where `repository` in `Cargo.toml` is empty, as it is until Memoris is published. It needs `curl`, which macOS and Windows include.
+The update check only tells you about a new version and links to its changelog and download. It is inactive in builds where `repository` in `Cargo.toml` is empty. It needs `curl`, which macOS and Windows include.
 
 Spellcheck uses the system's checker on macOS and Windows, and installed Hunspell dictionaries on Linux. Code, URLs and tags are skipped.
 
