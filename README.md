@@ -15,13 +15,13 @@ A small, fast Markdown notepad for macOS, Linux and Windows. [日本語](README.
 
 ## Status
 
-Developed and checked on macOS. On Linux, Japanese input was checked in a virtual display (not on a real desktop, GNOME or KDE). **Windows has only been type-checked; it has not been built or run yet.** Reports are welcome.
+Developed and checked on macOS. On Linux, Japanese input was checked in a virtual display (not on a real desktop, GNOME or KDE). **On Windows, only the build and the automated tests have been run; nobody has used it by hand yet.** Reports are welcome.
 
 | | Build | Tests | Used by hand | Japanese input |
 |---|---|---|---|---|
-| macOS (Apple silicon) | yes | yes | partly | prototype only |
-| Linux (arm64 container) | yes | yes | no | X11 with fcitx5 and ibus, Wayland with fcitx5 |
-| Windows | type-check only | no | no | no |
+| macOS (Apple silicon) | yes | yes | partly | Google Japanese Input |
+| Linux (x86_64, arm64 container) | yes | yes | no | X11 with fcitx5 and ibus, Wayland with fcitx5 |
+| Windows (x86_64) | yes | yes | no | no |
 
 On Linux with X11, text being converted appears in the input method's window, not in the note.
 
@@ -40,7 +40,7 @@ Measured with `scripts/measure.sh` on an M2 Mac with a 100-line note.
 
 ## Install
 
-There is no release yet. [Build it](#build) for now. Release builds will not be signed, so the system will warn the first time:
+Download the file for your system from the [latest release](https://github.com/izu12ki/Memoris/releases/latest), or [build it](#build). Releases are not signed, so the system warns the first time:
 
 - **macOS:** open the app once, then go to System Settings → Privacy & Security and choose Open Anyway.
 - **Windows:** choose More info → Run anyway.
