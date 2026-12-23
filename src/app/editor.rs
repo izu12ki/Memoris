@@ -434,7 +434,7 @@ impl State {
         self.insert(&markdown::paste_text(content.text(), content.html(), in_code))
     }
 
-    fn insert(&mut self, text: &str) -> bool {
+    pub(super) fn insert(&mut self, text: &str) -> bool {
         if text.is_empty() {
             return false;
         }

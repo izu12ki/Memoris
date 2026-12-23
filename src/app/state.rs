@@ -2,6 +2,7 @@
 use super::find::Find;
 use super::fonts::FontPage;
 use super::images::Images;
+use super::popup::Popup;
 use super::settings::Tab;
 use super::table::Tables;
 use super::update::Updates;
@@ -64,6 +65,8 @@ pub struct State {
     pub sidebar_open: bool,
     pub find: Find,
     pub tables: Tables,
+    /// 本文の上に開いている、絵文字かキーの一覧。
+    pub(super) popup: Option<Popup>,
     pub(super) images: Images,
     watch: Option<Watch>,
     config_dir: PathBuf,
@@ -121,6 +124,7 @@ impl State {
             sidebar_open: !config_dir.join(CLOSED).exists(),
             find: Find::default(),
             tables: Tables::default(),
+            popup: None,
             images: Images::default(),
             watch: None,
             config_dir,
@@ -378,6 +382,7 @@ impl State {
         redraw |= self.keep_in_sync(clock, tx);
         // 変換の確定は、知らせなしに起きることもある。
         self.look(false);
+        redraw |= self.look_for_emoji(tx);
         redraw |= self.take_found(tx);
         let rests = self.caret_blinks().then_some(self.caret_rests);
         // 過ぎた時刻は、変換が終わるのを待っている保存。次の入力で起きる。
@@ -493,6 +498,9 @@ impl State {
     pub fn may_quit(&mut self) -> bool {
         self.leave();
         self.quitting = self.is_dirty() && !self.discard;
+        if self.quitting {
+            self.popup = None;
+        }
         !self.quitting
     }
 
@@ -579,6 +587,11 @@ impl State {
         if let Err(e) = tx.reveal_path(path) {
             self.notice = Some(Notice::OpenFailed(format!("{e:?}")));
         }
+    }
+
+    /// 最近使った絵文字の記録。
+    pub(super) fn emoji_file(&self) -> PathBuf {
+        self.config_dir.join("emoji.txt")
     }
 
     pub(super) fn config_file(&self) -> PathBuf {

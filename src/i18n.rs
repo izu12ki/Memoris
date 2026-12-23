@@ -24,6 +24,14 @@ pub struct Words {
     pub paste_plain: &'static str,
     pub bold: &'static str,
     pub italic: &'static str,
+    pub emoji: &'static str,
+    pub emoji_search: &'static str,
+    pub no_emoji: &'static str,
+    /// 絵文字の分類。最初は、最近使ったもの。
+    pub emoji_groups: [&'static str; 9],
+    pub shortcuts: &'static str,
+    /// キーと動き。README の表と同じ。
+    pub shortcut_list: [(&'static str, &'static str); 16],
     pub menu_file: &'static str,
     pub search: &'static str,
     pub no_hits: &'static str,
@@ -182,6 +190,39 @@ const JA: Words = Words {
     paste_plain: "文字のまま貼り付け",
     bold: "太字",
     italic: "斜体",
+    emoji: "絵文字…",
+    emoji_search: "絵文字を探す",
+    no_emoji: "見つかりません",
+    emoji_groups: [
+        "最近使った絵文字",
+        "顔と人",
+        "動物と自然",
+        "食べ物と飲み物",
+        "活動",
+        "旅行と場所",
+        "物",
+        "記号",
+        "旗",
+    ],
+    shortcuts: "キーボードショートカット",
+    shortcut_list: [
+        ("⌘D", "今日のノート"),
+        ("⌘N", "新しいメモ"),
+        ("⌘O", "ファイルを開く"),
+        ("⇧⌘F", "すべてのメモを検索（Esc で戻る）"),
+        ("⌘\\", "サイドバーを開閉"),
+        ("⌘A", "# 題名 を除いて全選択（もう一度押すと題名も含める）"),
+        ("⌘B / ⌘I", "太字 / 斜体"),
+        ("⌘E", "絵文字を選ぶ"),
+        ("⇧⌘V", "文字のまま貼り付け"),
+        ("⇧⌘C", "書式つきでコピー（メールやチャット向け。選択がなければ全文）"),
+        ("⌘ + クリック", "リンクを開く"),
+        ("⌘Enter", "その行のチェックを切り替える（複数行を選べばまとめて）"),
+        ("Tab / ⇧Tab", "字下げ / 戻す。表の中では次 / 前のセル"),
+        ("Enter（表の中）", "下のセルへ。最後の行では行を足す"),
+        ("⌘,", "設定を開く"),
+        ("⌘/", "このキーの一覧を開閉"),
+    ],
     menu_file: "ファイル",
     search: "検索",
     no_hits: "見つかりません",
@@ -298,6 +339,39 @@ const EN: Words = Words {
     paste_plain: "Paste as plain text",
     bold: "Bold",
     italic: "Italic",
+    emoji: "Emoji…",
+    emoji_search: "Search emoji",
+    no_emoji: "No emoji found",
+    emoji_groups: [
+        "Recently used",
+        "Smileys & people",
+        "Animals & nature",
+        "Food & drink",
+        "Activities",
+        "Travel & places",
+        "Objects",
+        "Symbols",
+        "Flags",
+    ],
+    shortcuts: "Keyboard shortcuts",
+    shortcut_list: [
+        ("⌘D", "Today's note"),
+        ("⌘N", "New note"),
+        ("⌘O", "Open a file"),
+        ("⇧⌘F", "Search all notes (Esc to leave)"),
+        ("⌘\\", "Show or hide the sidebar"),
+        ("⌘A", "Select the text below the # title; press again to include the title"),
+        ("⌘B / ⌘I", "Bold / italic"),
+        ("⌘E", "Pick an emoji"),
+        ("⇧⌘V", "Paste as plain text"),
+        ("⇧⌘C", "Copy with formatting, for mail and chat (the whole note if nothing is selected)"),
+        ("⌘-click", "Open a link"),
+        ("⌘Enter", "Check or uncheck the task on this line, or every selected task"),
+        ("Tab / ⇧Tab", "Indent / outdent. In a table, next / previous cell"),
+        ("Enter (in a table)", "Cell below. On the last row, add a row"),
+        ("⌘,", "Open settings"),
+        ("⌘/", "Show or hide this list of keys"),
+    ],
     menu_file: "File",
     search: "Search",
     no_hits: "No matches",
@@ -400,6 +474,18 @@ const EN: Words = Words {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 画面の一覧と README の表を、同じ内容に保つ。
+    #[test]
+    fn shortcuts_match_the_readme() {
+        for (words, readme) in [(&JA, include_str!("../README.ja.md")), (&EN, include_str!("../README.md"))] {
+            let readme = readme.replace(['\r', '`'], "");
+            let table = readme.split("\n|---|---|\n").nth(1).unwrap().split("\n\n").next().unwrap();
+            let want: Vec<String> =
+                words.shortcut_list.iter().map(|(keys, action)| format!("| {keys} | {action} |")).collect();
+            assert_eq!(table.lines().collect::<Vec<_>>(), want);
+        }
+    }
 
     #[test]
     fn follows_the_order_and_falls_back_to_english() {

@@ -1,9 +1,11 @@
 //! Rune の画面。
 mod editor;
+mod emoji;
 mod find;
 mod fonts;
 mod images;
 mod keys;
+mod popup;
 pub mod settings;
 mod sidebar;
 mod state;

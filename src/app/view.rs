@@ -1,10 +1,11 @@
 //! 画面の組み立て。
 use super::editor::editor;
+use super::popup::help_button;
 use super::sidebar::{bar, button, sidebar, with_file_menu};
 use super::state::{Notice, State};
 use crate::store::default_folder;
 use rune::tok::{self, type_};
-use rune::{Cx, El, ScrollSpec, Tx, col, row, text};
+use rune::{Cx, El, ScrollSpec, Tx, col, el, row, text};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.dark(cx.system_dark());
@@ -25,6 +26,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(sidebar(s, cx.titlebar_inset(), dark));
     }
     root = root.child(right.child(main));
+    if let Some(popup) = &s.popup {
+        root = root.child(popup.view(s, cx.window_height(), dark));
+    }
     if s.quitting {
         root = root.child(quit_question(s, dark));
     }
@@ -74,7 +78,8 @@ fn page(s: &State, dark: bool) -> El {
     let name = s.doc.as_ref().and_then(|d| d.path.file_name()).unwrap_or_default().to_string_lossy();
     let saved = if s.is_saved() { w.saved } else { w.unsaved };
     let status = format!("{name}  ·  {} {}  ·  {saved}", s.edit.text.chars().count(), w.characters);
-    let mut status = text(status).key("status").font(type_::LABEL).color(t.text_secondary).max_lines(1);
+    let mut status =
+        text(status).key("status").font(type_::LABEL).color(t.text_secondary).truncate().min_w(0.0);
     if let Some(doc) = &s.doc {
         status = with_file_menu(status, &doc.path);
     }
@@ -87,12 +92,18 @@ fn page(s: &State, dark: bool) -> El {
         .pt(6.0)
         .pb(28.0)
         .scroll(ScrollSpec::default());
-    col()
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .child(scroll.child(editor(s, dark)))
-        .child(row().w_full().h(26.0).px(48.0).center_y().child(status))
+    col().grow(1.0).min_h(0.0).w_full().child(scroll.child(editor(s, dark))).child(
+        row()
+            .w_full()
+            .h(30.0)
+            .pl(48.0)
+            .pr(8.0)
+            .gap(12.0)
+            .center_y()
+            .child(status)
+            .child(el().grow(1.0))
+            .child(help_button(s, dark)),
+    )
 }
 
 /// フォルダを選ぶ画面。

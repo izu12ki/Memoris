@@ -16,12 +16,15 @@ pub enum Command {
     Italic,
     ToggleSidebar,
     Search,
+    Emoji,
+    Shortcuts,
 }
 
 impl Command {
     fn of(ev: &KeyEvent) -> Option<Command> {
         use Command::{
-            Bold, CopyRich, Italic, New, Open, PastePlain, Search, Settings, Today, ToggleSidebar,
+            Bold, CopyRich, Emoji, Italic, New, Open, PastePlain, Search, Settings, Shortcuts, Today,
+            ToggleSidebar,
         };
         let plain = [
             ('d', Today),
@@ -30,6 +33,8 @@ impl Command {
             (',', Settings),
             ('b', Bold),
             ('i', Italic),
+            ('e', Emoji),
+            ('/', Shortcuts),
             ('\\', ToggleSidebar),
             // 日本語配列では、同じ場所のキーが ¥ になる。
             ('¥', ToggleSidebar),
@@ -57,6 +62,8 @@ impl Command {
             Command::Italic => s.wrap("*"),
             Command::ToggleSidebar => s.toggle_sidebar(),
             Command::Search => s.start_search(),
+            Command::Emoji => s.toggle_emoji(tx),
+            Command::Shortcuts => s.toggle_shortcuts(),
         }
     }
 }
@@ -65,6 +72,9 @@ impl Command {
 pub fn capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.quitting {
         return false;
+    }
+    if s.popup.is_some() {
+        return s.popup_key(ev, Command::of(ev), tx);
     }
     if !s.is_composing() && s.column_key(ev) {
         return true;
@@ -106,9 +116,11 @@ pub fn menus(lang: Lang) -> Vec<MenuItem<State>> {
         item(w.menu_file, w.settings, "mod+,", |s, tx| Command::Settings.run(s, tx)),
         item(w.menu_view, w.search, "mod+shift+f", |s, tx| Command::Search.run(s, tx)),
         item(w.menu_view, w.toggle_sidebar, "mod+\\", |s, tx| Command::ToggleSidebar.run(s, tx)),
+        item(w.menu_view, w.shortcuts, "mod+/", |s, tx| Command::Shortcuts.run(s, tx)),
         item(w.menu_format, w.bold, "mod+b", |s, tx| Command::Bold.run(s, tx)),
         item(w.menu_format, w.italic, "mod+i", |s, tx| Command::Italic.run(s, tx)),
         item(w.menu_format, w.copy_rich, "mod+shift+c", |s, tx| Command::CopyRich.run(s, tx)),
         item(w.menu_format, w.paste_plain, "mod+shift+v", |s, tx| Command::PastePlain.run(s, tx)),
+        item(w.menu_format, w.emoji, "mod+e", |s, tx| Command::Emoji.run(s, tx)),
     ]
 }

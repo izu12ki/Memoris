@@ -58,6 +58,7 @@ On Linux and Windows, use Ctrl in place of ⌘.
 | ⌘\ | Show or hide the sidebar |
 | ⌘A | Select the text below the `# title`; press again to include the title |
 | ⌘B / ⌘I | Bold / italic |
+| ⌘E | Pick an emoji |
 | ⇧⌘V | Paste as plain text |
 | ⇧⌘C | Copy with formatting, for mail and chat (the whole note if nothing is selected) |
 | ⌘-click | Open a link |
@@ -65,6 +66,7 @@ On Linux and Windows, use Ctrl in place of ⌘.
 | Tab / ⇧Tab | Indent / outdent. In a table, next / previous cell |
 | Enter (in a table) | Cell below. On the last row, add a row |
 | ⌘, | Open settings |
+| ⌘/ | Show or hide this list of keys |
 
 Click a checkbox to check it. Bullets and checkboxes turn back into `-` and `[ ]` when the caret touches them; code fences do while the caret is inside. Notes are saved 0.3 seconds after you stop typing.
 

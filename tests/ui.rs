@@ -2074,3 +2074,157 @@ fn the_text_size_follows_the_setting() {
     ui.click("editor");
     assert!(ui.rect("editor")[3] > before * 1.8);
 }
+
+#[test]
+fn an_emoji_goes_where_the_caret_was() {
+    let mut ui = Ui::with("ab");
+    ui.key(Key::Left);
+    ui.command('e');
+    ui.wait(0.1);
+    assert_eq!(ui.focused().as_deref(), Some("emoji-search"));
+    ui.typed("すし");
+    assert_eq!(ui.text(), "ab", "検索の文字は本文に入らない");
+    ui.key(Key::Enter);
+    ui.wait(0.5);
+    assert_eq!(ui.text(), "a🍣b");
+    assert!(!ui.has("emoji-card"));
+    ui.typed("c");
+    assert_eq!(ui.text(), "a🍣cb", "続けて書ける");
+
+    // 最近使ったものが先頭に出る。
+    ui.wait(1.0);
+    let mut ui = ui.restart();
+    ui.command('e');
+    assert!(ui.shown().contains("最近使った絵文字"));
+    ui.click("emoji-0");
+    assert_eq!(ui.text(), "a🍣cb🍣");
+}
+
+#[test]
+fn an_emoji_goes_into_a_cell_and_the_search_box() {
+    let mut ui = Ui::with(TABLE);
+    ui.click("cell-0-1-0");
+    ui.command('e');
+    ui.typed("寿司");
+    ui.key(Key::Enter);
+    assert!(ui.text().lines().nth(4).unwrap().contains("🍣"), "{}", ui.text());
+
+    let mut ui = Ui::with("a");
+    ui.shift_command('f');
+    ui.command('e');
+    ui.typed("寿司");
+    ui.key(Key::Enter);
+    assert_eq!(ui.rt.state.find.query.text, "🍣");
+    assert_eq!(ui.text(), "a");
+    ui.typed("x");
+    assert_eq!(ui.rt.state.find.query.text, "🍣x");
+}
+
+#[test]
+fn arrows_move_through_the_emoji() {
+    let mut ui = Ui::with("");
+    ui.command('e');
+    ui.key(Key::Right);
+    ui.key(Key::Down);
+    assert_eq!(ui.shown().lines().last(), Some("溶けている顔"), "2 行目の 2 つ目");
+    ui.key(Key::Up);
+    ui.key(Key::Left);
+    ui.key(Key::Left);
+    ui.key(Key::Enter);
+    assert_eq!(ui.text(), "😀");
+    ui.command('e');
+    for _ in 0..40 {
+        ui.key(Key::Down);
+    }
+    ui.wait(0.5);
+    let (card, name) = (ui.rect("emoji-list"), ui.rect("emoji-row-42"));
+    assert!(name[1] >= card[1] && name[1] + name[3] <= card[1] + card[3] + 0.5, "{card:?} {name:?}");
+}
+
+#[test]
+fn a_tab_shows_its_emoji() {
+    let mut ui = Ui::with("");
+    ui.command('e');
+    ui.click("emoji-tab-8");
+    ui.wait(0.1);
+    assert!(ui.shown().contains("🏁"), "{}", ui.shown());
+    ui.key(Key::Enter);
+    assert_eq!(ui.text(), "🏁");
+}
+
+#[test]
+fn emoji_search_waits_for_the_composition() {
+    let mut ui = Ui::with("");
+    ui.command('e');
+    ui.composing("すｓ");
+    assert!(ui.has("emoji-0"), "変換中は、一覧を変えない");
+    ui.key(Key::Enter);
+    assert!(ui.has("emoji-card") && ui.text().is_empty(), "変換を確定する Enter では入れない");
+}
+
+#[test]
+fn popups_close_and_give_the_caret_back() {
+    type Close = fn(&mut Ui);
+    let ways: [(&str, Close); 3] =
+        [("Esc", |ui| ui.key(Key::Escape)), ("同じキー", |_| {}), ("外を押す", |ui| ui.click_at(300.0, 4.0))];
+    for (key, card) in [('e', "emoji-card"), ('/', "shortcuts-card")] {
+        for (name, close) in ways {
+            let mut ui = Ui::with("a");
+            ui.command(key);
+            ui.wait(0.5);
+            assert!(ui.has(card), "{name}");
+            if name == "同じキー" {
+                ui.command(key);
+            }
+            close(&mut ui);
+            ui.wait(0.5);
+            assert!(!ui.has(card), "{card} {name}");
+            ui.typed("b");
+            assert_eq!(ui.text(), "ab", "{card} {name}");
+        }
+    }
+}
+
+#[test]
+fn the_help_button_lists_the_keys() {
+    let mut ui = Ui::with("a");
+    ui.click("shortcuts");
+    ui.wait(0.5);
+    let shown = ui.shown();
+    for want in ["キーボードショートカット", "今日のノート", "絵文字を選ぶ"] {
+        assert!(shown.contains(want), "{shown}");
+    }
+    let (card, button) = (ui.rect("shortcuts-card"), ui.rect("shortcuts"));
+    assert!(card[1] >= 0.0 && card[1] + card[3] <= button[1], "{card:?} {button:?}");
+    assert!(card[3] > 400.0, "一覧がつぶれない: {card:?}");
+    assert!(button[0] > 850.0 && button[1] > 600.0, "右下にある: {button:?}");
+    ui.command('e');
+    assert!(ui.has("emoji-card") && !ui.has("shortcuts-card"));
+    ui.command('n');
+    assert!(!ui.has("emoji-card") && ui.open_file() != ui.note(), "ほかのキーは、閉じてから動く");
+}
+
+#[test]
+fn popups_fit_in_the_smallest_window() {
+    for (key, card) in [('e', "emoji-card"), ('/', "shortcuts-card")] {
+        let Ui { rt, dir } = Ui::with(&"行\n".repeat(30));
+        drop(rt);
+        let mut ui = Ui::sized(dir, "ja-JP", (420.0, 360.0));
+        ui.command(key);
+        ui.wait(0.5);
+        let r = ui.rect(card);
+        assert!(r[0] >= 0.0 && r[1] >= 0.0 && r[0] + r[2] <= 420.0 && r[1] + r[3] <= 360.0, "{card} {r:?}");
+        let list = ui.rect(if key == 'e' { "emoji-list" } else { "shortcut-list" });
+        assert!(list[3] > 100.0 && list[1] + list[3] <= r[1] + r[3], "枠からはみ出ない: {list:?} {r:?}");
+        let (status, button) = (ui.rect("status"), ui.rect("shortcuts"));
+        assert!(status[0] + status[2] <= button[0], "{status:?} {button:?}");
+    }
+}
+
+#[test]
+fn first_run_has_no_popups() {
+    let mut ui = Ui::first_run();
+    ui.command('e');
+    ui.command('/');
+    assert!(!ui.has("emoji-card") && !ui.has("shortcuts-card"));
+}
