@@ -57,6 +57,21 @@ pub struct Table {
     pub rows: Vec<Vec<Range<usize>>>,
 }
 
+/// 画像の埋め込み。`![[名前|幅]]` か `![説明|幅](場所)`。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Embed {
+    pub range: Range<usize>,
+    /// 改行を除いた、行全体。
+    pub line: Range<usize>,
+    /// ファイルの場所か名前。
+    pub target: String,
+    pub width: Option<f32>,
+    /// 行に画像しかない。
+    pub alone: bool,
+    /// キャレットのある行。記号も見せる。
+    pub shown: bool,
+}
+
 /// 範囲はバイト位置で、開始位置の昇順。
 #[derive(Debug, Default)]
 pub struct Styled {
@@ -67,6 +82,7 @@ pub struct Styled {
     /// 横線にする行の先頭。
     pub rules: Vec<usize>,
     pub tables: Vec<Table>,
+    pub embeds: Vec<Embed>,
 }
 
 /// `active` は選択範囲。触れている行では記号を見せる。箇条書きとチェックは、記号に触れたときだけ見せる。
@@ -81,7 +97,10 @@ pub fn style(src: &str, active: Range<usize>) -> Styled {
         match kind {
             Kind::Verbatim => {}
             Kind::Table => {
-                if !touches(&block)
+                // 表の一部だけに触れているときは、書きかけなので原文のまま見せる。
+                let inside = block.start <= active.start && active.end <= block.end;
+                let part = active.is_empty() || active != block;
+                if !(inside && part)
                     && let Some(table) = table(src, &lines[n..end])
                 {
                     // 前の行の改行から隠し、空の行を残さない。
@@ -137,11 +156,12 @@ pub fn style(src: &str, active: Range<usize>) -> Styled {
         leads: out.leads,
         rules: out.rules,
         tables: out.tables,
+        embeds: out.embeds,
     }
 }
 
 /// 先頭の行から続く、1 つの表や囲みコードの行数。
-fn block_len(lines: &[(Range<usize>, Kind)]) -> usize {
+pub(super) fn block_len(lines: &[(Range<usize>, Kind)]) -> usize {
     let same = |f: fn(&Kind) -> bool| lines.iter().take_while(|(_, k)| f(k)).count();
     match lines[0].1 {
         Kind::Table => same(|k| *k == Kind::Table),
@@ -193,9 +213,10 @@ fn table(src: &str, lines: &[(Range<usize>, Kind)]) -> Option<Table> {
 }
 
 /// 表のセルの装飾。記号は隠す。位置は `cell` の中のバイト数。
-pub fn style_cell(cell: &str) -> Styled {
+/// `shown` なら、記号を隠さずに薄く見せる。
+pub fn style_cell(cell: &str, shown: bool) -> Styled {
     let mut out = Walker::default();
-    out.inline(cell, 0..cell.len(), false);
+    out.inline(cell, 0..cell.len(), shown);
     out.hidden.extend(cell.match_indices("\\|").map(|(n, _)| n..n + 1));
     out.hidden.sort_by_key(|r| r.start);
     Styled { styles: out.styles, hidden: out.hidden, ..Styled::default() }
@@ -289,39 +310,44 @@ pub(super) fn lines(src: &str) -> impl Iterator<Item = (Range<usize>, Kind)> {
     })
 }
 
-fn cells(row: &str) -> impl Iterator<Item = &str> {
+pub(super) fn cells(row: &str) -> impl Iterator<Item = &str> {
     cell_ranges(row).into_iter().map(|r| &row[r])
 }
 
-/// セルの中身の範囲。`\|` では区切らない。
+/// セルの中身の範囲。前後の空白は除く。
 fn cell_ranges(row: &str) -> Vec<Range<usize>> {
+    let trim = |r: Range<usize>| {
+        let text = &row[r.clone()];
+        let from = r.start + text.len() - text.trim_start().len();
+        from..from + text.trim().len()
+    };
+    slot_ranges(row).into_iter().map(trim).collect()
+}
+
+/// 区切りの `|` に挟まれた範囲。`\|` では区切らない。
+pub(super) fn slot_ranges(row: &str) -> Vec<Range<usize>> {
     let mut start = row.len() - row.trim_start().len();
     let end = row.trim_end().len().max(start);
     if row[start..end].starts_with('|') {
         start += 1;
     }
     let mut out = Vec::new();
-    let mut push = |from: usize, to: usize| {
-        let text = &row[from..to];
-        let from = from + text.len() - text.trim_start().len();
-        out.push(from..from + text.trim().len());
-    };
     let mut escaped = false;
     for (n, b) in row.bytes().enumerate().take(end).skip(start) {
         if b == b'|' && !escaped {
-            push(start, n);
+            out.push(start..n);
             start = n + 1;
         }
         escaped = b == b'\\' && !escaped;
     }
     if start < end || row[..end].is_empty() {
-        push(start, end);
+        out.push(start..end);
     }
     out
 }
 
 /// 表の見出しの下の、`--- | :-:` のような行か。
-fn is_table_rule(line: &str) -> bool {
+pub(super) fn is_table_rule(line: &str) -> bool {
     let rule = |cell: &str| {
         let dashes = cell.strip_prefix(':').unwrap_or(cell);
         let dashes = dashes.strip_suffix(':').unwrap_or(dashes);
@@ -421,6 +447,7 @@ struct Walker {
     leads: Vec<Lead>,
     rules: Vec<usize>,
     tables: Vec<Table>,
+    embeds: Vec<Embed>,
 }
 
 impl Walker {
@@ -493,7 +520,35 @@ impl Walker {
             self.mark(at(from)..at(from + level + 1), shown);
             from += level + 1;
         }
+        let first = self.embeds.len();
         self.inline(src, at(from)..line.end, shown);
+        let embeds = &mut self.embeds[first..];
+        let ink = |r: &Range<usize>| src[r.clone()].chars().filter(|c| !c.is_whitespace()).count();
+        let alone = ink(&line) == embeds.iter().map(|e| ink(&e.range)).sum::<usize>();
+        for e in embeds {
+            e.line = line.clone();
+            e.alone = alone;
+        }
+    }
+
+    /// `alt` は `![説明](場所)` の説明。`![[…]]` なら None。
+    fn embed(&mut self, r: &Range<usize>, range: Range<usize>, target: &str, alt: Option<&str>, shown: bool) {
+        let (name, note) = match alt {
+            Some(alt) => (target, alt.rsplit_once('|').map(|(_, size)| size)),
+            None => target.split_once('|').map_or((target, None), |(name, size)| (name, Some(size))),
+        };
+        // `300x200` は幅だけを使う。縦横の比は画像に合わせる。
+        let width = note.and_then(|n| n.trim().split('x').next()?.parse().ok()).filter(|w| *w >= 1.0);
+        let target = if alt.is_some() { image_path(name) } else { name.trim().to_owned() };
+        let embed = Embed {
+            range,
+            line: r.clone(),
+            target,
+            width: width.map(|w: f32| w.min(4000.0)),
+            alone: false,
+            shown,
+        };
+        self.embeds.push(embed);
     }
 
     fn inline(&mut self, src: &str, r: Range<usize>, shown: bool) {
@@ -520,8 +575,21 @@ impl Walker {
                         }
                     }
                 }
-                '!' if rest.starts_with("![[") => rest.find("]]").map_or(3, |n| n + 2),
-                '!' if rest[1..].starts_with('[') => 1 + link(&rest[1..]).map_or(0, |(_, url)| url.end + 1),
+                '!' if rest.starts_with("![[") => match rest.find("]]") {
+                    Some(n) => {
+                        self.embed(&r, i..i + n + 2, &rest[3..n], None, shown);
+                        n + 2
+                    }
+                    None => 3,
+                },
+                '!' if rest[1..].starts_with('[') => match image(rest) {
+                    Some((alt, url)) => {
+                        let end = url.end + 1;
+                        self.embed(&r, i..i + end, &rest[url], Some(&rest[alt]), shown);
+                        end
+                    }
+                    None => 1,
+                },
                 '[' if run > 1 => match rest.find("]]").filter(|n| run == 2 && *n > 2) {
                     Some(n) => {
                         // `[[行き先|別名]]` は別名だけを見せる。表の中では `\|` と書く。
@@ -623,6 +691,52 @@ fn closing(text: &str, mark: char, len: usize) -> Option<usize> {
     None
 }
 
+/// `![説明](場所)` の、説明と場所の範囲。説明はなくてもよい。
+fn image(rest: &str) -> Option<(Range<usize>, Range<usize>)> {
+    let close = rest.find("](").filter(|n| !rest[2..*n].contains(['[', ']']))?;
+    let end = closing_paren(&rest[close + 2..])?;
+    Some((2..close, close + 2..close + 2 + end))
+}
+
+/// `![](…)` の場所。`<>` と後ろの題名を外し、`%20` などを戻す。
+fn image_path(url: &str) -> String {
+    let url = url.trim();
+    let url = match url.strip_prefix('<').and_then(|u| u.split_once('>')) {
+        Some((path, _)) => return path.to_owned(),
+        None => url.find(" \"").or_else(|| url.find(" '")).map_or(url, |n| url[..n].trim_end()),
+    };
+    let hex = |b: Option<&u8>| b.and_then(|b| char::from(*b).to_digit(16));
+    let bytes = url.as_bytes();
+    let (mut out, mut n) = (Vec::with_capacity(bytes.len()), 0);
+    while n < bytes.len() {
+        match (bytes[n], hex(bytes.get(n + 1)), hex(bytes.get(n + 2))) {
+            (b'%', Some(a), Some(b)) => {
+                out.push((a * 16 + b) as u8);
+                n += 3;
+            }
+            (b, ..) => {
+                out.push(b);
+                n += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| url.to_owned())
+}
+
+/// `(` の次から見て、対になる `)` の位置。
+fn closing_paren(text: &str) -> Option<usize> {
+    let mut depth = 0;
+    for (n, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(n),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// `[文字](行き先)` の、文字と行き先の範囲。
 fn link(rest: &str) -> Option<(Range<usize>, Range<usize>)> {
     let close = rest.find(']').filter(|n| *n > 1)?;
@@ -630,16 +744,7 @@ fn link(rest: &str) -> Option<(Range<usize>, Range<usize>)> {
         return None;
     }
     let start = close + 2;
-    let mut depth = 0;
-    for (n, c) in rest[start..].char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' if depth == 0 => return Some((1..close, start..start + n)),
-            ')' => depth -= 1,
-            _ => {}
-        }
-    }
-    None
+    Some((1..close, start..start + closing_paren(&rest[start..])?))
 }
 
 /// `#タグ` の長さ。数字だけのものはタグではない。
@@ -685,6 +790,28 @@ mod tests {
             out.replace_range(r, "");
         }
         out
+    }
+
+    #[test]
+    fn reads_image_embeds() {
+        for (src, target, width, alone) in [
+            ("![[a b.png]]", "a b.png", None, true),
+            ("![[a.png|300]]", "a.png", Some(300.0), true),
+            ("![[a.png|300x200]]", "a.png", Some(300.0), true),
+            ("![[a.png|説明]]", "a.png", None, true),
+            ("字 ![](img/a%20b.gif)", "img/a b.gif", None, false),
+            ("![説明|120](a(1).png \"題\")", "a(1).png", Some(120.0), true),
+            ("![x](<a b.png>)", "a b.png", None, true),
+            ("- ![[a.png]]", "a.png", None, false),
+        ] {
+            let e = style(src, usize::MAX..usize::MAX).embeds;
+            assert_eq!(e.len(), 1, "{src}");
+            assert_eq!((e[0].target.as_str(), e[0].width, e[0].alone), (target, width, alone), "{src}");
+            assert_eq!(e[0].line, 0..src.len());
+        }
+        let two = style("![[a.png]] ![[b.png]]", 0..0).embeds;
+        assert!(two.len() == 2 && two.iter().all(|e| e.alone && e.shown));
+        assert!(style("`![[a.png]]`\n```\n![[a.png]]\n```", 0..0).embeds.is_empty());
     }
 
     #[test]

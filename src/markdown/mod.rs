@@ -2,10 +2,12 @@
 mod convert;
 mod edit;
 mod style;
+mod table;
 
 pub use convert::{paste_text, to_html};
 pub use edit::{Edit, enter, indent, toggle_task, toggle_tasks, wrap};
 pub use style::{
-    Align, Glyph, Lead, Style, Styled, Table, body_start, in_code_block, link_at, settings_end, style,
+    Align, Embed, Glyph, Lead, Style, Styled, Table, body_start, in_code_block, link_at, settings_end, style,
     style_cell, task_box_at,
 };
+pub use table::{Cell, TableEdit, cell_at, cell_source, cell_value, edit_table, set_cell};

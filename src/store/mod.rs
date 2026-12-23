@@ -2,11 +2,15 @@
 mod autosave;
 mod config;
 mod document;
+mod images;
 mod notes;
 mod search;
 
 pub use autosave::Autosave;
 pub use config::{Config, config_dir, default_folder};
 pub use document::{DiskState, Document, OpenError, SaveOutcome, link_target};
+pub use images::{
+    ImageIndex, copy_image, find_image, image_size, index_images, is_image, nearest_image, save_image,
+};
 pub use notes::{Pins, Recent, daily_note, new_note, title};
 pub use search::{Found, Hit, search};

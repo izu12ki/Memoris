@@ -412,26 +412,6 @@ fn a_nested_task_is_clicked_where_it_is_drawn() {
 }
 
 #[test]
-fn a_table_opens_for_editing_when_pressed() {
-    let src = "上\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- 下";
-    let mut ui = Ui::with(src);
-    assert!(ui.has("table-0"));
-    ui.click("cell-0-1-1");
-    assert!(!ui.has("table-0"), "キャレットが中にあれば原文");
-    assert_eq!(ui.focused().as_deref(), Some("editor"));
-    ui.typed("3");
-    assert_eq!(ui.text(), src.replace("| 2 |", "| 23 |"));
-    for _ in 0..3 {
-        ui.key(Key::Down);
-    }
-    assert!(ui.has("table-0"));
-    // 変換中も、表の後ろの行がずれない。
-    ui.composing("へんかん");
-    ui.typed("変換");
-    assert!(ui.text().contains("変換"));
-}
-
-#[test]
 fn backspace_after_a_mark_removes_only_what_is_seen() {
     let mut ui = Ui::with("- [ ] ");
     ui.key(Key::Backspace);
@@ -1400,4 +1380,458 @@ fn leaving_the_search_box_ends_its_composition() {
     ui.wait(0.1);
     ui.key(Key::Enter);
     assert_eq!(ui.text(), "- a\n- ");
+}
+
+// ---- 表 ----
+
+const TABLE: &str = "上\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n下";
+
+impl Ui {
+    fn cell(&self) -> Option<(usize, usize)> {
+        self.rt.state.tables.cell.map(|c| (c.row, c.col))
+    }
+    fn menu(&mut self, key: &str, id: &str) {
+        let r = self.rect(key);
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        self.rt.pointer_move(x, y);
+        self.rt.secondary_down(x, y);
+        self.rt.secondary_up(x, y);
+        self.rt.frame(0.0);
+        assert!(self.rt.popup_menu().is_some_and(|m| m.find(id).is_some()), "{key} のメニューに {id} がない");
+        self.rt.resolve_popup(Some(id)).unwrap();
+        self.rt.frame(0.0);
+    }
+    fn caret(&self) -> usize {
+        self.rt.state.edit.focus
+    }
+}
+
+#[test]
+fn cells_are_edited_in_the_drawn_table() {
+    let mut ui = Ui::with(TABLE);
+    ui.click("cell-0-1-1");
+    assert!(ui.has("table-0"), "罫線つきのまま");
+    assert_eq!((ui.focused().as_deref(), ui.cell()), (Some("cell-editor"), Some((1, 1))));
+    ui.typed("3|");
+    assert_eq!(ui.text(), TABLE.replace("| 2 |", "| 23\\| |"));
+    ui.key(Key::Backspace);
+    assert_eq!(ui.text(), TABLE.replace("| 2 |", "| 23 |"));
+    // 変換中の文字は、確定するまで本文に入れない。
+    ui.composing("へん");
+    ui.wait(0.5);
+    assert_eq!(ui.on_disk(), TABLE.replace("| 2 |", "| 23 |"));
+    ui.key(Key::Enter);
+    assert_eq!(ui.cell(), Some((1, 1)), "変換の Enter では動かない");
+    ui.typed("変");
+    ui.wait(0.5);
+    assert_eq!(ui.on_disk(), TABLE.replace("| 2 |", "| 23変 |"));
+    ui.click("cell-0-0-0");
+    ui.typed("!");
+    assert!(ui.text().contains("| a! | b |"));
+}
+
+#[test]
+fn composition_in_a_cell_is_kept_when_leaving() {
+    type Leave = fn(&mut Ui);
+    let ways: [Leave; 4] = [
+        |ui| ui.click("new"),
+        |ui| ui.click("cell-0-0-0"),
+        |ui| {
+            let r = ui.rect("editor");
+            ui.click_at(r[0] + 5.0, r[1] + 13.0);
+        },
+        |ui| {
+            ui.rt.request_quit(rune::QuitReason::User);
+        },
+    ];
+    for (n, leave) in ways.into_iter().enumerate() {
+        let mut ui = Ui::with(TABLE);
+        ui.click("cell-0-1-0");
+        ui.composing("あ");
+        leave(&mut ui);
+        ui.rt.frame(0.0);
+        ui.wait(0.5);
+        assert_eq!(ui.on_disk(), TABLE.replace("| 1 |", "| 1あ |"), "{n}");
+    }
+}
+
+#[test]
+fn enter_and_tab_move_and_add_rows() {
+    let mut ui = Ui::with(TABLE);
+    ui.click("cell-0-0-1");
+    ui.key(Key::Enter);
+    assert_eq!(ui.cell(), Some((1, 1)));
+    ui.key(Key::Enter);
+    assert_eq!(ui.cell(), Some((2, 1)));
+    ui.typed("新");
+    assert_eq!(ui.text(), TABLE.replace("| 1 | 2 |", "| 1 | 2 |\n|   | 新 |"));
+    ui.key(Key::Tab);
+    assert_eq!(ui.cell(), Some((3, 0)), "最後のセルの Tab でも行を足す");
+    ui.chord(Key::Tab, Mods { shift: true, ..Mods::default() });
+    assert_eq!(ui.cell(), Some((2, 1)));
+}
+
+#[test]
+fn arrows_go_through_the_table() {
+    let mut ui = Ui::with(TABLE);
+    ui.rt.state.edit.set_caret(0);
+    ui.rt.frame(0.0);
+    ui.key(Key::Down);
+    assert_eq!(ui.cell(), None);
+    ui.key(Key::Down);
+    assert_eq!(ui.cell(), Some((0, 0)));
+    ui.key(Key::Down);
+    assert_eq!(ui.cell(), Some((1, 0)));
+    ui.key(Key::Down);
+    assert_eq!((ui.cell(), ui.focused().as_deref()), (None, Some("editor")));
+    assert_eq!(&ui.text()[ui.caret()..], "\n下");
+    ui.key(Key::Up);
+    assert_eq!(ui.cell(), Some((1, 0)));
+    ui.key(Key::Right);
+    ui.key(Key::Right);
+    assert_eq!(ui.cell(), Some((1, 1)));
+    ui.key(Key::Up);
+    ui.key(Key::Up);
+    assert_eq!((ui.cell(), ui.caret()), (None, "上\n".len()));
+    assert_eq!(ui.text(), TABLE);
+}
+
+#[test]
+fn the_line_above_a_table_is_not_the_table() {
+    // 隠れた表の終わりと前の行末は、入力欄には同じ場所に見える。
+    let src = "上の行\n| a |\n|---|\n| 1 |";
+    let start = |ui: &mut Ui| {
+        ui.rt.state.step_out(0);
+        ui.rt.frame(0.0);
+    };
+    let ways: [fn(&mut Ui); 3] = [
+        |ui| {
+            let r = ui.rect("editor");
+            ui.click_at(r[0] + 300.0, r[1] + 13.0);
+        },
+        |ui| (0..3).for_each(|_| ui.key(Key::Right)),
+        |ui| ui.key(Key::End),
+    ];
+    for (n, way) in ways.into_iter().enumerate() {
+        let mut ui = Ui::with(src);
+        start(&mut ui);
+        way(&mut ui);
+        ui.typed("x");
+        assert_eq!(ui.text(), src.replace("上の行", "上の行x"), "{n}");
+    }
+    // なぞって選んだときも、表は含めない。
+    let mut ui = Ui::with(src);
+    start(&mut ui);
+    let r = ui.rect("editor");
+    ui.rt.pointer_move(r[0] + 1.0, r[1] + 13.0);
+    ui.rt.pointer_down(r[0] + 1.0, r[1] + 13.0);
+    ui.rt.frame(0.0);
+    ui.rt.pointer_move(r[0] + 300.0, r[1] + 13.0);
+    ui.rt.frame(0.0);
+    ui.rt.pointer_up(r[0] + 300.0, r[1] + 13.0);
+    ui.rt.frame(0.0);
+    ui.typed("x");
+    assert_eq!(ui.text(), src.replace("上の行", "x"));
+    // 表の下の余白を押すと、最後のセルに入る。
+    let mut ui = Ui::with(src);
+    start(&mut ui);
+    let r = ui.rect("table-0");
+    ui.click_at(r[0] + 100.0, r[1] + r[3] + 40.0);
+    assert_eq!(ui.cell(), Some((1, 0)));
+}
+
+#[test]
+fn text_can_follow_a_table_at_the_end() {
+    let src = "| a |\n|---|\n| 1 |";
+    let mut ui = Ui::with(src);
+    assert_eq!(ui.cell(), Some((1, 0)));
+    ui.wait(1.0);
+    assert_eq!(ui.on_disk(), src, "開いただけでは書き換えない");
+    ui.key(Key::Down);
+    ui.typed("続き");
+    assert_eq!(ui.text(), format!("{src}\n\n続き"));
+    ui.click("cell-0-0-0");
+    ui.key(Key::Up);
+    ui.typed("前");
+    assert_eq!(ui.text(), format!("前\n{src}\n\n続き"));
+}
+
+#[test]
+fn a_table_can_be_typed() {
+    let mut ui = Ui::with("");
+    for c in "| a | b |\n|---|---|".chars() {
+        if c == '\n' {
+            ui.key(Key::Enter)
+        } else {
+            ui.typed(&c.to_string())
+        }
+        assert_eq!(ui.focused().as_deref(), Some("editor"), "書きかけでは移らない");
+    }
+    ui.key(Key::Enter);
+    assert_eq!(ui.cell(), Some((1, 0)));
+    ui.typed("x");
+    assert_eq!(ui.text(), "| a | b |\n|---|---|\n| x |   |");
+}
+
+#[test]
+fn deleting_beside_a_table_keeps_it() {
+    let src = "上\n| a |\n|---|\n| 1 |\n下";
+    let mut ui = Ui::with(src);
+    ui.key(Key::Left);
+    ui.key(Key::Backspace);
+    assert_eq!((ui.text(), ui.cell()), (src, Some((1, 0))));
+    let mut ui = Ui::with(src);
+    ui.rt.state.edit.set_caret("上".len());
+    ui.key(Key::Delete);
+    assert_eq!((ui.text(), ui.cell()), (src, Some((0, 0))));
+}
+
+#[test]
+fn columns_change_from_the_menu() {
+    for (key, id, want) in [
+        ("cell-0-1-0", "table-add-right", "| a |   | b |\n|---| --- |---|\n| 1 |   | 2 |"),
+        ("cell-0-1-0", "table-add-left", "|   | a | b |\n| --- |---|---|\n|   | 1 | 2 |"),
+        ("grip-0-0", "table-delete", "| b |\n|---|\n| 2 |"),
+        ("cell-0-0-1", "table-align-center", "| a | b |\n|---|:---:|\n| 1 | 2 |"),
+        ("cell-0-0-1", "table-move-left", "| b | a |\n|---|---|\n| 2 | 1 |"),
+        ("cell-0-1-0", "table-row-delete", "| a | b |\n|---|---|"),
+    ] {
+        let mut ui = Ui::with(TABLE);
+        ui.menu(key, id);
+        assert_eq!(ui.text(), format!("上\n\n{want}\n\n下"), "{id}");
+        assert!(ui.cell().is_some());
+        ui.command('z');
+        assert_eq!(ui.text(), TABLE, "{id} を 1 回で取り消す");
+    }
+    // 編集中のセルでも同じ。
+    let mut ui = Ui::with(TABLE);
+    ui.click("cell-0-1-1");
+    ui.menu("cell-editor", "table-delete");
+    assert_eq!(ui.text(), "上\n\n| a |\n|---|\n| 1 |\n\n下");
+}
+
+#[test]
+fn backspace_deletes_only_a_picked_column() {
+    let mut ui = Ui::with(TABLE);
+    ui.click("grip-0-1");
+    ui.key(Key::Backspace);
+    assert_eq!(ui.text(), "上\n\n| a |\n|---|\n| 1 |\n\n下");
+    ui.key(Key::Backspace);
+    assert_eq!(ui.text(), "上\n\n|  |\n|---|\n| 1 |\n\n下", "続けて押しても、次は文字を消す");
+    let mut ui = Ui::with(TABLE);
+    ui.click("grip-0-1");
+    ui.key(Key::Escape);
+    ui.key(Key::Backspace);
+    assert_eq!(ui.text(), TABLE.replace("| b |", "|  |"));
+}
+
+#[test]
+fn columns_are_dragged() {
+    let mut ui = Ui::with(TABLE);
+    let (from, to) = (ui.rect("grip-0-0"), ui.rect("grip-0-1"));
+    let at = |r: [f32; 4]| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    ui.rt.pointer_move(at(from).0, at(from).1);
+    ui.rt.pointer_down(at(from).0, at(from).1);
+    ui.rt.frame(0.0);
+    ui.rt.pointer_move(at(to).0, at(to).1 + 50.0);
+    ui.rt.frame(0.0);
+    assert_eq!(ui.text(), TABLE, "放すまでは変えない");
+    ui.rt.pointer_up(at(to).0, at(to).1 + 50.0);
+    ui.rt.frame(0.0);
+    assert_eq!(ui.text(), "上\n\n| b | a |\n|---|---|\n| 2 | 1 |\n\n下");
+}
+
+#[test]
+fn undo_reaches_through_cells() {
+    let mut ui = Ui::with(TABLE);
+    ui.click("cell-0-1-0");
+    ui.typed("x");
+    ui.click("cell-0-1-1");
+    ui.typed("y");
+    ui.command('z');
+    assert_eq!(ui.text(), TABLE.replace("| 1 |", "| 1x |"));
+    ui.command('z');
+    assert_eq!(ui.text(), TABLE);
+    ui.shift_command('z');
+    assert_eq!(ui.text(), TABLE.replace("| 1 |", "| 1x |"));
+}
+
+#[test]
+fn commands_work_in_a_cell() {
+    let mut ui = Ui::with(TABLE);
+    ui.click("cell-0-1-0");
+    ui.command('a');
+    ui.command('b');
+    assert_eq!(ui.text(), TABLE.replace("| 1 |", "| **1** |"));
+    ui.rt.paste_content(ClipboardContent::new("p\nq\n"));
+    ui.rt.frame(0.0);
+    assert!(ui.text().contains("p<br>q") && ui.has("table-0"));
+    ui.command('a');
+    ui.command('a');
+    assert_eq!((ui.cell(), ui.focused().as_deref()), (None, Some("editor")));
+    ui.key(Key::Backspace);
+    assert_eq!(ui.text(), "");
+}
+
+#[test]
+fn an_outside_change_keeps_the_cell() {
+    let mut ui = Ui::with(TABLE);
+    ui.click("cell-0-1-1");
+    fs::write(ui.note(), TABLE.replace("| 2 |", "| 5 |")).unwrap();
+    ui.rt.window_focus(false);
+    ui.rt.window_focus(true);
+    ui.wait(0.1);
+    ui.typed("6");
+    assert!(ui.text().contains("| 56 |") || ui.text().contains("| 65 |"), "{}", ui.text());
+}
+
+// ---- 画像 ----
+
+fn png() -> rune::ClipboardImage {
+    rune::ClipboardImage::from_rgba(40, 20, &[200u8; 40 * 20 * 4]).unwrap()
+}
+
+/// 2 コマの GIF。
+const GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff!\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00!\xf9\x04\x00\x0a\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00!\xf9\x04\x00\x0a\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02L\x01\x00;";
+
+impl Ui {
+    fn wait_for(&mut self, key: &str) {
+        self.wait_until(key, |ui| ui.has(key));
+    }
+    /// 読み込んで持っている画像の数。
+    fn loaded(&self) -> usize {
+        self.rt.state.shown_images().iter().filter(|i| i.is_ready()).count()
+    }
+}
+
+#[test]
+fn pasted_images_are_saved_and_shown() {
+    let mut ui = Ui::with("上\n");
+    ui.rt.paste_content(ClipboardContent::new("").with_image(png()));
+    ui.rt.frame(0.0);
+    let name = ui.text().strip_prefix("上\n![[").unwrap().strip_suffix("]]").unwrap().to_owned();
+    assert!(name.starts_with("Pasted image ") && name.ends_with(".png"));
+    assert_eq!(fs::read(ui.notes().join(&name)).unwrap(), png().png());
+    ui.wait_for("image-0");
+    let r = ui.rect("image-0");
+    assert_eq!((r[2], r[3]), (40.0, 20.0));
+    ui.typed("\n下");
+    ui.click("image-0");
+    assert_eq!(ui.caret(), format!("上\n![[{name}]]").len(), "押すと文を編集できる");
+}
+
+#[test]
+fn copied_text_wins_over_its_picture() {
+    let mut ui = Ui::with("");
+    ui.rt.paste_content(ClipboardContent::new("文字").with_image(png()));
+    ui.rt.frame(0.0);
+    assert_eq!(ui.text(), "文字");
+    assert_eq!(fs::read_dir(ui.notes()).unwrap().count(), 1);
+}
+
+#[test]
+fn copied_gif_files_keep_moving() {
+    let mut ui = Ui::with("");
+    let gif = ui.dir.path().join("動き.gif");
+    fs::write(&gif, GIF).unwrap();
+    ui.rt.paste_content(ClipboardContent::new("動き.gif").with_files([gif]));
+    ui.rt.frame(0.0);
+    assert_eq!(ui.text(), "![[動き.gif]]");
+    assert_eq!(fs::read(ui.notes().join("動き.gif")).unwrap(), GIF);
+    ui.wait_until("GIF を読み込む", |ui| ui.loaded() == 1);
+    assert!(ui.rt.state.shown_images().iter().all(rune::Image::is_animated));
+}
+
+#[test]
+fn images_elsewhere_in_the_folder_are_found() {
+    let ui = Ui::with("![[Far.png|20]]\n\n![](https://example.com/a.png)\n![[none.png]]\n下");
+    fs::create_dir(ui.notes().join("深い")).unwrap();
+    fs::write(ui.notes().join("深い/far.png"), png().png()).unwrap();
+    let mut ui = ui.restart();
+    ui.wait_for("image-0");
+    assert_eq!(ui.rect("image-0")[2], 20.0);
+    assert!(!ui.has("image-1") && !ui.has("image-2"), "Web の画像と、ない画像は文のまま");
+    // 隠れた行にも、矢印で入れる。
+    ui.rt.state.edit.set_caret("![[Far.png|20]]\n".len());
+    ui.rt.frame(0.0);
+    ui.key(Key::Up);
+    assert!(ui.caret() <= "![[Far.png|20]]".len());
+}
+
+#[test]
+fn only_images_near_the_screen_are_loaded() {
+    let names: Vec<String> = (0..12).map(|n| format!("{n}.png")).collect();
+    let text: String = names.iter().map(|n| format!("![[{n}]]\n\n")).collect();
+    let ui = Ui::with(&format!("上\n\n{text}下"));
+    for (n, name) in names.iter().enumerate() {
+        let png = rune::ClipboardImage::from_rgba(600, 400, &[n as u8; 600 * 400 * 4]).unwrap();
+        fs::write(ui.notes().join(name), png.png()).unwrap();
+    }
+    let mut ui = ui.restart();
+    ui.rt.state.edit.set_caret(0);
+    ui.rt.update(|_, tx| tx.scroll_to_instant("page", 0.0, 0.0));
+    ui.rt.frame(0.0);
+    let tall = ui.rect("editor")[3];
+    assert!(tall > 12.0 * 390.0, "読み込む前から場所を取る: {tall}");
+    ui.wait_until("上の画像を読み込む", |ui| (1..=3).contains(&ui.loaded()));
+    ui.rt.update(|_, tx| tx.scroll_to_instant("page", 0.0, 1.0e6));
+    ui.rt.frame(0.0);
+    ui.wait(0.1);
+    ui.wait_until("下の画像を読み込む", |ui| {
+        let shown = ui.rt.state.shown_images();
+        (1..=3).contains(&shown.len()) && shown.iter().all(rune::Image::is_ready)
+    });
+    assert_eq!(ui.rect("editor")[3], tall, "読み込んでも行は動かない");
+}
+
+#[test]
+fn a_large_image_is_loaded_at_its_shown_width() {
+    let ui = Ui::with("![[a.png|300]]\n\n![[b.png]]\n\n下");
+    let png = rune::ClipboardImage::from_rgba(2880, 1800, &vec![9; 2880 * 1800 * 4]).unwrap();
+    fs::write(ui.notes().join("a.png"), png.png()).unwrap();
+    fs::write(ui.notes().join("b.png"), png.png()).unwrap();
+    let mut ui = ui.restart();
+    let widths = |ui: &Ui| {
+        let shown = ui.rt.state.shown_images();
+        let mut all: Vec<u32> = shown.iter().filter_map(|i| Some(i.size()?[0])).collect();
+        all.sort_unstable();
+        all
+    };
+    ui.wait_until("見えている幅の 2 倍で読み込む", |ui| {
+        let shown = ui.rect("image-1")[2] * 2.0;
+        matches!(widths(ui)[..], [a, b] if a == 640 && (shown..shown + 320.0).contains(&(b as f32)))
+    });
+    let narrow = widths(&ui)[1];
+    ui.rt.update(|s, _| s.toggle_sidebar());
+    ui.rt.frame(0.0);
+    assert!(widths(&ui).contains(&narrow), "読み直す間も前の画像を見せる");
+    ui.wait_until("広げたら読み直す", |ui| widths(ui)[1] > narrow);
+}
+
+#[test]
+fn a_broken_image_stays_as_text() {
+    let ui = Ui::with("![[a.png]]\n\n下");
+    fs::write(ui.notes().join("a.png"), &png().png()[..40]).unwrap();
+    let mut ui = ui.restart();
+    ui.wait_until("文に戻す", |ui| !ui.has("image-0"));
+    assert!(ui.shown().contains("![[a.png]]"));
+}
+
+#[test]
+fn long_words_wrap_inside_the_cell() {
+    let long = "testfsafdsafdsfasfsafasf".repeat(4);
+    let mut ui = Ui::with(&format!("| a | b | c |\n|---|---|---|\n| {long} | 2 | 3 |\n\n下"));
+    let drawn = ui.rect("cell-0-1-0");
+    assert!(drawn[3] > 27.0 * 3.0, "折り返して高くなる: {drawn:?}");
+    ui.click("cell-0-1-0");
+    assert_eq!(ui.rect("cell-0-1-0"), drawn, "編集中も同じ形");
+}
+
+#[test]
+fn a_failed_image_save_is_reported() {
+    let mut ui = Ui::with("a");
+    ui.rt.paste_content(ClipboardContent::new("").with_files([ui.dir.path().join("ない.png")]));
+    ui.rt.frame(0.0);
+    assert!(matches!(ui.rt.state.notice, Some(Notice::ImageFailed(_))));
+    assert_eq!(ui.text(), "a");
 }

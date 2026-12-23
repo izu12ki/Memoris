@@ -6,6 +6,7 @@ A small, fast Markdown notepad for macOS, Linux and Windows. [日本語](README.
 
 - **Live preview.** Headings, bold, lists, tasks, quotes and code look formatted as you type. The marks show only on the line you are editing.
 - **Rich paste.** Text copied from a web page or a document arrives as Markdown.
+- **Tables and images.** Edit cells in the drawn table, and see images and GIFs in the note.
 - **Daily note.** One key opens today's note.
 - **Search.** Find text in every note in your folder, and jump to the line.
 - **Pinned notes.** Keep the notes you use most at the top of the sidebar.
@@ -33,9 +34,9 @@ Measured with `scripts/measure.sh` on an M2 Mac with a 100-line note.
 | Launch to window (median, after the first) | 0.26–0.37 s | 0.4 s |
 | Memory while idle | 29–39 MB | 50 MB |
 | CPU while idle, over 10 s | 0–0.02 s | 0.02 s |
-| One keystroke in a 1,000-line note (median) | 1.5 ms | 4 ms |
+| One keystroke in a 1,000-line note (median) | 1.9 ms | 4 ms |
 | Search of 1,000 notes, 6 MB in all | 0.2 s | 0.5 s |
-| Executable | 24.1 MB | 30 MB |
+| Executable | 25.1 MB | 30 MB |
 
 ## Install
 
@@ -61,14 +62,19 @@ On Linux and Windows, use Ctrl in place of ⌘.
 | ⇧⌘C | Copy with formatting, for mail and chat (the whole note if nothing is selected) |
 | ⌘-click | Open a link |
 | ⌘Enter | Check or uncheck the task on this line, or every selected task |
-| Tab / ⇧Tab | Indent / outdent |
+| Tab / ⇧Tab | Indent / outdent. In a table, next / previous cell |
+| Enter (in a table) | Cell below. On the last row, add a row |
 | ⌘, | Open the settings file |
 
-Click a checkbox to check it. Bullets and checkboxes turn back into `-` and `[ ]` when the caret touches them; tables and code fences do while the caret is inside. Notes are saved 0.3 seconds after you stop typing.
+Click a checkbox to check it. Bullets and checkboxes turn back into `-` and `[ ]` when the caret touches them; code fences do while the caret is inside. Notes are saved 0.3 seconds after you stop typing.
+
+Click a table cell to edit it in place. Right-click it to sort, add or delete rows and columns, or to move, duplicate or align a column. Drag the handle above a column to move it, or click the handle and press Backspace to delete the column.
+
+Images on the clipboard and copied image files are saved next to the note and pasted as `![[Pasted image ….png]]`. PNG, JPEG, GIF and WebP are shown; `![[name|300]]` sets the width. The text of an image shows while the caret is on its line. To save memory, only images near the screen are loaded, scaled to the width they are shown at. GIFs stop while the window is in the background. Images on the web stay as text, because Memoris never connects to the network, and so do images inside tables.
 
 Point at a note in the sidebar and click the pin to pin or unpin it. Right-click a note, a search result or the file name at the bottom to copy its path or show it in Finder (macOS and Windows). Search ignores case, and words separated by spaces must all be on the same line.
 
-`==highlights==`, `[[wiki links]]` and `#tags` are styled, but wiki links and tags do nothing when clicked. Front matter and images are shown as written.
+`==highlights==`, `[[wiki links]]` and `#tags` are styled, but wiki links and tags do nothing when clicked. Front matter is shown as written.
 
 ## Settings
 
@@ -90,11 +96,35 @@ language = "en"              # "en" or "ja"; follows the system if left out
 
 You need [Rust](https://rustup.rs) and, on macOS, the Xcode command line tools. On Debian or Ubuntu, first install `build-essential pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev`.
 
+### Try it
+
 ```bash
 cargo run --release
 ```
 
-`scripts/package-macos.sh` makes `Memoris.app`. `scripts/linux-ime/run.sh` checks Japanese input on Linux with Docker.
+### Install your build on macOS
+
+Quit Memoris first; otherwise the old version stays open.
+
+```bash
+cargo build --release --locked &&
+  scripts/package-macos.sh &&
+  rm -rf /Applications/Memoris.app &&
+  cp -R dist/Memoris.app /Applications/ &&
+  open /Applications/Memoris.app
+```
+
+The app is also zipped as `dist/memoris-macos-<arch>.zip`.
+
+### Check
+
+```bash
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo fmt --check
+```
+
+After a release build, `scripts/measure.sh` checks launch time, memory, CPU and size against the limits under [Speed](#speed) on macOS. `scripts/linux-ime/run.sh` checks Japanese input on Linux with Docker.
 
 ### Add a language
 

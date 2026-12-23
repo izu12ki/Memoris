@@ -1,5 +1,6 @@
 //! 横断検索。検索欄と結果、別のスレッドでの検索とのやりとり。
 use super::state::State;
+use crate::markdown;
 use crate::store::{self, Found, Hit};
 use rune::{Latest, TextEdit, Tx, Waker};
 use std::ops::Range;
@@ -73,8 +74,9 @@ impl State {
         if !self.sidebar_open {
             self.toggle_sidebar();
         }
-        self.edit.finish_composition();
+        self.finish_typing();
         self.edit.focused = false;
+        self.tables.edit.focused = false;
         let query = &mut self.find.query;
         query.focused = true;
         query.set_selection(0, query.text.len());
@@ -141,8 +143,18 @@ impl State {
         if self.doc.as_ref().is_none_or(|d| d.path != hit.path) {
             return;
         }
+        self.leave_table();
         self.focus_editor();
         match locate(&self.edit.text, &hit) {
+            Some(range) if markdown::cell_at(&self.edit.text, range.start).is_some() => {
+                let caret = |at| markdown::cell_at(&self.edit.text, at).unwrap_or_default();
+                let ((cell, from), (last, to)) = (caret(range.start), caret(range.end));
+                self.enter_cell(cell, from);
+                if cell == last {
+                    self.tables.edit.set_selection(from, to);
+                }
+                tx.scroll_center_in_instant("page", "cell-editor");
+            }
             Some(range) => {
                 self.edit.set_selection(range.start, range.end);
                 self.find.jumped = Some(range);

@@ -1,11 +1,13 @@
 //! 入力欄。Markdown の見た目と、Enter・Tab・チェックの扱い。
+use super::images::picture;
 use super::state::State;
-use crate::markdown::{self, Align, Edit, Glyph, Lead, Style, Table};
+use super::table::{Move, grid};
+use crate::markdown::{self, Edit, Glyph, Lead, Style};
 use rune::text::content_widths;
 use rune::tok;
 use rune::{
-    ClipboardContent, Color, El, InputPress, Key, KeyEvent, LineFill, LineLayout, Span, SpanStyle,
-    TextHighlight, TextStyle, Tx, col, el, rich, row, text_input,
+    ClipboardContent, Color, El, InputPress, Key, KeyEvent, LineFill, LineLayout, Span, SpanStyle, TextEdit,
+    TextHighlight, TextStyle, Tx, el, text_input,
 };
 use std::collections::HashMap;
 use std::ops::Range;
@@ -61,9 +63,33 @@ pub fn editor(s: &State, dark: bool) -> El {
     }
     marks.extend(s.find.jumped.clone().map(|r| TextHighlight::new(r, accent.alpha(0.25)).key("found")));
     let glyphs = styled.glyphs.iter().map(|(r, g)| (r.clone(), drawn(*g)));
+    // 描ける画像だけ、埋め込みの文を隠す。画像だけの行は、前の行の改行から隠して空の行を残さない。
+    let mut hidden = styled.hidden;
+    let mut blocks = vec![];
+    let pictures = s.pictures(&styled.embeds);
+    for (n, (embed, shown)) in styled.embeds.iter().zip(&pictures).enumerate() {
+        let Some(shown) = shown else { continue };
+        let at = match embed {
+            e if e.shown => e.line.end,
+            e if e.alone => {
+                let line = e.line.start.saturating_sub(1)..e.line.end;
+                let at = line.start;
+                if !hidden.contains(&line) {
+                    hidden.push(line);
+                }
+                at
+            }
+            e => {
+                hidden.push(e.range.clone());
+                e.line.end
+            }
+        };
+        blocks.push((at, picture(shown, embed, n, embed.line.end == s.edit.text.len(), t.text.alpha(0.06))));
+    }
+    hidden.sort_by_key(|r| r.start);
     // 引用の `> ` は消さずに透明にし、左の線と本文の間を空ける。
     let (quotes, hidden): (Vec<_>, Vec<_>) =
-        styled.hidden.into_iter().partition(|r| s.edit.text[r.clone()].trim_start().starts_with('>'));
+        hidden.into_iter().partition(|r| s.edit.text[r.clone()].trim_start().starts_with('>'));
     spans.extend(quotes.into_iter().map(|r| Span::new(r.start, r.end).color(t.text.alpha(0.0))));
     let mut body = TextStyle::new(16.0, 400.0);
     body.line_height = 27.0;
@@ -86,7 +112,7 @@ pub fn editor(s: &State, dark: bool) -> El {
         .on_edit(|s: &mut State| &mut s.edit)
         .on_input_change(|s: &mut State, _| s.touched())
         // キャレットの行が変わったら、記号の表示を変えるために描き直す。
-        .on_input_selection(|s: &mut State, _| s.stirred())
+        .on_input_selection(|s: &mut State, _| s.selection_moved())
         .caret_blink(s.caret_blinks())
         .on_input_key(|s: &mut State, ev, _: &mut Tx| s.edit_key(ev))
         .on_input_press(|s: &mut State, press, tx: &mut Tx| s.press(press, tx))
@@ -98,12 +124,17 @@ pub fn editor(s: &State, dark: bool) -> El {
     }
     for (n, table) in styled.tables.iter().enumerate() {
         let at = table.range.start.saturating_sub(1);
-        input = input.line_widget_auto(at, grid(&s.edit.text, table, n, body, dark));
+        blocks.push((at, grid(s, table, n, body, dark)));
+    }
+    // 続けて並ぶものは、足した順に積まれる。
+    blocks.sort_by_key(|(at, _)| *at);
+    for (at, block) in blocks {
+        input = input.line_widget_auto(at, block);
     }
     input
 }
 
-const HIGHLIGHT: Color = Color { r: 1.0, g: 0.82, b: 0.1, a: 0.4 };
+pub(super) const HIGHLIGHT: Color = Color { r: 1.0, g: 0.82, b: 0.1, a: 0.4 };
 /// チェックの四角の文字の大きさ。
 const BOX: f32 = 13.0;
 /// 四角が文字より外に出る幅と、本文との間。
@@ -157,77 +188,8 @@ fn line_layouts(text: &str, leads: &[Lead], body: TextStyle) -> Vec<LineLayout> 
     out
 }
 
-/// 罫線つきの表。セルを押すと、そこにキャレットを置いて原文を見せる。
-fn grid(text: &str, table: &Table, n: usize, body: TextStyle, dark: bool) -> El {
-    let t = tok::theme(dark);
-    let line = t.text.alpha(0.15);
-    let mut rows = col().key(format!("table-{n}")).w_full().my(4.0).border(1.0, line).radius(6.0);
-    for (y, cells) in table.rows.iter().enumerate() {
-        let mut r = row().w_full();
-        if y > 0 {
-            rows = rows.child(el().w_full().h(1.0).fill(line));
-        }
-        for (x, cell) in cells.iter().enumerate() {
-            if x > 0 {
-                r = r.child(el().w(1.0).self_stretch().fill(line));
-            }
-            let align = match table.aligns[x] {
-                Align::Left => rune::Align::Start,
-                Align::Center => rune::Align::Center,
-                Align::Right => rune::Align::End,
-            };
-            let at = cell.end;
-            let content = cell_text(&text[cell.clone()], y == 0, body, dark).w_full().align(align);
-            r = r.child(
-                col()
-                    .key(format!("cell-{n}-{y}-{x}"))
-                    .grow(1.0)
-                    .flex_basis(0.0)
-                    .min_w(0.0)
-                    .px(10.0)
-                    .py(4.0)
-                    .child(content)
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        s.edit.finish_composition();
-                        s.edit.set_caret(at.min(s.edit.text.len()));
-                        s.stirred();
-                        tx.focus("editor", false);
-                    }),
-            );
-        }
-        rows = rows.child(r);
-    }
-    rows
-}
-
-fn cell_text(cell: &str, head: bool, body: TextStyle, dark: bool) -> El {
-    let (t, accent) = (tok::theme(dark), tok::accent(0, dark));
-    let styled = markdown::style_cell(cell);
-    let (mut spans, mut strikes) = (vec![], vec![]);
-    if head {
-        spans.push(Span::new(0, cell.len()).bold());
-    }
-    for (r, style) in styled.styles {
-        let span = Span::new(r.start, r.end);
-        match style {
-            Style::Bold => spans.push(span.bold()),
-            Style::Italic => spans.push(span.italic()),
-            Style::Strike => strikes.push((r.start, r.end, None)),
-            Style::Code => {
-                spans.push(span.bg(t.text.alpha(0.06), 3.0));
-                spans.extend(mono(cell, r));
-            }
-            Style::Link => spans.push(span.color(accent).underline(accent)),
-            Style::Highlight => spans.push(span.bg(HIGHLIGHT, 1.0)),
-            Style::Tag => spans.push(span.color(accent).bg(accent.alpha(0.12), 3.0)),
-            _ => {}
-        }
-    }
-    rich(cell.to_owned(), spans).font(body).color(t.text).wrap().strikes(strikes).conceal(styled.hidden)
-}
-
 /// 等幅にする範囲。日本語などは字間が空いてしまうため、ASCII の部分だけにする。
-fn mono(text: &str, r: Range<usize>) -> Vec<Span> {
+pub(super) fn mono(text: &str, r: Range<usize>) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut from = r.start;
     for part in text[r].split_inclusive(|c: char| !c.is_ascii()) {
@@ -242,7 +204,10 @@ fn mono(text: &str, r: Range<usize>) -> Vec<Span> {
 
 impl State {
     pub fn styled(&self) -> markdown::Styled {
-        markdown::style(&self.edit.text, self.selection())
+        // セルを編集している間は、本文のキャレットは見えない。
+        let nowhere = usize::MAX..usize::MAX;
+        let active = if self.tables.cell.is_some() { nowhere } else { self.selection() };
+        markdown::style(&self.edit.text, active)
     }
 
     /// アプリが先に受けるキーか。変換中は、どれも日本語入力に渡す。
@@ -250,12 +215,34 @@ impl State {
         let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt);
         plain
             && !self.quitting
-            && !self.edit.is_composing()
+            && !self.is_composing()
             && !self.find.query.is_composing()
             && matches!(ev.key, Key::Escape | Key::Enter | Key::Tab)
     }
 
     fn edit_key(&mut self, ev: &KeyEvent) -> bool {
+        self.key_pressed();
+        if !self.edit.is_composing() {
+            // 前の動きがまだなら、先に位置を直す。
+            self.follow_caret();
+            if self.tables.cell.is_some() {
+                return self.cell_key(ev);
+            }
+            let plain = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift);
+            match ev.key {
+                Key::Up if plain => self.caret_will_move(Move::Up),
+                Key::Down if plain => self.caret_will_move(Move::Down),
+                Key::Left if plain => self.caret_will_move(Move::Left),
+                Key::Right if plain => self.caret_will_move(Move::Right),
+                Key::Up | Key::Down | Key::Left | Key::Right => self.caret_will_move(Move::Jump),
+                Key::Home | Key::End | Key::PageUp | Key::PageDown => self.caret_will_move(Move::Jump),
+                _ if ev.is_command('z') => self.caret_will_move(Move::Undo),
+                Key::Backspace | Key::Delete | Key::Enter if plain && self.edit_beside_table(&ev.key) => {
+                    return true;
+                }
+                _ => {}
+            }
+        }
         if ev.key == Key::Enter && ev.mods.cmd && !ev.mods.shift && !ev.mods.alt {
             if self.edit.is_composing() {
                 return false;
@@ -282,9 +269,42 @@ impl State {
         edit.map(|e| self.apply(e)).is_some()
     }
 
+    /// 表のすぐ隣での Backspace と Delete は、表を壊さずにセルに入る。書きかけの表の最後での Enter は、行を足す。
+    fn edit_beside_table(&mut self, key: &Key) -> bool {
+        let (text, sel) = (&self.edit.text, self.selection());
+        let at = sel.start;
+        let inside = markdown::cell_at(text, at);
+        if !sel.is_empty() || self.edit.secondary_carets().next().is_some() {
+            return false;
+        }
+        match (key, inside) {
+            (Key::Enter, Some((cell, _))) => {
+                let ends = markdown::cell_at(text, at + 1).is_none() && !text[..at].ends_with('\n');
+                let below = markdown::Cell { row: cell.row + 1, col: 0, ..cell };
+                let last = markdown::cell_source(text, below).is_none();
+                if ends && last {
+                    self.change_table(below, markdown::TableEdit::AddRow(below.row));
+                }
+                ends && last
+            }
+            (Key::Backspace, None) if text[..at].ends_with('\n') => {
+                let Some((cell, caret)) = markdown::cell_at(text, at - 1) else { return false };
+                if text[at..].is_empty() || text[at..].starts_with(['\n', '\r']) {
+                    self.apply(Edit { range: at - 1..at, insert: String::new(), select: at - 1..at - 1 });
+                }
+                self.enter_cell(cell, caret)
+            }
+            (Key::Delete, None) if text[at..].starts_with('\n') => {
+                let Some((cell, _)) = markdown::cell_at(text, at + 1) else { return false };
+                self.enter_cell(cell, 0)
+            }
+            _ => false,
+        }
+    }
+
     /// 題名を除いて選ぶ。題名がなければ false を返し、入力欄に全体を選ばせる。
     /// 本文だけを選んだ状態でもう一度押したときも、題名まで広げる。
-    fn select_body(&mut self) -> bool {
+    pub(super) fn select_body(&mut self) -> bool {
         let Some(start) = markdown::body_start(&self.edit.text) else { return false };
         let body = start..self.edit.text.len();
         if !body.is_empty() && self.selection() == body {
@@ -300,8 +320,12 @@ impl State {
         a.min(b)..a.max(b)
     }
 
-    /// 書式つきなら Markdown に直して入れる。文字がないもの（画像など）は入力欄に任せる。
+    /// 書式つきなら Markdown に直し、画像なら保存して埋め込む。
     fn paste(&mut self, content: &ClipboardContent) -> bool {
+        if let Some(embeds) = self.paste_image(content) {
+            self.insert(&embeds);
+            return true;
+        }
         let in_code = markdown::in_code_block(&self.edit.text, self.selection().start);
         self.insert(&markdown::paste_text(content.text(), content.html(), in_code))
     }
@@ -313,6 +337,7 @@ impl State {
         self.edit.finish_composition();
         self.edit.undo_group(|edit| edit.insert(text));
         self.touched();
+        self.enter_table_at_caret();
         true
     }
 
@@ -322,6 +347,8 @@ impl State {
                 let words: Vec<&str> = content.text().split_whitespace().collect();
                 s.find.query.insert(&words.join(" "));
                 s.look(false);
+            } else if s.tables.cell.is_some() {
+                s.insert_in_cell(content.text());
             } else if s.doc.is_some() {
                 s.insert(content.text());
             }
@@ -330,8 +357,14 @@ impl State {
 
     /// 選んだ範囲を、Markdown の文字と HTML の両方で渡す。選んでいなければ全文。
     pub fn copy_rich(&self, tx: &mut Tx) {
+        let (from, to) = self.tables.edit.range();
+        if self.tables.cell.is_some() && from < to {
+            let source = &self.tables.edit.text[from..to];
+            return tx.copy_rich(ClipboardContent::new(source).with_html(markdown::to_html(source)));
+        }
         let range = self.selection();
-        let range = if range.is_empty() { 0..self.edit.text.len() } else { range };
+        let range =
+            if range.is_empty() || self.tables.cell.is_some() { 0..self.edit.text.len() } else { range };
         let start = range.start;
         let source = &self.edit.text[range];
         if !source.is_empty() {
@@ -343,23 +376,26 @@ impl State {
     }
 
     pub fn wrap(&mut self, mark: &str) {
-        if self.doc.is_some() && !self.find.query.focused {
+        if self.tables.cell.is_some() && !self.find.query.focused {
+            let (from, to) = self.tables.edit.range();
+            let e = markdown::wrap(&self.tables.edit.text, from..to, mark);
+            replace(&mut self.tables.edit, e);
+            self.sync_cell();
+        } else if self.doc.is_some() && !self.find.query.focused {
             self.apply(markdown::wrap(&self.edit.text, self.selection(), mark));
         }
     }
 
     /// 1 回の取り消しで戻る編集。
     pub fn apply(&mut self, e: Edit) {
-        self.edit.undo_group(|edit| {
-            edit.set_selection(e.range.start, e.range.end);
-            edit.insert(&e.insert);
-        });
-        self.edit.set_selection(e.select.start, e.select.end);
+        replace(&mut self.edit, e);
         self.touched();
     }
 
     /// true なら、キャレットを動かさない。
     fn press(&mut self, press: &InputPress, tx: &mut Tx) -> bool {
+        self.leave_table();
+        self.pressed(press.point().y);
         let Some(at) = press.glyph_offset() else { return false };
         if press.mods().cmd {
             // 開いてよい種類のリンクだけ。開けなくても編集には影響しない。
@@ -372,4 +408,12 @@ impl State {
         self.edit.set_selection(anchor, focus);
         true
     }
+}
+
+fn replace(edit: &mut TextEdit, e: Edit) {
+    edit.undo_group(|edit| {
+        edit.set_selection(e.range.start, e.range.end);
+        edit.insert(&e.insert);
+    });
+    edit.set_selection(e.select.start, e.select.end);
 }

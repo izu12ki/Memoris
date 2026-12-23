@@ -1,5 +1,7 @@
 //! アプリの状態と、メモの切り替え。
 use super::find::Find;
+use super::images::Images;
+use super::table::Tables;
 use super::watch::Watch;
 use crate::i18n::{Lang, Words};
 use crate::store::{self, Autosave, Config, DiskState, Document, OpenError, Pins, Recent, SaveOutcome};
@@ -20,6 +22,7 @@ pub enum Notice {
     FolderMissing(PathBuf),
     ConfigError(String),
     PinFailed(String),
+    ImageFailed(String),
 }
 
 pub struct State {
@@ -56,6 +59,8 @@ pub struct State {
     let_go: bool,
     pub sidebar_open: bool,
     pub find: Find,
+    pub tables: Tables,
+    pub(super) images: Images,
     watch: Option<Watch>,
     config_dir: PathBuf,
 }
@@ -102,6 +107,8 @@ impl State {
             let_go: false,
             sidebar_open: !config_dir.join(CLOSED).exists(),
             find: Find::default(),
+            tables: Tables::default(),
+            images: Images::default(),
             watch: None,
             config_dir,
         };
@@ -170,18 +177,24 @@ impl State {
 
     /// 続きを本文に書けるようにする。
     pub(super) fn focus_editor(&mut self) {
-        self.edit.focused = true;
+        // 表の中で書いていたなら、そのセルに戻る。
+        let in_cell = self.tables.cell.is_some();
+        self.edit.focused = !in_cell;
+        self.tables.edit.focused = in_cell;
         self.find.query.focused = false;
         self.find.query.finish_composition();
     }
 
     fn show(&mut self, mut doc: Document) {
         doc.conflict_label = self.words().conflict_label;
+        self.tables = Tables::default();
+        self.images.forget();
         self.edit = TextEdit::new(doc.text.clone());
         self.edit.set_selection(doc.text.len(), doc.text.len());
         self.focus_editor();
         let exists = doc.path.is_file();
         self.doc = Some(doc);
+        self.enter_table_at_caret();
         self.let_go = false;
         self.find.jumped = None;
         self.follow();
@@ -192,6 +205,7 @@ impl State {
 
     pub fn start_watching(&mut self, wake: Waker) {
         self.find.set_waker(wake.clone());
+        self.images.set_waker(wake.clone());
         self.watch = Some(Watch::new(move || wake()));
         self.follow();
     }
@@ -261,6 +275,7 @@ impl State {
     /// ほかのアプリから戻った。その間の変更を取り込む。
     pub(super) fn returned(&mut self) {
         self.stirred();
+        self.images.forget();
         self.check_disk();
         // 題名だけを読み直す。戻るためのクリックが別のメモに当たらないよう、行は動かさない。
         self.titles.retain(|(path, _)| !path.is_file());
@@ -285,13 +300,13 @@ impl State {
 
     /// 変換中の文字を確定し、必要なら今すぐ保存する。メモを切り替える前に必ず呼ぶ。
     pub fn flush(&mut self) {
-        self.edit.finish_composition();
+        self.finish_typing();
         self.save();
     }
 
     /// メモを離れる前の保存。外で消されていたら、手元の内容が最後の 1 つかもしれないので作り直す。
     fn leave(&mut self) {
-        self.edit.finish_composition();
+        self.finish_typing();
         self.check_disk();
         if self.notice == Some(Notice::Deleted)
             && !self.edit.text.is_empty()
@@ -309,6 +324,7 @@ impl State {
     }
 
     pub(super) fn touched(&mut self) {
+        self.tables.unpick();
         self.find.jumped = None;
         self.touched = true;
         self.stirred = true;
@@ -334,7 +350,10 @@ impl State {
         if std::mem::take(&mut self.stirred) {
             self.caret_rests = clock + CARET_REST;
         }
-        let mut redraw = self.keep_in_sync(clock, tx);
+        let mut redraw = self.follow_caret();
+        redraw |= self.list_images();
+        redraw |= self.images_arrived();
+        redraw |= self.keep_in_sync(clock, tx);
         // 変換の確定は、知らせなしに起きることもある。
         self.look(false);
         redraw |= self.take_found(tx);
@@ -349,7 +368,7 @@ impl State {
 
     fn keep_in_sync(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.check |= self.watch.as_ref().is_some_and(Watch::take_changed);
-        let checked = self.check && !self.edit.is_composing();
+        let checked = self.check && !self.is_composing();
         if checked {
             self.check_disk();
             self.prune_list();
@@ -362,7 +381,7 @@ impl State {
         self.touched = false;
         match self.next_save() {
             // 外でも変わっていると画面が入れ替わるので、変換が終わるまで待つ。
-            Some(due) if clock >= due && self.edit.is_composing() && self.changed_outside() => {
+            Some(due) if clock >= due && self.is_composing() && self.changed_outside() => {
                 self.check = true;
                 checked
             }
@@ -383,7 +402,7 @@ impl State {
 
     /// 外での変更を取り込む。変換中なら、確定してから次の `tick` で行う。
     pub fn check_disk(&mut self) {
-        self.check = self.edit.is_composing();
+        self.check = self.is_composing();
         if self.check {
             return;
         }
@@ -433,6 +452,7 @@ impl State {
         self.edit = TextEdit::new(text);
         self.edit.set_selection(caret, caret);
         self.edit.focused = focused;
+        self.reload_cell();
     }
 
     pub fn quit_anyway(&mut self, tx: &mut Tx) {

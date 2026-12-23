@@ -135,6 +135,7 @@ fn banner(s: &State, notice: &Notice, dark: bool) -> El {
         Notice::FolderMissing(folder) => with(w.folder_missing, &folder.display().to_string()),
         Notice::ConfigError(e) => with(w.config_error, e),
         Notice::PinFailed(e) => with(w.pin_failed, e),
+        Notice::ImageFailed(e) => with(w.image_failed, e),
     };
     row()
         .key("notice")

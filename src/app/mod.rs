@@ -1,9 +1,11 @@
 //! Rune の画面。
 mod editor;
 mod find;
+mod images;
 mod keys;
 mod sidebar;
 mod state;
+mod table;
 mod view;
 mod watch;
 
@@ -30,7 +32,9 @@ pub fn app(state: State) -> App<State> {
         .chrome(CHROME)
         .init(move || state)
         .on_key_capture(keys::capture)
-        .on_focus(|s, focused, _| {
+        .on_focus(|s, focused, tx| {
+            // 裏にある間は、GIF を止めて CPU を使わない。
+            tx.set_animated_images_paused(!focused);
             if focused {
                 s.returned();
             } else {

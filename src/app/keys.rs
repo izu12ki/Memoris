@@ -66,6 +66,9 @@ pub fn capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.quitting {
         return false;
     }
+    if !s.is_composing() && s.column_key(ev) {
+        return true;
+    }
     match Command::of(ev) {
         Some(command) => {
             command.run(s, tx);
