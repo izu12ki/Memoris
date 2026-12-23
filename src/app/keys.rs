@@ -1,7 +1,7 @@
 //! ショートカットとメニュー。
 use super::state::State;
 use crate::i18n::Lang;
-use rune::{App, Key, KeyEvent, MenuItem, Tx};
+use rune::{Key, KeyEvent, MenuItem, Tx};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
@@ -86,9 +86,9 @@ pub fn capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// macOS のメニュー。キーは `capture` が先に受けるので、ここでは表示が主になる。
-pub fn menus(app: App<State>, lang: Lang) -> App<State> {
+pub fn menus(lang: Lang) -> Vec<MenuItem<State>> {
     if !cfg!(target_os = "macos") {
-        return app;
+        return vec![];
     }
     let w = lang.words();
     let item = |menu: &str, title: &str, keys: &str, action: fn(&mut State, &mut Tx)| {
@@ -98,15 +98,17 @@ pub fn menus(app: App<State>, lang: Lang) -> App<State> {
             Err(_) => item,
         }
     };
-    app.menu_item(item(w.menu_file, w.today, "mod+d", |s, tx| Command::Today.run(s, tx)))
-        .menu_item(item(w.menu_file, w.new_note, "mod+n", |s, tx| Command::New.run(s, tx)))
-        .menu_item(item(w.menu_file, w.open, "mod+o", |s, tx| Command::Open.run(s, tx)))
-        .menu_item(item(w.menu_file, w.choose_folder, "", |s, tx| Command::ChooseFolder.run(s, tx)))
-        .menu_item(item(w.menu_file, w.settings, "mod+,", |s, tx| Command::Settings.run(s, tx)))
-        .menu_item(item(w.menu_view, w.search, "mod+shift+f", |s, tx| Command::Search.run(s, tx)))
-        .menu_item(item(w.menu_view, w.toggle_sidebar, "mod+\\", |s, tx| Command::ToggleSidebar.run(s, tx)))
-        .menu_item(item(w.menu_format, w.bold, "mod+b", |s, tx| Command::Bold.run(s, tx)))
-        .menu_item(item(w.menu_format, w.italic, "mod+i", |s, tx| Command::Italic.run(s, tx)))
-        .menu_item(item(w.menu_format, w.copy_rich, "mod+shift+c", |s, tx| Command::CopyRich.run(s, tx)))
-        .menu_item(item(w.menu_format, w.paste_plain, "mod+shift+v", |s, tx| Command::PastePlain.run(s, tx)))
+    vec![
+        item(w.menu_file, w.today, "mod+d", |s, tx| Command::Today.run(s, tx)),
+        item(w.menu_file, w.new_note, "mod+n", |s, tx| Command::New.run(s, tx)),
+        item(w.menu_file, w.open, "mod+o", |s, tx| Command::Open.run(s, tx)),
+        item(w.menu_file, w.choose_folder, "", |s, tx| Command::ChooseFolder.run(s, tx)),
+        item(w.menu_file, w.settings, "mod+,", |s, tx| Command::Settings.run(s, tx)),
+        item(w.menu_view, w.search, "mod+shift+f", |s, tx| Command::Search.run(s, tx)),
+        item(w.menu_view, w.toggle_sidebar, "mod+\\", |s, tx| Command::ToggleSidebar.run(s, tx)),
+        item(w.menu_format, w.bold, "mod+b", |s, tx| Command::Bold.run(s, tx)),
+        item(w.menu_format, w.italic, "mod+i", |s, tx| Command::Italic.run(s, tx)),
+        item(w.menu_format, w.copy_rich, "mod+shift+c", |s, tx| Command::CopyRich.run(s, tx)),
+        item(w.menu_format, w.paste_plain, "mod+shift+v", |s, tx| Command::PastePlain.run(s, tx)),
+    ]
 }

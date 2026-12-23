@@ -2,42 +2,67 @@
 use super::images::picture;
 use super::state::State;
 use super::table::{Move, grid};
-use crate::markdown::{self, Edit, Glyph, Lead, Style};
+use crate::markdown::{self, Edit, Glyph, Lead, Pairs, Style};
 use rune::text::content_widths;
 use rune::tok;
 use rune::{
-    ClipboardContent, Color, El, InputPress, Key, KeyEvent, LineFill, LineLayout, Span, SpanStyle, TextEdit,
-    TextHighlight, TextStyle, Tx, el, text_input,
+    ClipboardContent, Color, El, Family, InputCause, InputPress, Key, KeyEvent, LineFill, LineLayout, Mods,
+    Span, SpanStyle, TextEdit, TextHighlight, TextStyle, Tx, el, text_input,
 };
 use std::collections::HashMap;
+use std::num::NonZeroU8;
 use std::ops::Range;
 
-const HEADING: [f32; 6] = [28.0, 23.0, 20.0, 18.0, 17.0, 16.0];
+/// 書体を選んでいないときの、画面と等幅の書体。
+pub(super) const SANS: &str = "Inter";
+pub(super) const MONO: &str = "ui-monospace";
+const CHECK_FONT: &str = SANS;
+/// 本文の大きさに対する、見出しの大きさ。
+const HEADING: [f32; 6] = [1.75, 1.4375, 1.25, 1.125, 1.0625, 1.0];
 
 pub fn editor(s: &State, dark: bool) -> El {
     let t = tok::theme(dark);
-    let accent = tok::accent(0, dark);
+    let accent = s.accent(dark);
     let (quiet, code) = (t.text_secondary.alpha(0.6), t.text.alpha(0.06));
     let styled = s.styled();
+    let size = f32::from(s.config.font_size);
+    let mut body = TextStyle::new(size, 400.0);
+    body.line_height = (size * 27.0 / 16.0).round();
+    if let Some(name) = &s.config.text_font {
+        body = body.family(Family::intern(&css_family(name, SANS)));
+    }
+    let tab = usize::from(s.config.indent_width);
+    // 綴りを確かめない範囲。コードや URL は、辞書にない語ばかりになる。
+    let mut skip = vec![];
     let (mut spans, mut fills, mut strikes): (Vec<Span>, Vec<LineFill>, Vec<_>) = (vec![], vec![], vec![]);
     for (r, style) in styled.styles {
         let span = Span::new(r.start, r.end);
         match style {
-            Style::Heading(n) => spans.push(span.bold().size(HEADING[usize::from(n) - 1])),
+            Style::Heading(n) => spans.push(span.bold().size(size * HEADING[usize::from(n) - 1])),
             Style::Bold => spans.push(span.bold()),
             Style::Italic => spans.push(span.italic()),
             Style::Strike => strikes.push((r.start, r.end, None)),
             Style::Code => {
+                skip.push(r.clone());
                 spans.push(span.bg(code, 3.0));
                 spans.extend(mono(&s.edit.text, r));
             }
-            Style::Link => spans.push(span.color(accent).underline(accent)),
-            Style::Marker => spans.push(span.color(quiet)),
+            Style::Link => {
+                if s.edit.text[r.clone()].contains("://") {
+                    skip.push(r);
+                }
+                spans.push(span.color(accent).underline(accent));
+            }
+            Style::Marker => {
+                skip.push(r);
+                spans.push(span.color(quiet));
+            }
             Style::Quote => {
                 spans.push(span.color(t.text_secondary));
                 fill_lines(&mut fills, LineFill::new(r.start, r.end).left_bar(3.0, accent));
             }
             Style::CodeBlock => {
+                skip.push(r.clone());
                 spans.extend(mono(&s.edit.text, r.clone()));
                 fill_lines(&mut fills, LineFill::new(r.start, r.end).bg(code));
             }
@@ -46,7 +71,10 @@ pub fn editor(s: &State, dark: bool) -> El {
                 strikes.push((r.start, r.end, None));
             }
             Style::Highlight => spans.push(span.bg(HIGHLIGHT, 1.0)),
-            Style::Tag => spans.push(span.color(accent).bg(accent.alpha(0.12), 3.0)),
+            Style::Tag => {
+                skip.push(r);
+                spans.push(span.color(accent).bg(accent.alpha(0.12), 3.0));
+            }
         }
     }
     let (mut marks, mut gaps): (Vec<TextHighlight>, Vec<SpanStyle>) = (vec![], vec![]);
@@ -55,8 +83,10 @@ pub fn editor(s: &State, dark: bool) -> El {
             let clear = t.text.alpha(0.0);
             let (bg, ring, check) =
                 if done { (accent, accent, Color::WHITE) } else { (clear, t.text.alpha(0.35), clear) };
-            spans.push(Span::new(r.start, r.end).size(BOX).color(check).bold());
+            spans.push(Span::new(r.start, r.end).size(size * BOX).color(check).bold());
             marks.push(TextHighlight::new(r.clone(), bg).ring(ring, 1.25).radius(4.0).pad(BOX_PAD).vpad(0.0));
+            // 本文の書体によっては ✓ が全角の幅になり、四角が横長になる。
+            gaps.push(SpanStyle::new(r.start, r.end).family(Family::Named(CHECK_FONT)));
             // 四角の後の空白を広げる。
             gaps.push(SpanStyle::new(r.end, r.end + 1).letter_spacing(BOX_GAP));
         }
@@ -91,11 +121,14 @@ pub fn editor(s: &State, dark: bool) -> El {
     let (quotes, hidden): (Vec<_>, Vec<_>) =
         hidden.into_iter().partition(|r| s.edit.text[r.clone()].trim_start().starts_with('>'));
     spans.extend(quotes.into_iter().map(|r| Span::new(r.start, r.end).color(t.text.alpha(0.0))));
-    let mut body = TextStyle::new(16.0, 400.0);
-    body.line_height = 27.0;
-    let layouts = line_layouts(&s.edit.text, &styled.leads, body);
+    let layouts = line_layouts(&s.edit.text, &styled.leads, body, tab);
+    gaps.extend(tab_gaps(&s.edit.text, &skip, body, tab));
+    gaps.sort_by_key(SpanStyle::start);
     let mut input = text_input(&s.edit, body)
         .key("editor")
+        .spellcheck(s.config.spellcheck)
+        .spellcheck_skip(skip)
+        .mono_tab_columns(NonZeroU8::new(s.config.indent_width).unwrap_or(NonZeroU8::MIN))
         .label(s.words().body)
         .w_full()
         .min_h(400.0)
@@ -110,7 +143,14 @@ pub fn editor(s: &State, dark: bool) -> El {
         .span_styles(gaps)
         .text_highlights(marks)
         .on_edit(|s: &mut State| &mut s.edit)
-        .on_input_change(|s: &mut State, _| s.touched())
+        .on_input_change(|s: &mut State, tx| {
+            s.touched();
+            if tx.input_cause() == Some(InputCause::ImeCommit)
+                && let Some(e) = s.paired_commit(&s.edit, true)
+            {
+                s.apply(e);
+            }
+        })
         // キャレットの行が変わったら、記号の表示を変えるために描き直す。
         .on_input_selection(|s: &mut State, _| s.selection_moved())
         .caret_blink(s.caret_blinks())
@@ -135,13 +175,13 @@ pub fn editor(s: &State, dark: bool) -> El {
 }
 
 pub(super) const HIGHLIGHT: Color = Color { r: 1.0, g: 0.82, b: 0.1, a: 0.4 };
-/// チェックの四角の文字の大きさ。
-const BOX: f32 = 13.0;
+/// チェックの四角の、本文に対する文字の大きさ。
+const BOX: f32 = 13.0 / 16.0;
 /// 四角が文字より外に出る幅と、本文との間。
 const BOX_PAD: f32 = 2.0;
 const BOX_GAP: f32 = 5.0;
-/// 字下げ 1 桁の幅。
-const INDENT: f32 = 10.0;
+/// 字下げ 1 桁の、本文の大きさに対する幅。
+const INDENT: f32 = 10.0 / 16.0;
 
 fn drawn(glyph: Glyph) -> &'static str {
     match glyph {
@@ -161,12 +201,17 @@ fn fill_lines(fills: &mut Vec<LineFill>, next: LineFill) {
 }
 
 /// 字下げと、折り返した行の位置。
-fn line_layouts(text: &str, leads: &[Lead], body: TextStyle) -> Vec<LineLayout> {
+fn line_layouts(text: &str, leads: &[Lead], body: TextStyle, tab: usize) -> Vec<LineLayout> {
     let mut widths: HashMap<&str, f32> = HashMap::new();
     // 行末の空白は幅に入らないので、後ろに 1 文字置いて測る。
     let full = |s: &str| content_widths(&format!("{s}|"), &[], body).1;
     let mut width = |s| *widths.entry(s).or_insert_with(|| full(s) - full(""));
-    let check = content_widths("✓", &[Span::new(0, "✓".len()).size(BOX).bold()], body).1;
+    let check = content_widths(
+        "✓",
+        &[Span::new(0, "✓".len()).size(body.size * BOX).bold()],
+        body.family(Family::Named(CHECK_FONT)),
+    )
+    .1;
     let mut out = vec![LineLayout::default(); leads.last().map_or(0, |l| l.line + 1)];
     for lead in leads {
         let marker = match lead.glyph {
@@ -181,11 +226,25 @@ fn line_layouts(text: &str, leads: &[Lead], body: TextStyle) -> Vec<LineLayout> 
             None => width(&text[lead.marker.clone()]),
         };
         let overhang = if matches!(lead.glyph, Some(Glyph::Task(_))) { BOX_PAD } else { 0.0 };
-        let first = lead.indent as f32 * INDENT + overhang;
+        let first = lead.indent(text, tab) as f32 * INDENT * body.size + overhang;
         let wrap = first + width(&text[lead.quote.clone()]) + marker;
         out[lead.line] = LineLayout { first_line_x: first, wrap_x: wrap, nowrap: false };
     }
     out
+}
+
+/// 等幅でない文字の中のタブは空白 1 つの幅になるので、字下げと同じ幅まで広げる。
+fn tab_gaps(text: &str, code: &[Range<usize>], body: TextStyle, tab: usize) -> Vec<SpanStyle> {
+    let mut gap = None;
+    let tabs = text.match_indices('\t').map(|(at, _)| at).filter(|at| !code.iter().any(|r| r.contains(at)));
+    tabs.map(|at| {
+        let gap = *gap.get_or_insert_with(|| {
+            let space = content_widths("| |", &[], body).1 - content_widths("||", &[], body).1;
+            (tab as f32 * INDENT * body.size - space).max(0.0)
+        });
+        SpanStyle::new(at, at + 1).letter_spacing(gap)
+    })
+    .collect()
 }
 
 /// 等幅にする範囲。日本語などは字間が空いてしまうため、ASCII の部分だけにする。
@@ -257,16 +316,61 @@ impl State {
         if ev.is_command('a') && !ev.mods.shift && !ev.mods.alt && !self.edit.is_composing() {
             return self.select_body();
         }
+        if let Some(e) = self.paired(&self.edit, ev, true) {
+            self.apply(e);
+            return true;
+        }
         if !self.takes_key(ev) || self.edit.secondary_carets().next().is_some() {
             return false;
         }
         let selection = self.selection();
         let edit = match ev.key {
             Key::Enter if !ev.mods.shift => markdown::enter(&self.edit.text, selection),
-            Key::Tab => Some(markdown::indent(&self.edit.text, selection, ev.mods.shift)),
+            Key::Tab => {
+                let width = usize::from(self.config.indent_width);
+                let unit = if self.config.indent_with_tabs { "\t".to_owned() } else { " ".repeat(width) };
+                Some(markdown::indent(&self.edit.text, selection, ev.mods.shift, &unit, width))
+            }
             _ => None,
         };
         edit.map(|e| self.apply(e)).is_some()
+    }
+
+    /// 括弧や記号の対に合わせた編集。None なら、そのまま入力する。`blocks` なら囲みコードも作る。
+    pub(super) fn paired(&self, edit: &TextEdit, ev: &KeyEvent, blocks: bool) -> Option<Edit> {
+        let on = self.pairs();
+        if edit.is_composing() || edit.secondary_carets().next().is_some() {
+            return None;
+        }
+        let (from, to) = edit.range();
+        match &ev.key {
+            Key::Text(typed) if !ev.is_command_chord() => {
+                let mut typed = typed.chars();
+                let c = typed.next().filter(|_| typed.next().is_none())?;
+                pair(&edit.text, from..to, c, on, blocks)
+            }
+            Key::Backspace if ev.mods == Mods::default() => markdown::erase(&edit.text, from..to, on),
+            _ => None,
+        }
+    }
+
+    /// 日本語入力などが確定した文の、最後の文字に合わせた編集。確定した文字は、キーとしては届かない。
+    pub(super) fn paired_commit(&self, edit: &TextEdit, blocks: bool) -> Option<Edit> {
+        let (at, to) = edit.range();
+        if at != to || edit.is_composing() || edit.secondary_carets().next().is_some() {
+            return None;
+        }
+        let c = edit.text[..at].chars().next_back()?;
+        // 打つ前の文で考えて、もう入っているその文字ごと置き換える。
+        let from = at - c.len_utf8();
+        let before = format!("{}{}", &edit.text[..from], &edit.text[at..]);
+        let mut e = pair(&before, from..from, c, self.pairs(), blocks)?;
+        e.range.end += c.len_utf8();
+        Some(e)
+    }
+
+    fn pairs(&self) -> Pairs {
+        Pairs { brackets: self.config.pair_brackets, markdown: self.config.pair_markdown }
     }
 
     /// 表のすぐ隣での Backspace と Delete は、表を壊さずにセルに入る。書きかけの表の最後での Enter は、行を足す。
@@ -410,7 +514,20 @@ impl State {
     }
 }
 
-fn replace(edit: &mut TextEdit, e: Edit) {
+/// `name` を先に試し、ない文字は `rest` で出す。
+fn pair(src: &str, sel: Range<usize>, c: char, on: Pairs, blocks: bool) -> Option<Edit> {
+    let fence = blocks.then(|| markdown::fence(src, sel.clone(), c, on)).flatten();
+    fence.or_else(|| markdown::typed(src, sel, c, on))
+}
+
+pub(super) fn css_family(name: &str, rest: &str) -> String {
+    format!("\"{}\", {rest}", name.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+pub(super) fn replace(edit: &mut TextEdit, e: Edit) {
+    if e.range.is_empty() && e.insert.is_empty() {
+        return edit.set_selection(e.select.start, e.select.end);
+    }
     edit.undo_group(|edit| {
         edit.set_selection(e.range.start, e.range.end);
         edit.insert(&e.insert);

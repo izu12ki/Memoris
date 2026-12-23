@@ -7,7 +7,7 @@ mod notes;
 mod search;
 
 pub use autosave::Autosave;
-pub use config::{Config, config_dir, default_folder};
+pub use config::{ACCENTS, Config, FONT_SIZES, INDENT_WIDTHS, Scheme, config_dir, default_folder};
 pub use document::{DiskState, Document, OpenError, SaveOutcome, link_target};
 pub use images::{
     ImageIndex, copy_image, find_image, image_size, index_images, is_image, nearest_image, save_image,

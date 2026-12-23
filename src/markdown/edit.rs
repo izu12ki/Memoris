@@ -55,29 +55,31 @@ pub fn enter(src: &str, sel: Range<usize>) -> Option<Edit> {
     insert(&more)
 }
 
-/// 選んだ行の字下げを増やす。`out` なら減らす。
-pub fn indent(src: &str, sel: Range<usize>, out: bool) -> Edit {
+/// 選んだ行の先頭に `unit`（タブか空白）を足す。`out` なら 1 段減らす。`width` は 1 段の空白の数。
+pub fn indent(src: &str, sel: Range<usize>, out: bool, unit: &str, width: usize) -> Edit {
     let start = src[..sel.start].rfind('\n').map_or(0, |n| n + 1);
     // 次の行の頭まで選んでいるだけなら、その行は含めない。
     let last = if sel.end > sel.start && src[..sel.end].ends_with('\n') { sel.end - 1 } else { sel.end };
     let end = src[last..].find('\n').map_or(src.len(), |n| last + n);
     if sel.is_empty() && !out && prefix(&src[start..end]).bullet.is_none() {
-        return Edit { range: sel.clone(), insert: "  ".into(), select: sel.start + 2..sel.start + 2 };
+        let caret = sel.start + unit.len();
+        return Edit { range: sel, insert: unit.into(), select: caret..caret };
     }
     let mut insert = String::new();
     let mut first = 0;
+    let mut at = start;
     for (n, line) in src[start..end].split('\n').enumerate() {
         if n > 0 {
             insert.push('\n');
         }
+        let above = &src[..at];
+        at += line.len() + 1;
         let cut = match line.as_bytes() {
             _ if !out => 0,
-            [b'\t', ..] | [b' '] => 1,
-            [b' ', b' ', ..] => 2,
-            [b' ', ..] => 1,
-            _ => 0,
+            [b'\t', ..] => 1,
+            _ => outdent(above, line, width),
         };
-        let add = if out || line.is_empty() { "" } else { "  " };
+        let add = if out || line.is_empty() { "" } else { unit };
         if n == 0 {
             first = add.len() as isize - cut as isize;
         }
@@ -90,6 +92,14 @@ pub fn indent(src: &str, sel: Range<usize>, out: bool) -> Edit {
     let from = if at_line_start { start } else { sel.start.saturating_add_signed(first).max(start) };
     let to = if sel.is_empty() { from } else { sel.end.saturating_add_signed(grown).max(from) };
     Edit { range: start..end, insert, select: from..to }
+}
+
+/// 減らす空白の数。`width` より浅い字下げで書かれたメモでも 1 段ずつ戻るよう、上の行にそろえる。
+fn outdent(above: &str, line: &str, width: usize) -> usize {
+    let spaces = |l: &str| l.len() - l.trim_start_matches(' ').len();
+    let now = spaces(line);
+    let shallower = above.lines().rev().filter(|l| !l.trim().is_empty()).map(spaces).find(|n| *n < now);
+    now.min(width).min(now - shallower.unwrap_or(0))
 }
 
 /// `mark`（`**` か `*`）で囲む。すでに囲まれていれば外す。
@@ -171,7 +181,7 @@ mod tests {
     }
     fn on_tab(s: &str, out: bool) -> String {
         let (src, sel) = parse(s);
-        show(&src, &indent(&src, sel, out))
+        show(&src, &indent(&src, sel, out, "  ", 2))
     }
     fn on_wrap(s: &str, mark: &str) -> String {
         let (src, sel) = parse(s);
@@ -243,6 +253,22 @@ mod tests {
             ("|a\n\nb|", false, "|  a\n\n  b|"),
         ] {
             assert_eq!(on_tab(from, out), to, "{from}");
+        }
+    }
+
+    #[test]
+    fn indents_with_tabs_or_the_chosen_width() {
+        for (from, out, unit, to) in [
+            ("- a|", false, "\t", "\t- a|"),
+            ("a|b", false, "\t", "a\t|b"),
+            ("|a\nb|", false, "\t", "|\ta\n\tb|"),
+            ("\t\t- a|", true, "\t", "\t- a|"),
+            ("- a|", false, "    ", "    - a|"),
+            ("- a\n    - b|", true, "\t", "- a\n- b|"),
+            ("- a\n  - b\n    - c|", true, "\t", "- a\n  - b\n  - c|"),
+        ] {
+            let (src, sel) = parse(from);
+            assert_eq!(show(&src, &indent(&src, sel, out, unit, 4)), to, "{from:?}");
         }
     }
 

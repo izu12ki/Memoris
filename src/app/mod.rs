@@ -1,15 +1,19 @@
 //! Rune の画面。
 mod editor;
 mod find;
+mod fonts;
 mod images;
 mod keys;
+pub mod settings;
 mod sidebar;
 mod state;
 mod table;
+mod update;
 mod view;
 mod watch;
 
 pub use state::{Notice, State};
+pub use update::Status;
 
 use crate::store::config_dir;
 use rune::{App, AppSpec, Chrome, CloseResponse, QuitResponse};
@@ -19,16 +23,20 @@ pub const CHROME: Chrome =
     Chrome { full_size_content: true, traffic_lights: Some((13.0, 11.0)), drag_regions: true };
 
 /// 窓を出す前のアプリ。テストはこれを画面なしで動かす。
-pub fn app(state: State) -> App<State> {
+pub fn app(mut state: State) -> App<State> {
     let spec =
         AppSpec::new("Memoris", (900.0, 640.0), || unreachable!("init below supplies the state"), view::view);
     let app = App::new(AppSpec {
         min_size: Some((420.0, 360.0)),
         poll: Some(State::tick),
         setup: Some(|s, wake| s.start_watching(wake)),
+        families: families(&state),
         ..spec
     });
-    keys::menus(app, state.lang)
+    state.set_handle(app.handle());
+    keys::menus(state.lang)
+        .into_iter()
+        .fold(app, App::menu_item)
         .chrome(CHROME)
         .init(move || state)
         .on_key_capture(keys::capture)
@@ -44,12 +52,24 @@ pub fn app(state: State) -> App<State> {
         .on_quit_request(|s, _| if s.may_quit() { QuitResponse::Quit } else { QuitResponse::Defer })
         .on_close_request(|s, _| if s.may_quit() { CloseResponse::Close } else { CloseResponse::Defer })
         .on_quit(|s, _| s.flush())
-        .on_close(|s, _| s.flush())
+        .on_close(|s, _| {
+            s.flush();
+            s.close_settings();
+        })
+}
+
+/// 起動のときに 1 度だけ渡す書体。
+fn families(state: &State) -> (&'static str, &'static str) {
+    if state.config.interface_font.is_none() && state.config.mono_font.is_none() {
+        return (editor::SANS, editor::MONO);
+    }
+    let (sans, mono) = state.families();
+    (sans.leak(), mono.leak())
 }
 
 pub fn run() {
     let languages = rune::system_languages();
-    let state = State::start(config_dir(), &languages);
+    let state = settings::with_updates(State::start(config_dir(), &languages));
     // 伝えないと、かなのない行の漢字が中国語の字形になる。
     rune::text::set_language(state.lang.han(&languages));
     app(state)

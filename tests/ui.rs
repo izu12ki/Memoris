@@ -1,7 +1,7 @@
 //! 窓を出さずに、画面とキー入力を通して確かめる。
 use memoris::app::{self, Notice, State};
-use memoris::store::Config;
-use rune::{ClipboardContent, Env, Ime, Key, KeyEvent, Mods, Runtime};
+use memoris::store::{Config, Scheme};
+use rune::{App, AppSpec, ClipboardContent, Env, Ime, Key, KeyEvent, Mods, Runtime};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -361,7 +361,7 @@ fn enter_continues_a_list_and_undo_reverts_it_once() {
 fn tab_indents_and_keeps_focus() {
     let mut ui = Ui::with("- a");
     ui.key(Key::Tab);
-    assert_eq!(ui.text(), "  - a");
+    assert_eq!(ui.text(), "\t- a");
     ui.chord(Key::Tab, Mods { shift: true, ..Mods::default() });
     assert_eq!(ui.text(), "- a");
     assert_eq!(ui.focused().as_deref(), Some("editor"));
@@ -1834,4 +1834,242 @@ fn a_failed_image_save_is_reported() {
     ui.rt.frame(0.0);
     assert!(matches!(ui.rt.state.notice, Some(Notice::ImageFailed(_))));
     assert_eq!(ui.text(), "a");
+}
+
+// ---- 設定 ----
+
+/// 設定の窓だけを、同じ状態で動かす。
+fn settings(text: &str) -> Ui {
+    let Ui { rt, dir } = Ui::with(text);
+    drop(rt);
+    let state = State::start(dir.path().join("cfg"), &["ja-JP".to_owned()]);
+    let spec = AppSpec::new("settings", (680.0, 700.0), || unreachable!(), app::settings::view);
+    let mut rt = App::new(spec).init(move || state).headless_runtime((680.0, 700.0), Env::new(false, 2.0));
+    rt.frame(0.0);
+    Ui { rt, dir }
+}
+
+impl Ui {
+    fn choose(&mut self, key: &str, id: &str) {
+        self.click(key);
+        let menu = self.rt.popup_menu().unwrap_or_else(|| panic!("{key} でメニューが出ない"));
+        assert!(menu.find("").is_none(), "空の ID があると、macOS ではメニューが出ない");
+        assert!(menu.find(id).is_some(), "{key} のメニューに {id} がない");
+        self.rt.resolve_popup(Some(id)).unwrap();
+        self.rt.frame(0.0);
+    }
+    fn saved(&self) -> Config {
+        Config::load(&self.cfg()).unwrap()
+    }
+    fn press_text(&mut self, keys: &str) {
+        for c in keys.chars() {
+            self.key(Key::Text(c.into()));
+        }
+    }
+}
+
+#[test]
+fn settings_apply_at_once_and_are_saved() {
+    let mut ui = settings("a");
+    ui.choose("language", "en");
+    assert!(ui.shown().contains("Notes folder"), "{}", ui.shown());
+    assert_eq!(ui.saved().language.as_deref(), Some("en"));
+    ui.choose("language", "default");
+    assert!(ui.shown().contains("メモのフォルダ"));
+    assert_eq!(ui.saved().language, None);
+
+    ui.click("tab-appearance");
+    ui.choose("appearance", "dark");
+    ui.click("accent-4");
+    ui.click("font-size-more");
+    ui.click("font-size-more");
+    ui.click("font-size-less");
+    let saved = ui.saved();
+    assert_eq!((saved.appearance, saved.accent, saved.font_size), (Scheme::Dark, 4, 17));
+
+    ui.click("tab-editor");
+    for key in ["spellcheck", "pair-brackets", "pair-markdown", "indent-with-tabs"] {
+        ui.click(key);
+    }
+    ui.click("indent-width-less");
+    let saved = ui.saved();
+    assert!(!(saved.spellcheck || saved.pair_brackets || saved.pair_markdown || saved.indent_with_tabs));
+    assert_eq!(saved.indent_width, 3);
+    assert_eq!(saved, ui.rt.state.config);
+    assert!(saved.folder.is_some(), "ほかの設定は残す");
+}
+
+#[test]
+fn a_font_can_be_searched_chosen_and_reset() {
+    let mut ui = settings("a");
+    let Some(font) = rune::text::installed_families().last().map(|f| f.name().to_owned()) else { return };
+    let row = format!("font-{font}");
+    type FontOf = fn(&Config) -> &Option<String>;
+    let slots: [(&str, FontOf); 3] = [
+        ("text-font", |c| &c.text_font),
+        ("mono-font", |c| &c.mono_font),
+        ("interface-font", |c| &c.interface_font),
+    ];
+    ui.click("tab-appearance");
+    for (slot, of) in slots {
+        ui.click(slot);
+        assert_eq!(ui.focused().as_deref(), Some("font-search"), "{slot}");
+        assert!(!ui.has("font-reset"));
+        ui.typed(&font.to_uppercase());
+        ui.click(&row);
+        assert_eq!(of(&ui.saved()).as_deref(), Some(font.as_str()), "{slot}");
+        ui.click("font-reset");
+        assert_eq!(*of(&ui.saved()), None, "{slot}");
+        ui.typed("そんな書体はない");
+        assert!(!ui.has(&row) && ui.shown().contains("見つかりません"));
+        ui.click("font-back");
+        assert!(ui.has(slot), "元の画面に戻る");
+    }
+}
+
+/// 数百ある書体のうち、見えているあたりだけを作る。
+#[test]
+fn the_font_list_builds_only_what_is_near() {
+    let mut ui = settings("a");
+    let all = rune::text::installed_families();
+    if all.len() < 100 {
+        return;
+    }
+    ui.click("tab-appearance");
+    ui.click("text-font");
+    assert!(ui.has(&format!("font-{}", all[0].name())));
+    let built = all.iter().filter(|f| ui.has(&format!("font-{}", f.name()))).count();
+    assert!(built < 80, "{built} / {}", all.len());
+
+    let search = ui.rect("font-search");
+    for _ in 0..60 {
+        ui.rt.wheel(search[0] + 20.0, search[1] + 150.0, -300.0);
+        ui.rt.frame(0.016);
+    }
+    ui.wait(1.0);
+    let last = format!("font-{}", all.last().unwrap().name());
+    assert!(ui.has(&last), "最後まで送ると、最後の書体が見える");
+    let row = ui.rect(&last);
+    assert!(row[1] > search[1] && row[1] + row[3] <= 700.0, "{row:?}");
+}
+
+/// 読めない設定ファイルは上書きせず、変えられなかったことを知らせる。
+#[test]
+fn a_broken_settings_file_is_left_alone() {
+    let mut ui = settings("a");
+    fs::write(ui.cfg(), "folder = \n").unwrap();
+    ui.click("tab-editor");
+    ui.click("spellcheck");
+    assert!(matches!(ui.rt.state.notice, Some(Notice::ConfigNotSaved(_))));
+    assert_eq!(fs::read_to_string(ui.cfg()).unwrap(), "folder = \n");
+}
+
+#[test]
+fn typing_pairs_brackets_and_marks() {
+    let mut ui = Ui::with("");
+    ui.press_text("(");
+    assert_eq!(ui.text(), "()");
+    ui.press_text("a) **b**");
+    assert_eq!(ui.text(), "(a) **b**");
+    ui.press_text(" [");
+    ui.key(Key::Backspace);
+    assert_eq!(ui.text(), "(a) **b** ");
+    ui.command('z');
+    assert_eq!(ui.text(), "(a) **b** []", "1 回で戻る");
+    ui.rt.state.config.pair_brackets = false;
+    ui.press_text("(");
+    assert_eq!(ui.text(), "(a) **b** [(]");
+}
+
+#[test]
+fn three_backticks_open_a_code_block() {
+    let mut ui = Ui::with("");
+    ui.press_text("```");
+    assert_eq!(ui.text(), "```\n```");
+    ui.command('z');
+    assert_eq!(ui.text(), "``", "1 回で戻る");
+    ui.press_text("`");
+    ui.typed("rust");
+    ui.key(Key::Enter);
+    ui.typed("x");
+    assert_eq!(ui.text(), "```rust\nx\n```");
+}
+
+/// 日本語入力を通した文字は、キーではなく確定した文として届く。
+#[test]
+fn text_from_an_input_method_pairs_too() {
+    for commits in [&["`", "`", "`"][..], &["```"], &["``", "`"]] {
+        let mut ui = Ui::with("");
+        for c in commits {
+            ui.composing(c);
+            ui.typed(c);
+        }
+        assert_eq!(ui.text(), "```\n```", "{commits:?}");
+        ui.key(Key::Enter);
+        ui.typed("x");
+        assert_eq!(ui.text(), "```\nx\n```", "{commits:?}");
+    }
+    let mut ui = Ui::with("");
+    ui.typed("(");
+    assert_eq!(ui.text(), "()");
+    ui.typed("字");
+    ui.typed(")");
+    assert_eq!(ui.text(), "(字)");
+
+    let mut ui = Ui::with("```\nx\n");
+    ui.typed("```");
+    assert_eq!(ui.text(), "```\nx\n```", "囲みを閉じるときは足さない");
+
+    let mut ui = Ui::with(TABLE);
+    ui.click("cell-0-1-0");
+    ui.typed("(");
+    assert!(ui.text().contains("()"), "{}", ui.text());
+}
+
+#[test]
+fn a_cell_does_not_open_a_code_block() {
+    let mut ui = Ui::with(TABLE);
+    let lines = ui.text().lines().count();
+    ui.click("cell-0-1-0");
+    ui.command('a');
+    ui.key(Key::Backspace);
+    ui.press_text("```");
+    assert_eq!(ui.text().lines().count(), lines, "{}", ui.text());
+}
+
+#[test]
+fn pairs_leave_input_methods_alone() {
+    let mut ui = Ui::with("");
+    ui.composing("か");
+    ui.key(Key::Text("(".into()));
+    assert!(!ui.text().contains(')'), "{}", ui.text());
+}
+
+#[test]
+fn cells_pair_too() {
+    let mut ui = Ui::with(TABLE);
+    ui.click("cell-0-1-0");
+    ui.press_text("(");
+    assert!(ui.text().contains("()"), "{}", ui.text());
+}
+
+#[test]
+fn tab_uses_spaces_when_asked() {
+    let mut ui = Ui::with("- a");
+    ui.rt.state.config.indent_with_tabs = false;
+    ui.rt.state.config.indent_width = 3;
+    ui.key(Key::Tab);
+    assert_eq!(ui.text(), "   - a");
+    ui.chord(Key::Tab, Mods { shift: true, ..Mods::default() });
+    assert_eq!(ui.text(), "- a");
+}
+
+#[test]
+fn the_text_size_follows_the_setting() {
+    let mut ui = Ui::with(&"行\n".repeat(40));
+    let before = ui.rect("editor")[3];
+    ui.rt.state.config.font_size = 32;
+    ui.rt.frame(0.0);
+    ui.click("editor");
+    assert!(ui.rect("editor")[3] > before * 1.8);
 }

@@ -1,0 +1,431 @@
+//! 設定の窓。変えたものはすぐに効き、`config.toml` に残る。
+use super::editor::{MONO, SANS, css_family};
+use super::fonts::{self, Slot};
+use super::keys::{self, Command};
+use super::sidebar::button;
+use super::state::{Notice, State};
+use super::update::{REPOSITORY, Status, VERSION};
+use crate::i18n::Lang;
+use crate::store::{Config, FONT_SIZES, INDENT_WIDTHS, Scheme};
+use rune::tok::{self, type_};
+use rune::{
+    AppHandle, Chrome, Color, ColorScheme, Cx, El, Key, KeyEvent, PopupMenu, ScrollSpec, SharedWindowSpec,
+    Tx, col, el, row, text,
+};
+use std::ops::RangeInclusive;
+use std::time::Duration;
+
+const KEY: &str = "settings";
+const SIZE: (f32, f32) = (680.0, 540.0);
+/// ふつうの題名の帯。本体の窓と違い、中身を信号ボタンの下に敷かない。
+const CHROME: Chrome = Chrome { full_size_content: false, traffic_lights: None, drag_regions: false };
+/// 選んでいないことを表す、メニューの項目の名前。空だと、macOS がメニューを出さない。
+const DEFAULT: &str = "default";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Tab {
+    #[default]
+    General,
+    Appearance,
+    Editor,
+}
+
+impl State {
+    pub fn open_settings(&mut self, tx: &mut Tx) {
+        if self.settings.as_ref().is_some_and(|w| !w.is_closed()) {
+            return tx.focus_window(KEY);
+        }
+        self.fonts = None;
+        let title = self.words().settings_title;
+        let spec = SharedWindowSpec::new(KEY, title, SIZE, view)
+            .min_size((520.0, 360.0))
+            .chrome(CHROME)
+            .on_key(on_key);
+        self.settings = Some(tx.open_shared_window(spec));
+    }
+
+    /// 本体の窓と一緒に閉じる。
+    pub(super) fn close_settings(&mut self) {
+        if let Some(window) = self.settings.take() {
+            window.close();
+        }
+    }
+
+    pub(super) fn set_handle(&mut self, handle: AppHandle<State>) {
+        handle.set_color_scheme(scheme(self.config.appearance));
+        self.handle = Some(handle);
+    }
+
+    pub(super) fn dark(&self, system: bool) -> bool {
+        match self.config.appearance {
+            Scheme::System => system,
+            Scheme::Light => false,
+            Scheme::Dark => true,
+        }
+    }
+
+    pub(super) fn accent(&self, dark: bool) -> Color {
+        tok::accent(self.config.accent, dark)
+    }
+
+    /// 画面と等幅の書体。
+    pub(super) fn families(&self) -> (String, String) {
+        let family = |name: &Option<String>, rest: &str| {
+            name.as_ref().map_or_else(|| rest.to_owned(), |name| css_family(name, rest))
+        };
+        (family(&self.config.interface_font, SANS), family(&self.config.mono_font, MONO))
+    }
+
+    /// 設定を変えて、すぐに効かせ、ファイルに残す。
+    pub fn configure(&mut self, tx: &mut Tx, change: impl FnOnce(&mut Config)) {
+        let old = self.config.clone();
+        change(&mut self.config);
+        if self.config == old {
+            return;
+        }
+        if self.config.appearance != old.appearance
+            && let Some(handle) = &self.handle
+        {
+            handle.set_color_scheme(scheme(self.config.appearance));
+        }
+        if (&self.config.interface_font, &self.config.mono_font) != (&old.interface_font, &old.mono_font) {
+            let (sans, mono) = self.families();
+            tx.set_font_families(sans, mono);
+        }
+        if self.config.language != old.language {
+            self.change_language();
+        }
+        match self.config.save_changes(&old, &self.config_file()) {
+            Ok(()) if matches!(self.notice, Some(Notice::ConfigNotSaved(_))) => self.notice = None,
+            Ok(()) => {}
+            Err(e) => self.notice = Some(Notice::ConfigNotSaved(e.to_string())),
+        }
+    }
+
+    fn change_language(&mut self) {
+        self.lang =
+            self.config.language.as_ref().map_or_else(|| Lang::pick(&self.languages), |l| Lang::pick(&[l]));
+        rune::text::set_language(self.lang.han(&self.languages));
+        if let Some(doc) = &mut self.doc {
+            doc.conflict_label = self.lang.words().conflict_label;
+        }
+        if let Some(handle) = &self.handle {
+            // メニューのない OS では失敗するが、困ることはない。
+            let _ = handle.set_menu(keys::menus(self.lang));
+        }
+    }
+
+    /// 選択肢のメニューを、`key` のボタンに重ねて出す。
+    fn pick(
+        tx: &mut Tx,
+        key: &'static str,
+        options: Vec<(String, String)>,
+        now: &str,
+        set: impl FnOnce(&mut Config, &str) + 'static,
+    ) {
+        tx.popup_menu(PopupMenu::picker(options, now), key, move |s: &mut State, picked, tx| {
+            if let Some(picked) = picked {
+                s.configure(tx, |c| set(c, picked));
+            }
+        });
+    }
+
+    fn pick_language(&mut self, tx: &mut Tx) {
+        let mut options = vec![(DEFAULT.to_owned(), self.words().follow_system.to_owned())];
+        options.extend(Lang::ALL.map(|l| (l.code().to_owned(), l.words().language_name.to_owned())));
+        let now = self.config.language.as_ref().map_or(DEFAULT, |l| Lang::pick(&[l]).code());
+        State::pick(tx, "language", options, now, |c, picked| c.language = named(picked));
+    }
+
+    fn pick_scheme(&mut self, tx: &mut Tx) {
+        let options = Scheme::ALL.map(|v| (v.name().to_owned(), scheme_label(self, v).to_owned())).into();
+        State::pick(tx, "appearance", options, self.config.appearance.name(), |c, picked| {
+            c.appearance = Scheme::ALL.into_iter().find(|v| v.name() == picked).unwrap_or(c.appearance);
+        });
+    }
+}
+
+fn named(picked: &str) -> Option<String> {
+    (picked != DEFAULT).then(|| picked.to_owned())
+}
+
+fn scheme(v: Scheme) -> ColorScheme {
+    match v {
+        Scheme::System => ColorScheme::System,
+        Scheme::Light => ColorScheme::Light,
+        Scheme::Dark => ColorScheme::Dark,
+    }
+}
+
+fn scheme_label(s: &State, v: Scheme) -> &'static str {
+    let w = s.words();
+    match v {
+        Scheme::System => w.follow_system,
+        Scheme::Light => w.light,
+        Scheme::Dark => w.dark,
+    }
+}
+
+fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if ev.key == Key::Escape && s.fonts.take().is_some() {
+        return true;
+    }
+    let close = ev.key == Key::Escape || (ev.is_command('w') && !ev.mods.shift);
+    if close {
+        tx.close_window();
+    }
+    close
+}
+
+pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let dark = s.dark(cx.system_dark());
+    let (t, w) = (tok::theme(dark), s.words());
+    let tab = |key: &str, label: &str, tab: Tab| {
+        button(key, label, s.settings_tab == tab, dark).focusable(true).w_full().on_press(
+            move |s: &mut State| {
+                s.settings_tab = tab;
+                s.fonts = None;
+            },
+        )
+    };
+    let side = col()
+        .w(160.0)
+        .h_full()
+        .px(12.0)
+        .py(16.0)
+        .gap(2.0)
+        .fill(t.card)
+        .child(tab("tab-general", w.general, Tab::General))
+        .child(tab("tab-appearance", w.appearance, Tab::Appearance))
+        .child(tab("tab-editor", w.editor, Tab::Editor));
+    let window = row().w_full().h_full().fill(t.bg).child(side);
+    if let Some(page) = &s.fonts {
+        return window.child(fonts::view(s, page, dark));
+    }
+    let rows = match s.settings_tab {
+        Tab::General => general(s, dark),
+        Tab::Appearance => appearance(s, dark),
+        Tab::Editor => editing(s, dark),
+    };
+    let mut card = col().w_full().px(18.0).radius(10.0).fill(t.card).border(1.0, t.card_border);
+    for (n, row) in rows.into_iter().enumerate() {
+        if n > 0 {
+            card = card.child(el().w_full().h(1.0).fill(t.separator));
+        }
+        card = card.child(row);
+    }
+    let mut page = col()
+        // 切り替えたら、上から見せる。
+        .key(format!("page-{:?}", s.settings_tab))
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .padding(24.0)
+        .gap(12.0)
+        .scroll(ScrollSpec::default());
+    if let Some(Notice::ConfigError(e) | Notice::ConfigNotSaved(e)) = &s.notice {
+        let message = format!("{}（{e}）", w.config_not_saved);
+        page = page.child(text(message).role("alert").font(type_::LABEL).color(t.text).wrap());
+    }
+    window.child(page.child(card))
+}
+
+fn general(s: &State, dark: bool) -> Vec<El> {
+    let w = s.words();
+    let folder = s.config.folder.as_ref().map_or(String::new(), |f| f.display().to_string());
+    let published = !s.updates.repository.is_empty();
+    let state = match &s.updates.status {
+        _ if !published => w.not_published.to_owned(),
+        Status::Unknown => String::new(),
+        Status::Checking => w.checking.to_owned(),
+        Status::Latest => w.up_to_date.to_owned(),
+        Status::Found(version) => format!("{} {version}", w.new_version),
+        Status::Failed => w.check_failed.to_owned(),
+    };
+    let mut buttons = row().gap(8.0);
+    if published {
+        let check =
+            framed("check-now", w.check_now, dark).on_press(|s: &mut State| s.updates.check(Duration::ZERO));
+        let label = if matches!(s.updates.status, Status::Found(_)) { w.download } else { w.changelog };
+        let page = framed("releases", label, dark).on_press(|s: &mut State, tx: &mut Tx| s.open_releases(tx));
+        buttons = buttons.child(check).child(page);
+    }
+    let mut rows = vec![item(&format!("{} {VERSION}", w.version), &state, buttons, dark)];
+    if published {
+        rows.push(switch(s, "check-updates", [w.check_updates, w.check_updates_detail], dark, |c| {
+            &mut c.check_updates
+        }));
+    }
+    let language = s.config.language.as_ref().map_or(w.follow_system, |_| w.language_name);
+    rows.push(item(
+        w.language,
+        "",
+        choice("language", language, dark).on_press(|s: &mut State, tx: &mut Tx| s.pick_language(tx)),
+        dark,
+    ));
+    rows.push(item(
+        w.notes_folder,
+        &folder,
+        framed("change-folder", w.change, dark)
+            .on_press(|s: &mut State, tx: &mut Tx| Command::ChooseFolder.run(s, tx)),
+        dark,
+    ));
+    rows.push(item(
+        w.settings_file,
+        w.settings_file_detail,
+        framed("open-file", w.open_file, dark)
+            .on_press(|s: &mut State, tx: &mut Tx| s.open_settings_file(tx)),
+        dark,
+    ));
+    rows
+}
+
+fn appearance(s: &State, dark: bool) -> Vec<El> {
+    let (t, w) = (tok::theme(dark), s.words());
+    let mut accents = row().gap(8.0);
+    for (n, name) in w.accents.into_iter().enumerate() {
+        let on = s.config.accent == n;
+        let ring = if on { t.text.alpha(0.6) } else { t.text.alpha(0.0) };
+        let dot = el().size(16.0, 16.0).radius(8.0).fill(tok::accent(n, dark));
+        accents = accents.child(
+            row()
+                .key(format!("accent-{n}"))
+                .role("radio")
+                .label(name)
+                .checked(on)
+                .focusable(true)
+                .size(24.0, 24.0)
+                .center()
+                .radius(12.0)
+                .border(1.5, ring)
+                .child(dot)
+                .on_press(move |s: &mut State, tx: &mut Tx| s.configure(tx, |c| c.accent = n)),
+        );
+    }
+    let font = |key: &'static str, label: &str, detail: &str, now: &Option<String>, slot: Slot| {
+        let control = framed(key, now.as_deref().unwrap_or(w.default_font), dark)
+            .max_w(220.0)
+            .gap(8.0)
+            .child(text("›").font(type_::LABEL).color(t.text_secondary))
+            .on_press(move |s: &mut State, tx: &mut Tx| s.open_fonts(slot, tx));
+        item(label, detail, control, dark)
+    };
+    let c = &s.config;
+    vec![
+        item(
+            w.color_scheme,
+            "",
+            choice("appearance", scheme_label(s, c.appearance), dark)
+                .on_press(|s: &mut State, tx: &mut Tx| s.pick_scheme(tx)),
+            dark,
+        ),
+        item(w.accent, "", accents, dark),
+        font("text-font", w.text_font, w.text_font_detail, &c.text_font, Slot::Text),
+        font("mono-font", w.mono_font, w.mono_font_detail, &c.mono_font, Slot::Mono),
+        font("interface-font", w.interface_font, w.interface_font_detail, &c.interface_font, Slot::Interface),
+        item(
+            w.font_size,
+            w.font_size_detail,
+            stepper(s, "font-size", w.font_size, FONT_SIZES, dark, |c| &mut c.font_size),
+            dark,
+        ),
+    ]
+}
+
+fn editing(s: &State, dark: bool) -> Vec<El> {
+    let w = s.words();
+    vec![
+        switch(s, "spellcheck", [w.spellcheck, w.spellcheck_detail], dark, |c| &mut c.spellcheck),
+        switch(s, "pair-brackets", [w.pair_brackets, w.pair_brackets_detail], dark, |c| &mut c.pair_brackets),
+        switch(s, "pair-markdown", [w.pair_markdown, w.pair_markdown_detail], dark, |c| &mut c.pair_markdown),
+        switch(s, "indent-with-tabs", [w.indent_with_tabs, w.indent_with_tabs_detail], dark, |c| {
+            &mut c.indent_with_tabs
+        }),
+        item(
+            w.indent_width,
+            w.indent_width_detail,
+            stepper(s, "indent-width", w.indent_width, INDENT_WIDTHS, dark, |c| &mut c.indent_width),
+            dark,
+        ),
+    ]
+}
+
+/// 名前と説明を左に、`control` を右に置く。
+fn item(title: &str, detail: &str, control: El, dark: bool) -> El {
+    let t = tok::theme(dark);
+    let mut words = col().grow(1.0).min_w(0.0).gap(3.0);
+    words = words.child(text(title.to_owned()).font(type_::BODY).color(t.text).wrap());
+    if !detail.is_empty() {
+        words = words.child(text(detail.to_owned()).font(type_::LABEL).color(t.text_secondary).wrap());
+    }
+    row().w_full().min_h(56.0).py(10.0).gap(16.0).center_y().child(words).child(control)
+}
+
+fn framed(key: &'static str, label: &str, dark: bool) -> El {
+    button(key, label, true, dark).focusable(true)
+}
+
+/// 今の値を見せ、押すと選択肢を出すボタン。
+fn choice(key: &'static str, now: &str, dark: bool) -> El {
+    let t = tok::theme(dark);
+    framed(key, now, dark).max_w(220.0).gap(8.0).child(text("▾").font(type_::LABEL).color(t.text_secondary))
+}
+
+fn switch(
+    s: &State,
+    key: &'static str,
+    [title, detail]: [&'static str; 2],
+    dark: bool,
+    of: fn(&mut Config) -> &mut bool,
+) -> El {
+    let t = tok::theme(dark);
+    let on = *of(&mut s.config.clone());
+    let knob = el().size(18.0, 18.0).radius(9.0).fill(t.knob);
+    let track = row()
+        .key(key)
+        .role("switch")
+        .label(title)
+        .checked(on)
+        .focusable(true)
+        .size(38.0, 22.0)
+        .pl(if on { 18.0 } else { 2.0 })
+        .center_y()
+        .radius(11.0)
+        .fill(if on { s.accent(dark) } else { t.control_off })
+        .child(knob)
+        .on_press(move |s: &mut State, tx: &mut Tx| s.configure(tx, |c| *of(c) = !on));
+    item(title, detail, track, dark)
+}
+
+fn stepper(
+    s: &State,
+    key: &'static str,
+    title: &str,
+    range: RangeInclusive<u8>,
+    dark: bool,
+    of: fn(&mut Config) -> &mut u8,
+) -> El {
+    let t = tok::theme(dark);
+    let now = *of(&mut s.config.clone());
+    let step = |name: &str, sign: &str, to: u8| {
+        let to = to.clamp(*range.start(), *range.end());
+        button(format!("{key}-{name}"), sign, true, dark)
+            .label(format!("{title} {sign}"))
+            .focusable(true)
+            .disabled(to == now)
+            .on_press(move |s: &mut State, tx: &mut Tx| s.configure(tx, |c| *of(c) = to))
+    };
+    let value = text(now.to_string()).key(key).font(type_::BODY).color(t.text);
+    row()
+        .gap(4.0)
+        .center_y()
+        .child(step("less", "−", now - 1))
+        .child(row().w(32.0).center().child(value))
+        .child(step("more", "+", now + 1))
+}
+
+/// 公開先を知っている、本物の起動だけが確かめる。
+pub(super) fn with_updates(mut s: State) -> State {
+    s.updates.repository = REPOSITORY.trim_end_matches('/').to_owned();
+    s
+}

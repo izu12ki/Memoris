@@ -6,8 +6,8 @@ use super::state::State;
 use crate::markdown::{self, Align, Cell, Style, Table, TableEdit};
 use rune::tok;
 use rune::{
-    ClipboardContent, Drag, El, FieldMenuContext, Key, KeyEvent, Phase, PointerPress, PopupItem, PopupMenu,
-    Span, TextEdit, TextStyle, Tx, col, el, rich, row, text_input,
+    ClipboardContent, Color, Drag, El, FieldMenuContext, InputCause, Key, KeyEvent, Phase, PointerPress,
+    PopupItem, PopupMenu, Span, TextEdit, TextStyle, Tx, col, el, rich, row, text_input,
 };
 use std::ops::Range;
 
@@ -375,6 +375,11 @@ impl State {
             }
             return true;
         }
+        if let Some(e) = self.paired(&self.tables.edit, ev, false) {
+            super::editor::replace(&mut self.tables.edit, e);
+            self.sync_cell();
+            return true;
+        }
         if ev.mods.cmd || ev.mods.ctrl || ev.mods.alt {
             return ev.key == Key::Enter;
         }
@@ -578,7 +583,7 @@ fn table_end(text: &str, table: usize) -> Option<usize> {
 const GRIP: f32 = 13.0;
 
 pub(super) fn grid(s: &State, table: &Table, n: usize, body: TextStyle, dark: bool) -> El {
-    let (t, accent) = (tok::theme(dark), tok::accent(0, dark));
+    let (t, accent) = (tok::theme(dark), s.accent(dark));
     let text = &s.edit.text;
     let line = t.text.alpha(0.15);
     let start = table.range.start;
@@ -593,7 +598,7 @@ pub(super) fn grid(s: &State, table: &Table, n: usize, body: TextStyle, dark: bo
         if x > 0 {
             grips = grips.child(el().w(1.0));
         }
-        grips = grips.child(grip(start, x, columns, n, picked == Some(x) || target == Some(x), dark));
+        grips = grips.child(grip(start, x, columns, n, picked == Some(x) || target == Some(x), (t, accent)));
     }
     let mut rows = col().w_full().border(1.0, line).radius(6.0);
     if selected {
@@ -619,7 +624,7 @@ pub(super) fn grid(s: &State, table: &Table, n: usize, body: TextStyle, dark: bo
                 cell_input(s, cell, body, dark)
             } else {
                 let from = source.start;
-                cell_text(&text[source.clone()], y == 0, body, dark)
+                cell_text(&text[source.clone()], y == 0, body, (t, accent))
                     .on_hover_offset(move |s: &mut State, at, _| s.tables.hover = at.map(|at| from + at))
             };
             let mut area = col()
@@ -678,9 +683,8 @@ impl State {
 }
 
 /// 列の上のつまみ。押すと列を選び、つかんで動かすと入れ替わる。
-fn grip(table: usize, x: usize, columns: usize, n: usize, lit: bool, dark: bool) -> El {
-    let (t, accent) = (tok::theme(dark), tok::accent(0, dark));
-    let color = if lit { rune::Color::WHITE } else { t.text_secondary };
+fn grip(table: usize, x: usize, columns: usize, n: usize, lit: bool, (t, accent): (tok::Theme, Color)) -> El {
+    let color = if lit { Color::WHITE } else { t.text_secondary };
     let mut dots = row().gap(2.0);
     for _ in 0..3 {
         let dot = || el().size(2.0, 2.0).radius(1.0).fill(color);
@@ -708,9 +712,11 @@ fn grip(table: usize, x: usize, columns: usize, n: usize, lit: bool, dark: bool)
 
 /// 編集中のセル。記号も見せる。
 fn cell_input(s: &State, cell: Cell, body: TextStyle, dark: bool) -> El {
-    let (spans, strikes, _) = dress(&s.tables.edit.text, cell.row == 0, true, dark);
+    let colors = (tok::theme(dark), s.accent(dark));
+    let (spans, strikes, _) = dress(&s.tables.edit.text, cell.row == 0, true, colors);
     text_input(&s.tables.edit, body)
         .key("cell-editor")
+        .spellcheck(s.config.spellcheck)
         // 長い URL なども、セルの幅で折り返す。
         .wrap_anywhere()
         .label(s.words().cell)
@@ -718,8 +724,13 @@ fn cell_input(s: &State, cell: Cell, body: TextStyle, dark: bool) -> El {
         .spans(spans)
         .strikes(strikes)
         .on_edit(|s: &mut State| &mut s.tables.edit)
-        .on_input_change(|s: &mut State, _| {
+        .on_input_change(|s: &mut State, tx| {
             s.tables.unpick();
+            if tx.input_cause() == Some(InputCause::ImeCommit)
+                && let Some(e) = s.paired_commit(&s.tables.edit, false)
+            {
+                super::editor::replace(&mut s.tables.edit, e);
+            }
             s.sync_cell();
         })
         .on_input_selection(|s: &mut State, _| s.stirred())
@@ -732,21 +743,25 @@ fn cell_input(s: &State, cell: Cell, body: TextStyle, dark: bool) -> El {
         )
 }
 
-fn cell_text(cell: &str, head: bool, body: TextStyle, dark: bool) -> El {
-    let (spans, strikes, hidden) = dress(cell, head, false, dark);
+fn cell_text(cell: &str, head: bool, body: TextStyle, colors: (tok::Theme, Color)) -> El {
+    let (spans, strikes, hidden) = dress(cell, head, false, colors);
     rich(cell.to_owned(), spans)
         .font(body)
-        .color(tok::theme(dark).text)
+        .color(colors.0.text)
         .wrap_anywhere()
         .strikes(strikes)
         .conceal(hidden)
 }
 
-type Strikes = Vec<(usize, usize, Option<rune::Color>)>;
+type Strikes = Vec<(usize, usize, Option<Color>)>;
 
 /// セルの文字の飾り。`shown` なら、記号を隠さずに薄く見せる。
-fn dress(cell: &str, head: bool, shown: bool, dark: bool) -> (Vec<Span>, Strikes, Vec<Range<usize>>) {
-    let (t, accent) = (tok::theme(dark), tok::accent(0, dark));
+fn dress(
+    cell: &str,
+    head: bool,
+    shown: bool,
+    (t, accent): (tok::Theme, Color),
+) -> (Vec<Span>, Strikes, Vec<Range<usize>>) {
     let styled = markdown::style_cell(cell, shown);
     let (mut spans, mut strikes) = (vec![], vec![]);
     if head {

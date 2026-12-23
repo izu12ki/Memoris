@@ -11,7 +11,7 @@ A small, fast Markdown notepad for macOS, Linux and Windows. [日本語](README.
 - **Search.** Find text in every note in your folder, and jump to the line.
 - **Pinned notes.** Keep the notes you use most at the top of the sidebar.
 - **Your files stay yours.** Notes are plain `.md` files in a folder you choose, and an Obsidian vault works too. Memoris never writes to a file you only opened, and it keeps both versions when another app changed the same note.
-- **Offline.** No account, no telemetry, no network access.
+- **Private.** No account and no telemetry. The only connection Memoris makes is to ask GitHub whether there is a new version, and you can turn that off.
 
 ## Status
 
@@ -34,9 +34,9 @@ Measured with `scripts/measure.sh` on an M2 Mac with a 100-line note.
 | Launch to window (median, after the first) | 0.26–0.37 s | 0.4 s |
 | Memory while idle | 29–39 MB | 50 MB |
 | CPU while idle, over 10 s | 0–0.02 s | 0.02 s |
-| One keystroke in a 1,000-line note (median) | 1.9 ms | 4 ms |
+| One keystroke in a 1,000-line note (median) | 2.0 ms | 4 ms |
 | Search of 1,000 notes, 6 MB in all | 0.2 s | 0.5 s |
-| Executable | 25.1 MB | 30 MB |
+| Executable | 25.9 MB | 30 MB |
 
 ## Install
 
@@ -64,13 +64,13 @@ On Linux and Windows, use Ctrl in place of ⌘.
 | ⌘Enter | Check or uncheck the task on this line, or every selected task |
 | Tab / ⇧Tab | Indent / outdent. In a table, next / previous cell |
 | Enter (in a table) | Cell below. On the last row, add a row |
-| ⌘, | Open the settings file |
+| ⌘, | Open settings |
 
 Click a checkbox to check it. Bullets and checkboxes turn back into `-` and `[ ]` when the caret touches them; code fences do while the caret is inside. Notes are saved 0.3 seconds after you stop typing.
 
 Click a table cell to edit it in place. Right-click it to sort, add or delete rows and columns, or to move, duplicate or align a column. Drag the handle above a column to move it, or click the handle and press Backspace to delete the column.
 
-Images on the clipboard and copied image files are saved next to the note and pasted as `![[Pasted image ….png]]`. PNG, JPEG, GIF and WebP are shown; `![[name|300]]` sets the width. The text of an image shows while the caret is on its line. To save memory, only images near the screen are loaded, scaled to the width they are shown at. GIFs stop while the window is in the background. Images on the web stay as text, because Memoris never connects to the network, and so do images inside tables.
+Images on the clipboard and copied image files are saved next to the note and pasted as `![[Pasted image ….png]]`. PNG, JPEG, GIF and WebP are shown; `![[name|300]]` sets the width. The text of an image shows while the caret is on its line. To save memory, only images near the screen are loaded, scaled to the width they are shown at. GIFs stop while the window is in the background. Images on the web stay as text, because Memoris never downloads them, and so do images inside tables.
 
 Point at a note in the sidebar and click the pin to pin or unpin it. Right-click a note, a search result or the file name at the bottom to copy its path or show it in Finder (macOS and Windows). Search ignores case, and words separated by spaces must all be on the same line.
 
@@ -78,13 +78,27 @@ Point at a note in the sidebar and click the pin to pin or unpin it. Right-click
 
 ## Settings
 
-⌘, opens `config.toml`. Changes apply when you reopen Memoris.
+⌘, opens the settings window. Changes apply at once and are kept in `config.toml`, with your comments left in place. You can also edit that file yourself and reopen Memoris. Fonts are picked from a searchable list of those installed.
 
 ```toml
 folder = "~/Documents/memo"  # where notes are
-daily = "daily"              # daily notes, inside that folder
+daily = "daily"              # daily notes, inside that folder (only in this file)
 language = "en"              # "en" or "ja"; follows the system if left out
+check_updates = true         # look for a new version at launch
+appearance = "system"        # "system", "light" or "dark"
+accent = "blue"              # blue, purple, pink, orange, green or graphite
+text_font = "Georgia"        # also mono_font and interface_font; built-in fonts if left out
+font_size = 16               # 10 to 32
+spellcheck = true
+pair_brackets = true         # ( types ( and )
+pair_markdown = true         # the same for **, *, ` and so on; ``` also adds its closing line
+indent_with_tabs = true      # false indents with spaces
+indent_width = 4             # how many spaces wide a tab looks, 1 to 8
 ```
+
+The update check only tells you about a new version and links to its changelog and download. It is inactive in builds where `repository` in `Cargo.toml` is empty, as it is until Memoris is published. It needs `curl`, which macOS and Windows include.
+
+Spellcheck uses the system's checker on macOS and Windows, and installed Hunspell dictionaries on Linux. Code, URLs and tags are skipped.
 
 | | Settings, recent files and pins |
 |---|---|

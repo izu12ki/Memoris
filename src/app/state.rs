@@ -1,12 +1,15 @@
 //! アプリの状態と、メモの切り替え。
 use super::find::Find;
+use super::fonts::FontPage;
 use super::images::Images;
+use super::settings::Tab;
 use super::table::Tables;
+use super::update::Updates;
 use super::watch::Watch;
 use crate::i18n::{Lang, Words};
 use crate::store::{self, Autosave, Config, DiskState, Document, OpenError, Pins, Recent, SaveOutcome};
 use chrono::{NaiveDate, NaiveDateTime};
-use rune::{FileDialogOptions, TextEdit, Tx, Waker};
+use rune::{AppHandle, FileDialogOptions, TextEdit, Tx, Waker, WindowHandle};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fs, io};
@@ -21,6 +24,7 @@ pub enum Notice {
     Deleted,
     FolderMissing(PathBuf),
     ConfigError(String),
+    ConfigNotSaved(String),
     PinFailed(String),
     ImageFailed(String),
 }
@@ -63,6 +67,15 @@ pub struct State {
     pub(super) images: Images,
     watch: Option<Watch>,
     config_dir: PathBuf,
+    /// OS の優先順の言語。
+    pub(super) languages: Vec<String>,
+    pub updates: Updates,
+    pub settings_tab: Tab,
+    /// 設定の窓で、書体を選んでいる間だけある。
+    pub(super) fonts: Option<FontPage>,
+    /// 開いたことのある設定の窓。
+    pub(super) settings: Option<WindowHandle>,
+    pub(super) handle: Option<AppHandle<State>>,
 }
 
 /// 保存に失敗したあと、次に試すまでの秒数。
@@ -111,6 +124,12 @@ impl State {
             images: Images::default(),
             watch: None,
             config_dir,
+            languages: languages.to_owned(),
+            updates: Updates::default(),
+            settings_tab: Tab::default(),
+            fonts: None,
+            settings: None,
+            handle: None,
         };
         s.prune_list();
         match &s.config.folder {
@@ -206,6 +225,8 @@ impl State {
     pub fn start_watching(&mut self, wake: Waker) {
         self.find.set_waker(wake.clone());
         self.images.set_waker(wake.clone());
+        self.updates.set_waker(wake.clone());
+        self.check_on_launch();
         self.watch = Some(Watch::new(move || wake()));
         self.follow();
     }
@@ -353,6 +374,7 @@ impl State {
         let mut redraw = self.follow_caret();
         redraw |= self.list_images();
         redraw |= self.images_arrived();
+        redraw |= self.take_update();
         redraw |= self.keep_in_sync(clock, tx);
         // 変換の確定は、知らせなしに起きることもある。
         self.look(false);
@@ -510,7 +532,7 @@ impl State {
     }
 
     pub fn use_folder(&mut self, folder: &Path) {
-        let written = Config::set_folder(&self.config_dir.join("config.toml"), folder);
+        let written = Config::set_folder(&self.config_file(), folder);
         self.config.folder = Some(folder.to_owned());
         self.end_search();
         self.new_note(now());
@@ -559,9 +581,13 @@ impl State {
         }
     }
 
+    pub(super) fn config_file(&self) -> PathBuf {
+        self.config_dir.join("config.toml")
+    }
+
     /// 設定ファイルを、ふだん使っているエディタで開く。なければ説明つきで作る。
-    pub fn open_settings(&mut self, tx: &mut Tx) {
-        let file = self.config_dir.join("config.toml");
+    pub fn open_settings_file(&mut self, tx: &mut Tx) {
+        let file = self.config_file();
         let create = || -> io::Result<()> {
             if !file.exists() {
                 fs::create_dir_all(&self.config_dir)?;

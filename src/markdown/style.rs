@@ -33,8 +33,6 @@ pub enum Glyph {
 pub struct Lead {
     /// 0 から数えた行番号。
     pub line: usize,
-    /// 箇条書きの字下げ。隠した空白の桁数。
-    pub indent: usize,
     pub quote: Range<usize>,
     /// 記号と、その後の空白。引用だけなら空。
     pub marker: Range<usize>,
@@ -47,6 +45,15 @@ pub enum Align {
     Left,
     Center,
     Right,
+}
+
+impl Lead {
+    /// 隠した字下げの桁数。`tab` はタブの幅。
+    pub fn indent(&self, src: &str, tab: usize) -> usize {
+        src[self.quote.end..self.marker.start]
+            .chars()
+            .fold(0, |n, c| if c == '\t' { n / tab * tab + tab } else { n + 1 })
+    }
 }
 
 /// 罫線つきで見せる表。セルは本文の範囲。最初の行が見出し。
@@ -236,6 +243,19 @@ pub fn link_at(src: &str, at: usize) -> Option<&str> {
 /// 囲みコードの中か。囲みの行も含む。
 pub fn in_code_block(src: &str, at: usize) -> bool {
     line_at(src, at).is_some_and(|(_, k)| matches!(k, Kind::Fence(_) | Kind::Code(_)))
+}
+
+/// 閉じていない囲みコードの、始まりの行。
+pub(super) fn open_fence(src: &str) -> Option<&str> {
+    let mut open = None;
+    for (line, kind) in lines(src) {
+        open = match kind {
+            Kind::Fence(quote) if open.is_none() => Some(&src[line.start + quote..line.end]),
+            Kind::Code(_) => open,
+            _ => None,
+        };
+    }
+    open
 }
 
 /// `at` を含む `[ ]` や `[x]` の範囲。
@@ -460,15 +480,13 @@ impl Walker {
         let Some(bullet) = p.bullet else {
             if p.quote > 0 {
                 let marker = quote.end..quote.end;
-                self.leads.push(Lead { line: n, indent: 0, quote, marker, glyph: None });
+                self.leads.push(Lead { line: n, quote, marker, glyph: None });
             }
             return;
         };
         if bullet.start > p.quote {
             self.hidden.push(at(p.quote)..at(bullet.start));
         }
-        let indent =
-            text[p.quote..bullet.start].chars().fold(0, |n, c| if c == '\t' { n / 4 * 4 + 4 } else { n + 1 });
         let end = at(p.task.map_or(bullet.end, |t| t + 3));
         let touched = [active.start, active.end].iter().any(|a| (at(p.quote)..=end).contains(a));
         let glyph = match p.task {
@@ -489,7 +507,7 @@ impl Walker {
             None => None,
         };
         let marker = at(bullet.start)..at(p.content);
-        self.leads.push(Lead { line: n, indent, quote, marker, glyph });
+        self.leads.push(Lead { line: n, quote, marker, glyph });
     }
 
     fn mark(&mut self, r: Range<usize>, shown: bool) {
@@ -881,7 +899,7 @@ mod tests {
         assert_eq!(glyphs, [("-", Glyph::Bullet), ("[ ]", Glyph::Task(false)), ("[x]", Glyph::Task(true))]);
         assert_eq!(visible(src), "- a\n[ ] b\n1. [x] c\n2. d");
         assert_eq!(
-            s.leads.iter().map(|l| (l.line, l.indent)).collect::<Vec<_>>(),
+            s.leads.iter().map(|l| (l.line, l.indent(src, 4))).collect::<Vec<_>>(),
             [(0, 2), (1, 0), (2, 0), (3, 0)]
         );
         let b = src.find('b').unwrap();

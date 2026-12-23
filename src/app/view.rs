@@ -7,7 +7,7 @@ use rune::tok::{self, type_};
 use rune::{Cx, El, ScrollSpec, Tx, col, row, text};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let dark = cx.system_dark();
+    let dark = s.dark(cx.system_dark());
     let t = tok::theme(dark);
     let main = match &s.doc {
         Some(_) => page(s, dark),
@@ -134,6 +134,7 @@ fn banner(s: &State, notice: &Notice, dark: bool) -> El {
         Notice::Deleted => w.deleted.to_owned(),
         Notice::FolderMissing(folder) => with(w.folder_missing, &folder.display().to_string()),
         Notice::ConfigError(e) => with(w.config_error, e),
+        Notice::ConfigNotSaved(e) => with(w.config_not_saved, e),
         Notice::PinFailed(e) => with(w.pin_failed, e),
         Notice::ImageFailed(e) => with(w.image_failed, e),
     };

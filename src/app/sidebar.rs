@@ -1,6 +1,8 @@
 //! サイドバーの組み立て。
 use super::keys::Command;
+use super::settings::Tab;
 use super::state::State;
+use super::update::Status;
 use rune::tok::{self, type_};
 use rune::{
     Color, El, Icon, PointerPress, PopupItem, PopupMenu, ScrollSpec, Span, Tx, col, icon, rich, row, text,
@@ -103,9 +105,22 @@ pub fn sidebar(s: &State, inset: f32, dark: bool) -> El {
             .child(command("open", w.open, "O", Command::Open))
             .child(lists(s, dark))
             .child(folder_button(s, dark))
+            .children(update_button(s, dark))
             .child(command("settings", w.settings, "", Command::Settings))
     };
     col().key("side").w(210.0).h_full().fill(t.card).child(bar(s, Some(inset), dark)).child(body)
+}
+
+/// 新しい版があるときだけ出す。
+fn update_button(s: &State, dark: bool) -> Option<El> {
+    let Status::Found(version) = &s.updates.status else { return None };
+    let open = |s: &mut State, tx: &mut Tx| {
+        s.settings_tab = Tab::General;
+        s.open_settings(tx);
+    };
+    Some(
+        button("update", &format!("{} {version}", s.words().new_version), true, dark).w_full().on_press(open),
+    )
 }
 
 /// 保存先を変えるボタン。今のフォルダの名前を添え、場所の全体はマウスを乗せると出す。
