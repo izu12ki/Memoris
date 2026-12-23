@@ -35,6 +35,8 @@ struct Loaded {
     width: f32,
     image: Image,
     next: Option<(f32, Image)>,
+    /// 読み終わったことを、もう画面に反映したか。頼んですぐに終わることもあるので、数では見分けない。
+    settled: bool,
 }
 
 impl Loaded {
@@ -56,8 +58,6 @@ pub struct Images {
     near: RefCell<HashSet<usize>>,
     /// 埋め込みごとの、見えている幅。`STEP` で切り上げる。
     widths: HashMap<usize, f32>,
-    /// 前に描いたとき、読み込みを待っていた数。
-    loading: Cell<usize>,
     /// 書かれた場所から、見つけたファイル。描くたびに探さない。
     places: RefCell<HashMap<String, Option<PathBuf>>>,
     index: Option<ImageIndex>,
@@ -124,14 +124,14 @@ impl State {
         for (path, width) in wanted {
             let Some(l) = loaded.get_mut(path) else {
                 let image = images.load(path, width);
-                loaded.insert(path.clone(), Loaded { width, image, next: None });
+                loaded.insert(path.clone(), Loaded { width, image, next: None, settled: false });
                 continue;
             };
             if width > l.next.as_ref().map_or(l.width, |(w, _)| *w) {
                 l.next = Some((width, images.load(path, width)));
+                l.settled = false;
             }
         }
-        images.loading.set(loaded.values().filter(|l| l.is_loading()).count());
         let picture = |(n, file): (usize, Option<(PathBuf, [f32; 2])>)| {
             let (path, size) = file?;
             Some(Picture {
@@ -145,18 +145,16 @@ impl State {
     /// 読み込みが終わったものがあれば true。
     pub(super) fn images_arrived(&mut self) -> bool {
         let images = &mut self.images;
-        let loaded = images.loaded.get_mut();
-        if loaded.values().filter(|l| l.is_loading()).count() >= images.loading.get() {
-            return false;
-        }
-        for (path, l) in loaded.iter_mut().filter(|(_, l)| !l.is_loading()) {
+        let mut arrived = false;
+        for (path, l) in images.loaded.get_mut().iter_mut().filter(|(_, l)| !l.settled && !l.is_loading()) {
+            (arrived, l.settled) = (true, true);
             if let Some((width, image)) = l.next.take() {
                 (l.width, l.image) = (width, image);
             }
             // 読めなければ文に戻す。写真の向きなどで、先頭に書かれた大きさと違うこともある。
             images.sizes.get_mut().insert(path.clone(), l.image.intrinsic_size());
         }
-        true
+        arrived
     }
 
     fn find_image(&self, target: &str) -> Option<PathBuf> {
