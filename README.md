@@ -48,9 +48,9 @@ On a Mac with Apple silicon, run this in Terminal. It puts the latest version in
 curl -fsSL https://raw.githubusercontent.com/izu12ki/Memoris/main/scripts/install.sh | sh
 ```
 
-Or download the file for your system from the [latest release](https://github.com/izu12ki/Memoris/releases/latest), or [build it](#build). Releases are not signed, so the system warns the first time:
+Or download the file for your system from the [latest release](https://github.com/izu12ki/Memoris/releases/latest), or [build it](#build). The system asks or warns you the first time:
 
-- **macOS:** open the app once, then go to System Settings → Privacy & Security and choose Open Anyway.
+- **macOS:** choose Open. For v0.2.0 and earlier, which Apple has not checked, open the app once, then go to System Settings → Privacy & Security and choose Open Anyway.
 - **Windows:** choose More info → Run anyway.
 
 ## Keys
@@ -152,7 +152,7 @@ After a release build, `scripts/measure.sh` checks launch time, memory, CPU and 
 
 ### Release
 
-Pushing a `v*` tag makes a draft release with the Linux and Windows files. The macOS file is built on a Mac with Apple silicon, because GitHub often has no Mac free to run the job. Quit Memoris, then run this with the new tag. `RUSTFLAGS` keeps your home folder's path out of the app.
+Pushing a `v*` tag makes a draft release with the Linux and Windows files. The macOS file is built on a Mac with Apple silicon, because GitHub often has no Mac free to run the job. Quit Memoris, then run this with the new tag. `RUSTFLAGS` keeps your home folder's path out of the app. `--notarize` signs the app and has Apple check it, so macOS only asks whether to open it; this needs a Developer ID Application certificate in the keychain and a `notarytool store-credentials` profile named `memoris-notary`. If Apple takes longer than 30 minutes, run `scripts/package-macos.sh --resume` later.
 
 ```bash
 TAG=v0.3.0
@@ -160,7 +160,7 @@ git switch --detach "$TAG" &&
   cargo clippy --locked --all-targets -- -D warnings &&
   cargo test --locked &&
   RUSTFLAGS="--remap-path-prefix=$HOME=/home" cargo build --release --locked &&
-  scripts/package-macos.sh &&
+  scripts/package-macos.sh --notarize &&
   open dist/Memoris.app
 ```
 
