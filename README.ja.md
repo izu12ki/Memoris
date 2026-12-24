@@ -48,9 +48,9 @@ Apple シリコンの Mac では、ターミナルで次を実行します。最
 curl -fsSL https://raw.githubusercontent.com/izu12ki/Memoris/main/scripts/install.sh | sh
 ```
 
-ほかの OS の場合や、手で入れる場合は、[最新のリリース](https://github.com/izu12ki/Memoris/releases/latest)から、お使いの OS のファイルをダウンロードしてください。[ビルド](#ビルド)もできます。配布物には署名していないため、最初に開くときに警告が出ます。
+ほかの OS の場合や、手で入れる場合は、[最新のリリース](https://github.com/izu12ki/Memoris/releases/latest)から、お使いの OS のファイルをダウンロードしてください。[ビルド](#ビルド)もできます。最初に開くときに、確認や警告が出ます。
 
-- **macOS:** 一度開いてから、「システム設定」→「プライバシーとセキュリティ」で「このまま開く」を選びます。
+- **macOS:** 「開く」を選びます。Apple の公証を受けていない v0.2.0 以前では、一度開いてから、「システム設定」→「プライバシーとセキュリティ」で「このまま開く」を選びます。
 - **Windows:** 「詳細情報」→「実行」を選びます。
 
 ## キー
@@ -152,7 +152,7 @@ cargo fmt --check
 
 ### リリースする
 
-`v*` のタグを push すると、Linux と Windows のファイルが入ったリリースの下書きができます。macOS のファイルは、Apple silicon の Mac で作って足します。GitHub の Mac は空きが足りず、ジョブが始まらないことが多いためです。Memoris を終了してから、新しいタグを入れて実行してください。`RUSTFLAGS` は、ホームフォルダのパスをアプリに残さないための指定です。
+`v*` のタグを push すると、Linux と Windows のファイルが入ったリリースの下書きができます。macOS のファイルは、Apple silicon の Mac で作って足します。GitHub の Mac は空きが足りず、ジョブが始まらないことが多いためです。Memoris を終了してから、新しいタグを入れて実行してください。`RUSTFLAGS` は、ホームフォルダのパスをアプリに残さないための指定です。`--notarize` を付けると、アプリに署名して Apple の公証を受けるので、macOS では「開く」を選ぶだけで開けます。キーチェーンに Developer ID Application の証明書と、`notarytool store-credentials` で保存した `memoris-notary` が必要です。30 分で終わらなければ、あとで `scripts/package-macos.sh --resume` を実行します。
 
 ```bash
 TAG=v0.3.0
@@ -160,7 +160,7 @@ git switch --detach "$TAG" &&
   cargo clippy --locked --all-targets -- -D warnings &&
   cargo test --locked &&
   RUSTFLAGS="--remap-path-prefix=$HOME=/home" cargo build --release --locked &&
-  scripts/package-macos.sh &&
+  scripts/package-macos.sh --notarize &&
   open dist/Memoris.app
 ```
 
