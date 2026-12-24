@@ -28,7 +28,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP"
-ZIP=dist/memoris-macos-$(uname -m).zip
+ZIP=dist/memoris-macos-$(lipo -archs "$BIN").zip
 rm -f "$ZIP"
 ditto -c -k --keepParent "$APP" "$ZIP"
 echo "$ZIP"

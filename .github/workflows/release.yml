@@ -2,16 +2,21 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # 配布物の作り方を変えたときは、下書きを作らずにビルドだけ試す。
+  pull_request:
+    paths: [.github/workflows/release.yml, scripts/package-macos.sh]
 permissions:
   contents: read
 jobs:
   test:
+    if: github.ref_type == 'tag'
     uses: ./.github/workflows/ci.yml
   build:
     strategy:
       matrix:
         include:
-          - { os: macos-latest, file: memoris-macos-arm64.zip }
+          # ci.yml と同じ理由で Intel を使い、arm64 版を作る。
+          - { os: macos-26-intel, target: aarch64-apple-darwin, file: memoris-macos-arm64.zip }
           - { os: windows-latest, file: memoris-windows-x86_64.zip }
           - { os: ubuntu-22.04, file: memoris-linux-x86_64.tar.gz }
     runs-on: ${{ matrix.os }}
@@ -21,9 +26,11 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev
       - run: rustup toolchain install   # rust-toolchain.toml の版を入れる
-      - run: cargo build --release --locked
+      - if: matrix.target
+        run: rustup target add ${{ matrix.target }}
+      - run: cargo build --release --locked ${{ matrix.target && format('--target {0}', matrix.target) }}
       - if: runner.os == 'macOS'
-        run: scripts/package-macos.sh
+        run: scripts/package-macos.sh target/${{ matrix.target }}/release/memoris
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -49,6 +56,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with: { path: dist, merge-multiple: true }
       # 下書きのまま置く。公開は人が確かめてから行う。
+      # macOS のテストは Intel で走るので、公開の前に Apple silicon の Mac で cargo test とアプリの起動を確かめる。
       - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --generate-notes dist/*
         env:
           GH_TOKEN: ${{ github.token }}
