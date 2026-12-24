@@ -3,8 +3,8 @@ use super::state::{Notice, State, now};
 use crate::markdown::Embed;
 use crate::store::{self, ImageIndex};
 use rune::{
-    ClipboardContent, Color, El, Image, ImageCache, ImageLimits, IntersectionSpec, Latest, SurfaceFit, Tx,
-    Waker, el, row,
+    ClipboardContent, Color, CopyImageError, El, Image, ImageCache, ImageLimits, IntersectionSpec, Latest,
+    PointerPress, PopupItem, PopupMenu, SurfaceFit, Tx, Waker, el, row,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -26,6 +26,7 @@ const AHEAD: f32 = 300.0;
 
 /// 本文に描く画像。`image` は、画面から遠い間は None。
 pub(super) struct Picture {
+    path: PathBuf,
     size: [f32; 2],
     image: Option<Image>,
 }
@@ -64,6 +65,8 @@ pub struct Images {
     /// 近くにない画像があり、フォルダ全体の一覧が要る。
     wanted: Cell<bool>,
     listing: Latest<ImageIndex>,
+    /// コピーするために、元の大きさで読み込んでいる画像。
+    copying: Option<Image>,
 }
 
 impl Images {
@@ -71,11 +74,13 @@ impl Images {
         self.listing.set_waker(waker.clone());
         self.waker = Some(waker);
     }
-    fn load(&self, path: &Path, width: f32) -> Image {
+    fn cache(&self) -> &ImageCache {
         let waker = || self.waker.clone().unwrap_or_else(|| Arc::new(|| {}));
-        let cache = self.cache.get_or_init(|| ImageCache::new(waker()));
+        self.cache.get_or_init(|| ImageCache::new(waker()))
+    }
+    fn load(&self, path: &Path, width: f32) -> Image {
         let limits = ImageLimits::new().with_stream_animations_over(STREAM_OVER);
-        cache.file_resized_with_limits(path, [width, MAX_H], SCALE, SurfaceFit::Fit, limits)
+        self.cache().file_resized_with_limits(path, [width, MAX_H], SCALE, SurfaceFit::Fit, limits)
     }
     /// 探し直し、読み直す。
     pub(super) fn forget(&mut self) {
@@ -134,10 +139,8 @@ impl State {
         }
         let picture = |(n, file): (usize, Option<(PathBuf, [f32; 2])>)| {
             let (path, size) = file?;
-            Some(Picture {
-                size,
-                image: loaded.get(&path).filter(|_| near.contains(&n)).map(|l| l.image.clone()),
-            })
+            let image = loaded.get(&path).filter(|_| near.contains(&n)).map(|l| l.image.clone());
+            Some(Picture { path, size, image })
         };
         files.into_iter().enumerate().map(picture).collect()
     }
@@ -155,6 +158,27 @@ impl State {
             images.sizes.get_mut().insert(path.clone(), l.image.intrinsic_size());
         }
         arrived
+    }
+
+    /// 画面には縮めたものを出しているので、元の大きさで読み直してからコピーする。GIF は最初のコマ。
+    fn copy_image(&mut self, path: &Path) {
+        let limits = ImageLimits::new().with_first_frame_only(true).with_mips(false);
+        self.images.copying = Some(self.images.cache().file_with_limits(path, MAX_W, 1.0, limits));
+        self.stirred();
+    }
+
+    /// 読み終わっていれば、クリップボードに入れる。知らせを出したら true。
+    pub(super) fn finish_copying_image(&mut self, tx: &mut Tx) -> bool {
+        let Some(image) = self.images.copying.take_if(|image| !is_loading(image)) else { return false };
+        if let Some(e) = image.error() {
+            self.notice = Some(Notice::ImageNotCopied(e.to_string()));
+            return true;
+        }
+        tx.copy_image_then(&image, |s: &mut State, result, _| match result {
+            Ok(()) | Err(CopyImageError::Superseded) => {}
+            Err(e) => s.notice = Some(Notice::ImageNotCopied(e.to_string())),
+        });
+        false
     }
 
     fn find_image(&self, target: &str) -> Option<PathBuf> {
@@ -223,6 +247,7 @@ fn is_loading(image: &Image) -> bool {
 pub(super) fn picture(picture: &Picture, embed: &Embed, n: usize, last: bool, blank: Color) -> El {
     let [w, h] = picture.size;
     let at = embed.range.end;
+    let path = picture.path.clone();
     let ahead = IntersectionSpec::new().root("page").root_margin([AHEAD, 0.0, AHEAD, 0.0]);
     // 行いっぱいに引き伸ばされないよう、入れ物に入れる。
     let mut shown = el()
@@ -253,6 +278,15 @@ pub(super) fn picture(picture: &Picture, embed: &Embed, n: usize, last: bool, bl
             s.edit.set_caret(at.min(s.edit.text.len()));
             s.stirred();
             tx.focus("editor", false);
+        })
+        .on_secondary_press(move |s: &mut State, press: PointerPress, tx: &mut Tx| {
+            let menu = PopupMenu::new().item(PopupItem::new("copy-image", s.words().copy_image));
+            let path = path.clone();
+            tx.popup_menu(menu, press, move |s: &mut State, picked, _| {
+                if picked == Some("copy-image") {
+                    s.copy_image(&path);
+                }
+            });
         });
     shown = match &picture.image {
         Some(image) if image.is_ready() => shown.pixels(image.pixels()),
