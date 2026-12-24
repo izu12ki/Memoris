@@ -150,6 +150,29 @@ cargo fmt --check
 
 After a release build, `scripts/measure.sh` checks launch time, memory, CPU and size against the limits set in the script, on macOS. `scripts/linux-ime/run.sh` checks Japanese input on Linux with Docker.
 
+### Release
+
+Pushing a `v*` tag makes a draft release with the Linux and Windows files. The macOS file is built on a Mac with Apple silicon, because GitHub often has no Mac free to run the job. Quit Memoris, then run this with the new tag. `RUSTFLAGS` keeps your home folder's path out of the app.
+
+```bash
+TAG=v0.3.0
+git switch --detach "$TAG" &&
+  cargo clippy --locked --all-targets -- -D warnings &&
+  cargo test --locked &&
+  RUSTFLAGS="--remap-path-prefix=$HOME=/home" cargo build --release --locked &&
+  scripts/package-macos.sh &&
+  open dist/Memoris.app
+```
+
+If the app opens and works, wait for the draft to appear, then add the file to it:
+
+```bash
+gh release upload "$TAG" dist/memoris-macos-arm64.zip
+git switch main
+```
+
+Then delete the "Do not publish yet" line from the draft and publish it. Without the macOS file, `scripts/install.sh` cannot download the app.
+
 ### Add a language
 
 Add it to `Lang` and `Words` in [src/i18n.rs](src/i18n.rs). A missing string is a compile error.
