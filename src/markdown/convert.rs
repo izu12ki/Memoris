@@ -166,7 +166,8 @@ fn needed(before: &str, mark: char, after: &str) -> bool {
         // `[x]` がチェックになる場所と、リンクの文字の中。
         '[' => leads || previous == Some('['),
         ']' => next.is_some_and(|c| "(]:".contains(c)),
-        '#' => leads && space(after.trim_start_matches('#').chars().next()),
+        // `**#` は見出しにならない。
+        '#' => leads && space(previous) && space(after.trim_start_matches('#').chars().next()),
         '-' | '+' => leads && (space(next) || next == Some('-')),
         '.' => leads && space(next),
         '~' => leads || next == Some('~') || previous == Some('~'),
@@ -177,16 +178,21 @@ fn needed(before: &str, mark: char, after: &str) -> bool {
 
 /// 貼られた文字が、Markdown の原文やコードそのものか。直すと `\#` のような余分な記号が付く。
 fn is_source(plain: &str, md: &str) -> bool {
-    let escaped = ["\\*\\*", "\\#", "\\`", "\\["].iter().any(|m| md.contains(m));
-    let marked = plain.contains("**")
-        || plain.contains("](")
-        || plain.lines().any(|l| ["# ", "## ", "### ", "- ", "> ", "```"].iter().any(|m| l.starts_with(m)));
+    // 記号ごとに照らす。表示された箇条書きは、文字のほうでは行頭の `- ` が落ち、`# 1` が見出しに見える。
+    // 直した側で行頭に来ないなら、項目や太字の中の文字であって、見出しの記号ではない。
+    let leads = |text: &str, marks: &[&str]| text.lines().any(|l| marks.iter().any(|m| l.starts_with(m)));
+    let source = leads(md, &["\\#"]) && leads(plain, &["# ", "## ", "### "])
+        || leads(md, &["\\-"]) && leads(plain, &["- "])
+        || leads(md, &["\\>"]) && leads(plain, &["> "])
+        || md.contains("\\`") && plain.contains('`')
+        || md.contains("\\*\\*") && plain.contains("**")
+        || md.contains("\\[") && plain.contains("](");
     // コードだけを選んでコピーしたとき。
     let only_code = md.starts_with("```") && md.ends_with("```") && md.matches("```").count() == 2
         || md.strip_prefix('`').and_then(|m| m.strip_suffix('`')) == Some(plain.trim());
     // チェックボックスは HTML では形がまちまちで、失われやすい。
     let tasks = plain.lines().any(|l| prefix(l).task.is_some());
-    escaped && marked || only_code || tasks
+    source || only_code || tasks
 }
 
 fn from_html(html: &str) -> Option<String> {
@@ -376,6 +382,21 @@ mod tests {
         let html = "<p>## 手順</p><p>**重要** <a href=\"https://x.jp\">x.jp</a></p>";
         assert_eq!(paste_text(plain, Some(html), false), plain);
         assert_eq!(paste_text("a = 1\nb", Some("<pre><code>a = 1\nb</code></pre>"), false), "a = 1\nb");
+    }
+
+    #[test]
+    fn a_hash_inside_rendered_text_is_not_markdown_source() {
+        // ブラウザーが渡す文字には箇条書きの記号がなく、`# 1` が行の先頭に来る。
+        let plain = "論点\n\n# 1 誰が送るか：API [1]\n子\n# 2 画面：PG025";
+        let html = "<p><strong>論点</strong></p><ul><li><strong># 1 誰が送るか</strong>：API [1]<ul><li>子</li></ul></li><li><strong># 2 画面</strong>：PG025</li></ul>";
+        assert_eq!(
+            paste_text(plain, Some(html), false),
+            "**論点**\n\n- **# 1 誰が送るか**：API [1]\n  - 子\n- **# 2 画面**：PG025"
+        );
+        assert_eq!(
+            paste_text("# 1 題\n文", Some("<p><b># 1 題</b></p><p>文</p>"), false),
+            "**# 1 題**\n\n文"
+        );
     }
 
     #[test]
