@@ -1,12 +1,11 @@
 //! 外から貼る HTML と、外へ渡す HTML。
 
 use htmd::element_handler::{HandlerResult, Handlers};
+use htmd::node::Node;
 use htmd::options::{BulletListMarker, Options};
 use htmd::{Element, HtmlToMarkdown};
-use markup5ever_rcdom::{Node, NodeData};
 use pulldown_cmark::{CowStr, Event, Parser, Tag};
 use std::borrow::Cow;
-use std::rc::Rc;
 
 use super::style::prefix;
 
@@ -186,6 +185,7 @@ fn is_source(plain: &str, md: &str) -> bool {
         || leads(md, &["\\>"]) && leads(plain, &["> "])
         || md.contains("\\`") && plain.contains('`')
         || md.contains("\\*\\*") && plain.contains("**")
+        || md.contains("~\\~") && plain.contains("~~")
         || md.contains("\\[") && plain.contains("](");
     // コードだけを選んでコピーしたとき。
     let only_code = md.starts_with("```") && md.ends_with("```") && md.matches("```").count() == 2
@@ -223,13 +223,8 @@ fn from_html(html: &str) -> Option<String> {
     (!md.is_empty()).then(|| md.to_owned())
 }
 
-fn attr(node: &Node, name: &str) -> Option<String> {
-    let NodeData::Element { attrs, .. } = &node.data else { return None };
-    attrs.borrow().iter().find(|a| &*a.name.local == name).map(|a| a.value.to_string())
-}
-
 fn is_checkbox(node: &Node) -> bool {
-    tag(node) == "input" && attr(node, "type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox"))
+    tag(node) == "input" && node.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("checkbox"))
 }
 
 fn task_mark(checked: bool) -> &'static str {
@@ -237,19 +232,17 @@ fn task_mark(checked: bool) -> &'static str {
 }
 
 /// 箇条書きの先頭のチェックボックスは、`task_item` で書く。ほかは捨てる。
-fn checkbox(_: &dyn Handlers, _: Element) -> Option<HandlerResult> {
+fn checkbox(_: &dyn Handlers, _: &Element) -> Option<HandlerResult> {
     None
 }
 
 /// 箇条書きの項目。チェックボックスは部品のほか、属性だけで示すものもある（Google ドキュメントなど）。
-fn task_item(handlers: &dyn Handlers, element: Element) -> Option<HandlerResult> {
-    let checked = match own_checkbox(element.node) {
-        Some(input) => Some(attr(&input, "checked").is_some()),
-        None if attr(element.node, "role").as_deref() == Some("checkbox") => {
-            Some(attr(element.node, "aria-checked").as_deref() == Some("true"))
-        }
-        None => attr(element.node, "data-task").map(|t| !t.trim().is_empty()),
-    };
+fn task_item(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult> {
+    let is = |name: &str, value: &str| element.node.attr(name).is_some_and(|v| v == value);
+    let checked = own_checkbox(element.node).or_else(|| match is("role", "checkbox") {
+        true => Some(is("aria-checked", "true")),
+        false => element.node.attr("data-task").map(|t| !t.trim().is_empty()),
+    });
     let mut item = handlers.fallback(element)?;
     if let Some(checked) = checked {
         let lead = item.content.len() - item.content.trim_start().len();
@@ -259,12 +252,12 @@ fn task_item(handlers: &dyn Handlers, element: Element) -> Option<HandlerResult>
     Some(item)
 }
 
-/// 項目自身のチェックボックス。入れ子の項目のものは含めない。
-fn own_checkbox(node: &Node) -> Option<Rc<Node>> {
-    node.children.borrow().iter().find_map(|c| match tag(c) {
+/// 項目自身のチェックボックスに、印が付いているか。入れ子の項目のものは含めない。
+fn own_checkbox(node: &Node) -> Option<bool> {
+    node.children().iter().find_map(|c| match tag(&c) {
         "ul" | "ol" => None,
-        _ if is_checkbox(c) => Some(c.clone()),
-        _ => own_checkbox(c),
+        _ if is_checkbox(&c) => Some(c.attr("checked").is_some()),
+        _ => own_checkbox(&c),
     })
 }
 
@@ -272,15 +265,15 @@ fn own_checkbox(node: &Node) -> Option<Rc<Node>> {
 const MARKS: [&str; 3] = ["~~", "**", "*"];
 
 /// 書式を、タグだけでなく見た目の指定でも決める。Google ドキュメントは全体を細字の `<b>` で包む。
-fn emphasis(handlers: &dyn Handlers, element: Element) -> Option<HandlerResult> {
-    let inner = handlers.walk_children(element.node);
+fn emphasis(handlers: &dyn Handlers, element: &Element) -> Option<HandlerResult> {
+    let inner = handlers.walk_children(element.node, element.context);
     let text = inner.content.trim();
     let mut given = given(element.node);
     if text.is_empty() || text.contains("\n\n") || has_block(element.node) {
         return Some(inner);
     }
-    let mut node = element.node.clone();
-    while let Some(outer) = parent(&node) {
+    let mut above = element.node.parent();
+    while let Some(outer) = above {
         if ["pre", "code"].contains(&tag(&outer)) {
             return Some(inner);
         }
@@ -289,7 +282,7 @@ fn emphasis(handlers: &dyn Handlers, element: Element) -> Option<HandlerResult> 
         if outside.contains(&true) && !has_block(&outer) {
             given = std::array::from_fn(|n| given[n] && !outside[n]);
         }
-        node = outer;
+        above = outer.parent();
     }
     let marks: Vec<&str> = MARKS.into_iter().zip(given).filter_map(|(m, on)| on.then_some(m)).collect();
     let closing: String = marks.iter().rev().copied().collect();
@@ -300,13 +293,8 @@ fn emphasis(handlers: &dyn Handlers, element: Element) -> Option<HandlerResult> 
 
 /// この要素が付ける書式。順は `MARKS` と同じ。
 fn given(node: &Node) -> [bool; 3] {
-    let NodeData::Element { attrs, .. } = &node.data else { return [false; 3] };
-    let css: String = attrs
-        .borrow()
-        .iter()
-        .filter(|a| &*a.name.local == "style")
-        .flat_map(|a| a.value.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_ascii_lowercase()))
-        .collect();
+    let style = node.attr("style");
+    let css = style.as_deref().unwrap_or_default().replace(char::is_whitespace, "").to_ascii_lowercase();
     let value =
         |name: &str| css.split(';').filter_map(|d| d.strip_prefix(name)?.strip_prefix(':')).next_back();
     let tag = tag(node);
@@ -322,22 +310,15 @@ fn given(node: &Node) -> [bool; 3] {
     ]
 }
 
-fn tag(node: &Node) -> &str {
-    if let NodeData::Element { name, .. } = &node.data { &name.local } else { "" }
-}
-
-fn parent(node: &Node) -> Option<Rc<Node>> {
-    let up = node.parent.take();
-    let found = up.as_ref().and_then(|p| p.upgrade());
-    node.parent.set(up);
-    found
+fn tag<'a>(node: &'a Node) -> &'a str {
+    node.tag_name().unwrap_or_default()
 }
 
 /// 段落などを含むか。Markdown の強調は、段落をまたげない。
 fn has_block(node: &Node) -> bool {
     const BLOCKS: [&str; 14] =
         ["p", "div", "li", "ul", "ol", "table", "pre", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"];
-    node.children.borrow().iter().any(|c| BLOCKS.contains(&tag(c)) || has_block(c))
+    node.children().iter().any(|c| BLOCKS.contains(&tag(&c)) || has_block(&c))
 }
 
 #[cfg(test)]
@@ -369,6 +350,8 @@ mod tests {
         assert_eq!(paste_text(plain, Some("<p># 題</p><p>- a</p>"), false), plain);
         let bold = "これは **太字**";
         assert_eq!(paste_text(bold, Some("<p>これは **太字**</p>"), false), bold);
+        let struck = "これは ~~消した~~";
+        assert_eq!(paste_text(struck, Some("<p><b>これは</b> ~~消した~~</p>"), false), struck);
         assert_eq!(
             paste_text("- a", Some("<ul><li><b>a</b></li></ul>"), false),
             "- **a**",
