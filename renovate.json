@@ -1,0 +1,40 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "schedule:monthly"],
+  "timezone": "Asia/Tokyo",
+  "osvVulnerabilityAlerts": true,
+  "packageRules": [
+    {
+      "description": "Remind what CI does not do for Rust dependencies",
+      "matchManagers": ["cargo"],
+      "prBodyNotes": [
+        "CI does not run on macOS. Before merging, run `cargo test --locked` and open the app on a Mac.",
+        "Update the licence list too: `cargo metadata --format-version 1 | scripts/third-party.py > THIRD_PARTY.md`"
+      ]
+    },
+    {
+      "description": "Rune has no releases, and its crates must stay on one commit",
+      "matchDepNames": ["rune", "rune-fs-watch"],
+      "groupName": "rune"
+    },
+    {
+      "description": "htmd uses markup5ever_rcdom, so both must use the same version of it",
+      "matchDepNames": ["htmd", "markup5ever_rcdom"],
+      "groupName": "htmd"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions"
+    }
+  ],
+  "customManagers": [
+    {
+      "description": "Keep Rust in the Linux input check the same as rust-toolchain.toml",
+      "customType": "regex",
+      "managerFilePatterns": ["scripts/linux-ime/Dockerfile"],
+      "matchStrings": ["--default-toolchain (?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "rust",
+      "datasourceTemplate": "rust-version"
+    }
+  ]
+}
