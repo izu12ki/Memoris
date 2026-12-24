@@ -19,7 +19,7 @@ Developed and checked on macOS. On Linux, Japanese input was checked in a virtua
 
 | | Build | Tests | Used by hand | Japanese input |
 |---|---|---|---|---|
-| macOS (Apple silicon) | yes | yes | partly | Google Japanese Input |
+| macOS (Apple silicon) | yes | yes | yes | Google Japanese Input |
 | Linux (x86_64, arm64 container) | yes | yes | no | X11 with fcitx5 and ibus, Wayland with fcitx5 |
 | Windows (x86_64) | yes | yes | no | no |
 
