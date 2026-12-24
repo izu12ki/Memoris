@@ -148,6 +148,7 @@ fn banner(s: &State, notice: &Notice, dark: bool) -> El {
         Notice::ConfigNotSaved(e) => with(w.config_not_saved, e),
         Notice::PinFailed(e) => with(w.pin_failed, e),
         Notice::ImageFailed(e) => with(w.image_failed, e),
+        Notice::ImageNotCopied(e) => with(w.image_not_copied, e),
     };
     row()
         .key("notice")

@@ -28,6 +28,7 @@ pub enum Notice {
     ConfigNotSaved(String),
     PinFailed(String),
     ImageFailed(String),
+    ImageNotCopied(String),
 }
 
 pub struct State {
@@ -389,6 +390,7 @@ impl State {
         let mut redraw = self.follow_caret();
         redraw |= self.list_images();
         redraw |= self.images_arrived();
+        redraw |= self.finish_copying_image(tx);
         redraw |= self.take_update();
         redraw |= self.keep_in_sync(clock, tx);
         // 変換の確定は、知らせなしに起きることもある。

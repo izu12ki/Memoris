@@ -1774,6 +1774,33 @@ fn copied_gif_files_keep_moving() {
     assert!(ui.rt.state.shown_images().iter().all(rune::Image::is_animated));
 }
 
+/// 画面では縮めていても、元の大きさでコピーする。
+#[test]
+fn images_can_be_copied_from_the_note() {
+    let ui = Ui::with("![[a.png|30]]\n\n![[b.gif|40]]\n\n![[c.png]]\n\n下");
+    let big = rune::ClipboardImage::from_rgba(2000, 1000, &[200u8; 2000 * 1000 * 4]).unwrap();
+    fs::write(ui.notes().join("a.png"), big.png()).unwrap();
+    fs::write(ui.notes().join("b.gif"), GIF).unwrap();
+    // 大きさは読めるが、中身が壊れている。
+    fs::write(ui.notes().join("c.png"), &png().png()[..40]).unwrap();
+    let mut ui = ui.restart();
+    let clipboard = rune::clipboard::memory();
+    ui.rt.use_clipboard(&clipboard);
+    let copied = || clipboard.content().and_then(|c| c.image().map(rune::ClipboardImage::size));
+    let before = ui.text().to_owned();
+
+    ui.right_click("image-2");
+    ui.rt.resolve_popup(Some("copy-image")).unwrap();
+    ui.wait_until("失敗の知らせ", |ui| ui.shown().contains("画像をコピーできません"));
+    assert_eq!(copied(), None);
+
+    ui.pick("image-0", "copy-image");
+    ui.wait_until("PNG のコピー", |_| copied() == Some((2000, 1000)));
+    ui.pick("image-1", "copy-image");
+    ui.wait_until("GIF のコピー", |_| copied() == Some((1, 1)));
+    assert_eq!(ui.text(), before);
+}
+
 #[test]
 fn images_elsewhere_in_the_folder_are_found() {
     let ui = Ui::with("![[Far.png|20]]\n\n![](https://example.com/a.png)\n![[none.png]]\n下");
