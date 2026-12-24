@@ -43,7 +43,8 @@ for line in fetch(EMOJI).splitlines():
     if line.startswith("# group:"):
         group = groups.setdefault(line[8:].strip(), [])
     m = re.match(r"[0-9A-F ]+; fully-qualified\s+# (\S+) E[\d.]+ (.*)", line)
-    if m and "skin tone" not in m[2]:
+    # 右向きの人は、macOS の書体では左向きの絵の反転で、Rune が描けずに空白になる。
+    if m and "skin tone" not in m[2] and "facing right" not in m[2]:
         emoji = m[1]
         notes = [lang.get(emoji.replace("\ufe0f", "")) or lang[emoji] for lang in (en, ja)]
         names = [n["tts"][0] for n in notes]

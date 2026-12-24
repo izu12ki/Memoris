@@ -4,8 +4,8 @@ use super::state::State;
 use crate::i18n::Lang;
 use rune::tok::{self, type_};
 use rune::{
-    Align, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el, icon,
-    row, text, text_input,
+    Align, Color, El, GrowthSpec, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el,
+    icon, row, text, text_input,
 };
 use std::fs;
 use std::ops::Range;
@@ -309,7 +309,7 @@ pub(super) fn view(s: &State, picker: &Picker, window: f32, dark: bool) -> El {
         col().key(LIST).w_full().grow(1.0).min_h(0.0).px(PAD).scroll(ScrollSpec::default()).child(list);
     let mut status = row().w_full().h(40.0).px(PAD + 4.0).gap(10.0).center_y();
     if let Some((emoji, _)) = now {
-        status = status.child(text(emoji.glyph).font(TextStyle::new(22.0, 400.0))).child(
+        status = status.child(glyph(emoji, t.text)).child(
             text(emoji.name(s.lang))
                 .key("emoji-name")
                 .font(type_::LABEL)
@@ -364,9 +364,16 @@ fn emoji_row(s: &State, n: usize, dark: bool) -> El {
             .radius(6.0)
             .fill(if on { t.press } else { t.press.alpha(0.0) })
             .hover(t.hover)
-            .child(text(emoji.glyph).font(TextStyle::new(22.0, 400.0)).color(t.text))
+            .child(glyph(emoji, t.text))
             .on_press(move |s: &mut State| s.insert_emoji(emoji.glyph))
     }))
+}
+
+/// macOS では、キスとカップルの一部が 2 文字分の幅になる。絵は左の 1 文字分に収まるので、幅をそろえる。
+fn glyph(emoji: Emoji, color: Color) -> El {
+    const SIZE: f32 = 22.0;
+    let glyph = text(emoji.glyph).font(TextStyle::new(SIZE, 400.0)).color(color);
+    if cfg!(target_os = "macos") { row().w(SIZE).child(glyph) } else { glyph }
 }
 
 const fn tab(name: &'static str, body: &'static str) -> Icon {
@@ -430,6 +437,7 @@ mod tests {
         assert_eq!(picker.groups.len(), TABS.len());
         let lines = DATA.lines().filter(|l| *l != "=").count();
         assert_eq!(picker.shown.len(), lines);
+        assert!(!DATA.contains("\u{200d}➡"), "右向きの絵文字は、macOS で空白になる");
         assert!(lines > 1800 && picker.groups[1..].iter().all(|g| g.len() > 50));
     }
 

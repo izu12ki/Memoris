@@ -408,42 +408,24 @@
 🚶	person walking	歩く人	person walking|amble|gait|hike|man|pace|pedestrian|person|stride|stroll|walk|walking|歩ク人|ウォーキング|ハイキング|ブラツク|人|大股|散歩|歩ク|歩行|歩行者
 🚶‍♂️	man walking	歩く男	man walking|amble|gait|hike|man|pace|pedestrian|stride|stroll|walk|walking|歩ク男|ウォーキング|歩行|歩行者|男性
 🚶‍♀️	woman walking	歩く女	woman walking|amble|gait|hike|man|pace|pedestrian|stride|stroll|walk|walking|woman|歩ク女|ウォーキング|ハイキング|女性|散歩|歩ク|歩行|歩行者
-🚶‍➡️	person walking: facing right	歩く人: 右向き	person walking: facing right|amble|facing|gait|hike|man|pace|pedestrian|person|right|stride|stroll|walk|walking|歩ク人: 右向キ|ウォーキング|ハイキング|ブラツク|人|右向キ|大股|散歩|歩ク|歩行|歩行者
-🚶‍♀️‍➡️	woman walking: facing right	歩く女: 右向き	woman walking: facing right|amble|facing|gait|hike|man|pace|pedestrian|right|stride|stroll|walk|walking|woman|歩ク女: 右向キ|ウォーキング|ハイキング|右向キ|女性|散歩|歩ク|歩ク女|歩行|歩行者
-🚶‍♂️‍➡️	man walking: facing right	歩く男: 右向き	man walking: facing right|amble|facing|gait|hike|man|pace|pedestrian|right|stride|stroll|walk|walking|歩ク男: 右向キ|ウォーキング|右向キ|歩ク男|歩行|歩行者|男性
 🧍	person standing	立つ人	person standing|person|stand|standing|立ツ人|人|立ッテイル|起立
 🧍‍♂️	man standing	立つ男	man standing|man|stand|standing|立ツ男|男性|起立
 🧍‍♀️	woman standing	立つ女	woman standing|stand|standing|woman|立ツ女|女性|起立
 🧎	person kneeling	正座する人	person kneeling|kneel|kneeling|knees|person|正座スル人|ヒザマズク|人|座ル
 🧎‍♂️	man kneeling	正座する男性	man kneeling|kneel|kneeling|knees|man|正座スル男性|ヒザマズク|座ル|男性
 🧎‍♀️	woman kneeling	正座する女性	woman kneeling|kneel|kneeling|knees|woman|正座スル女性|ヒザマズク|女性|座ル
-🧎‍➡️	person kneeling: facing right	正座する人: 右向き	person kneeling: facing right|facing|kneel|kneeling|knees|person|right|正座スル人: 右向キ|ヒザマズク|人|右向キ|座ル|正座スル人
-🧎‍♀️‍➡️	woman kneeling: facing right	正座する女性: 右向き	woman kneeling: facing right|facing|kneel|kneeling|knees|right|woman|正座スル女性: 右向キ|ヒザマズク|右向キ|女性|座ル|正座スル女性
-🧎‍♂️‍➡️	man kneeling: facing right	正座する男性: 右向き	man kneeling: facing right|facing|kneel|kneeling|knees|man|right|正座スル男性: 右向キ|ヒザマズク|右向キ|座ル|正座スル男性|男性
 🧑‍🦯	person with white cane	杖をついた人	person with white cane|accessibility|blind|cane|person|probing|white|杖ヲツイタ人|アクセシビリティ|目|視覚|障ガイ
-🧑‍🦯‍➡️	person with white cane: facing right	杖をついた人: 右向き	person with white cane: facing right|accessibility|blind|cane|facing|person|probing|right|white|杖ヲツイタ人: 右向キ|アクセシビリティ|右向キ|杖ヲツイタ人|目|視覚|障ガイ
 👨‍🦯	man with white cane	杖をついた男性	man with white cane|accessibility|blind|cane|man|probing|white|杖ヲツイタ男性|アクセシビリティ|男性|白杖ヲツイタ男性|目|視覚|障ガイ
-👨‍🦯‍➡️	man with white cane: facing right	杖をついた男性: 右向き	man with white cane: facing right|accessibility|blind|cane|facing|man|probing|right|white|杖ヲツイタ男性: 右向キ|アクセシビリティ|右向キ|杖ヲツイタ男性|男性|白杖ヲツイタ男性|目|視覚|障ガイ
 👩‍🦯	woman with white cane	杖をついた女性	woman with white cane|accessibility|blind|cane|probing|white|woman|杖ヲツイタ女性|アクセシビリティ|女性|白杖ヲツイタ女性|目|視覚|障ガイ
-👩‍🦯‍➡️	woman with white cane: facing right	杖をついた女性: 右向き	woman with white cane: facing right|accessibility|blind|cane|facing|probing|right|white|woman|杖ヲツイタ女性: 右向キ|アクセシビリティ|右向キ|女性|杖ヲツイタ女性|白杖ヲツイタ女性|目|視覚|障ガイ
 🧑‍🦼	person in motorized wheelchair	電動車椅子の人	person in motorized wheelchair|accessibility|motorized|person|wheelchair|電動車椅子ノ人|アクセシビリティ|車イス|障ガイ
-🧑‍🦼‍➡️	person in motorized wheelchair: facing right	電動車椅子の人: 右向き	person in motorized wheelchair: facing right|accessibility|facing|motorized|person|right|wheelchair|電動車椅子ノ人: 右向キ|アクセシビリティ|右向キ|車イス|障ガイ|電動車椅子ノ人
 👨‍🦼	man in motorized wheelchair	電動車椅子の男性	man in motorized wheelchair|accessibility|man|motorized|wheelchair|電動車椅子ノ男性|アクセシビリティ|男性|車イス|障ガイ
-👨‍🦼‍➡️	man in motorized wheelchair: facing right	電動車椅子の男性: 右向き	man in motorized wheelchair: facing right|accessibility|facing|man|motorized|right|wheelchair|電動車椅子ノ男性: 右向キ|アクセシビリティ|右向キ|男性|車イス|障ガイ|電動車椅子ノ男性
 👩‍🦼	woman in motorized wheelchair	電動車椅子の女性	woman in motorized wheelchair|accessibility|motorized|wheelchair|woman|電動車椅子ノ女性|アクセシビリティ|女性|車イス|障ガイ
-👩‍🦼‍➡️	woman in motorized wheelchair: facing right	電動車椅子の女性: 右向き	woman in motorized wheelchair: facing right|accessibility|facing|motorized|right|wheelchair|woman|電動車椅子ノ女性: 右向キ|アクセシビリティ|右向キ|女性|車イス|障ガイ|電動車椅子ノ女性
 🧑‍🦽	person in manual wheelchair	手動式車椅子の人	person in manual wheelchair|accessibility|manual|person|wheelchair|手動式車椅子ノ人|アクセシビリティ|車イス|障ガイ
-🧑‍🦽‍➡️	person in manual wheelchair: facing right	手動式車椅子の人: 右向き	person in manual wheelchair: facing right|accessibility|facing|manual|person|right|wheelchair|手動式車椅子ノ人: 右向キ|アクセシビリティ|右向キ|手動式車椅子ノ人|車イス|障ガイ
 👨‍🦽	man in manual wheelchair	手動式車椅子の男性	man in manual wheelchair|accessibility|man|manual|wheelchair|手動式車椅子ノ男性|アクセシビリティ|男性|車イス|障ガイ
-👨‍🦽‍➡️	man in manual wheelchair: facing right	手動式車椅子の男性: 右向き	man in manual wheelchair: facing right|accessibility|facing|man|manual|right|wheelchair|手動式車椅子ノ男性: 右向キ|アクセシビリティ|右向キ|手動式車椅子ノ男性|男性|車イス|障ガイ
 👩‍🦽	woman in manual wheelchair	手動式車椅子の女性	woman in manual wheelchair|accessibility|manual|wheelchair|woman|手動式車椅子ノ女性|アクセシビリティ|女性|車イス|障ガイ
-👩‍🦽‍➡️	woman in manual wheelchair: facing right	手動式車椅子の女性: 右向き	woman in manual wheelchair: facing right|accessibility|facing|manual|right|wheelchair|woman|手動式車椅子ノ女性: 右向キ|アクセシビリティ|右向キ|女性|手動式車椅子ノ女性|車イス|障ガイ
 🏃	person running	走る人	person running|fast|hurry|marathon|move|person|quick|race|racing|run|rush|speed|走ル人|ジョギング|マラソン|ランナー|ランニング|急グ|走ル|駆ケ足
 🏃‍♂️	man running	走る男	man running|fast|hurry|man|marathon|move|quick|race|racing|run|rush|speed|走ル男|ジョギング|マラソン|ランナー|ランニング|男性
 🏃‍♀️	woman running	走る女	woman running|fast|hurry|marathon|move|quick|race|racing|run|rush|speed|woman|走ル女|ジョギング|マラソン|ランナー|ランニング|女性|急グ|走ル|駆ケ足
-🏃‍➡️	person running: facing right	走る人: 右向き	person running: facing right|facing|fast|hurry|marathon|move|person|quick|race|racing|right|run|rush|speed|走ル人: 右向キ|ジョギング|マラソン|ランナー|ランニング|右向キ|急グ|走ル|走ル人|駆ケ足
-🏃‍♀️‍➡️	woman running: facing right	走る女: 右向き	woman running: facing right|facing|fast|hurry|marathon|move|quick|race|racing|right|run|rush|speed|woman|走ル女: 右向キ|ジョギング|マラソン|ランナー|ランニング|右向キ|女性|急グ|走ル|走ル女|駆ケ足
-🏃‍♂️‍➡️	man running: facing right	走る男: 右向き	man running: facing right|facing|fast|hurry|man|marathon|move|quick|race|racing|right|run|rush|speed|走ル男: 右向キ|ジョギング|マラソン|ランナー|ランニング|右向キ|男性|走ル男
 💃	woman dancing	踊る女	woman dancing|dance|dancer|dancing|elegant|festive|flair|flamenco|groove|let’s|salsa|tango|woman|踊ル女|サルサ|タンゴ|ダンサー|ダンス|フラメンコ|女|女性|踊リ子
 🕺	man dancing	踊る男	man dancing|dance|dancer|dancing|elegant|festive|flair|flamenco|groove|let’s|man|salsa|tango|踊ル男|サルサ|タンゴ|ダンサー|ダンス|フラメンコ|男|男性
 🕴️	person in suit levitating	浮いてるビジネスマン	person in suit levitating|business|levitating|person|suit|浮イテルビジネスマン|スーツ|ビジネスマン|男|男性|空中浮遊
