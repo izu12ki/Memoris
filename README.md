@@ -38,7 +38,7 @@ Both apps were measured on the same M2 Mac, one after the other, with the same n
 | Search of 1,000 notes, 6 MB in all | 0.2 s | 0.01–0.03 s |
 | App size | 26 MB | 551 MB |
 
-Obsidian searches faster because it keeps an index; Memoris reads the files on every search. Obsidian's memory and CPU are the total of all its processes, and its app holds code for both Intel and Apple silicon. A keystroke is timed up to the layout, not to the screen: Memoris in a test without a window, Obsidian inside its own window. To measure again, use `scripts/measure.sh` and `scripts/measure-obsidian.mjs`; the typing and search figures for Memoris come from `cargo test --release -- --ignored --nocapture`.
+Obsidian is faster at search; Memoris reads every file again on each search. Obsidian's memory and CPU are the total of all its processes, and its app holds code for both Intel and Apple silicon. A keystroke is timed up to the layout, not to the screen: Memoris in a test without a window, Obsidian inside its own window. To measure again, use `scripts/measure.sh` and `scripts/measure-obsidian.mjs`; the typing and search figures for Memoris come from `cargo test --release -- --ignored --nocapture`.
 
 ## Install
 
@@ -142,7 +142,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-After a release build, `scripts/measure.sh` checks launch time, memory, CPU and size against the limits under [Speed](#speed) on macOS. `scripts/linux-ime/run.sh` checks Japanese input on Linux with Docker.
+After a release build, `scripts/measure.sh` checks launch time, memory, CPU and size against the limits set in the script, on macOS. `scripts/linux-ime/run.sh` checks Japanese input on Linux with Docker.
 
 ### Add a language
 

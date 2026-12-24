@@ -38,7 +38,7 @@ Linux の X11 では、変換中の文字が本文内ではなく日本語入力
 | 1,000 件・計 6 MB のメモの検索 | 0.2 秒 | 0.01〜0.03 秒 |
 | アプリの大きさ | 26 MB | 551 MB |
 
-検索は、索引を持つ Obsidian のほうが速く、Memoris は検索のたびにファイルを読みます。Obsidian のメモリと CPU は全プロセスの合計で、アプリには Intel 用と Apple シリコン用の両方が入っています。1 文字の入力は、画面に出るまでではなく、配置が決まるまでの時間です。Memoris は窓を出さないテストで、Obsidian は実際の窓の中で測りました。測り直すには `scripts/measure.sh` と `scripts/measure-obsidian.mjs` を使います。Memoris の入力と検索の値は `cargo test --release -- --ignored --nocapture` で出ます。
+検索は Obsidian のほうが速く、Memoris は検索のたびに全部のファイルを読み直します。Obsidian のメモリと CPU は全プロセスの合計で、アプリには Intel 用と Apple シリコン用の両方が入っています。1 文字の入力は、画面に出るまでではなく、配置が決まるまでの時間です。Memoris は窓を出さないテストで、Obsidian は実際の窓の中で測りました。測り直すには `scripts/measure.sh` と `scripts/measure-obsidian.mjs` を使います。Memoris の入力と検索の値は `cargo test --release -- --ignored --nocapture` で出ます。
 
 ## 入手
 
@@ -142,7 +142,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-配布用ビルドのあとに `scripts/measure.sh` を動かすと、[速さ](#速さ)の上限のうち起動・メモリ・CPU・サイズを macOS で確かめられます。`scripts/linux-ime/run.sh` は、Docker の中の Linux で日本語入力を確かめます。
+配布用ビルドのあとに `scripts/measure.sh` を動かすと、起動・メモリ・CPU・サイズがスクリプトの中の上限に収まるかを macOS で確かめられます。`scripts/linux-ime/run.sh` は、Docker の中の Linux で日本語入力を確かめます。
 
 ### 言語を足す
 
