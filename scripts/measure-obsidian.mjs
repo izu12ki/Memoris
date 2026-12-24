@@ -1,0 +1,133 @@
+#!/usr/bin/env node
+// macOS で、Obsidian を README の「速さ」と同じ条件で測る。使い方: scripts/measure-obsidian.mjs [起動の回数]
+// 設定とメモは一時フォルダに置く。ふだん使っている Obsidian には触れず、起動したままでもよい。プラグインは標準のものだけ。
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const APP = "/Applications/Obsidian.app";
+const RUNS = Number(process.argv[2] ?? 10);
+const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "obsidian-")));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const median = (xs) => xs.toSorted((a, b) => a - b)[Math.floor((xs.length - 1) / 2)];
+const sh = (...a) => execFileSync(a[0], a.slice(1), { encoding: "utf8", maxBuffer: 1e8 });
+let app;
+
+/** 開くメモ `t.md` と、設定だけのある保管庫。 */
+function vault(name, note, more = () => {}) {
+  const [data, notes] = [path.join(tmp, name, "data"), path.join(tmp, name, "notes")];
+  fs.mkdirSync(data, { recursive: true });
+  fs.mkdirSync(path.join(notes, ".obsidian"), { recursive: true });
+  fs.writeFileSync(path.join(notes, "t.md"), note);
+  more(notes);
+  const leaf = { id: "b", type: "leaf", state: { type: "markdown", state: { file: "t.md", mode: "source", source: false } } };
+  const main = { id: "m", type: "split", direction: "vertical", children: [{ id: "a", type: "tabs", children: [leaf] }] };
+  fs.writeFileSync(path.join(notes, ".obsidian/workspace.json"), JSON.stringify({ main, active: "b" }));
+  const vaults = { "0123456789abcdef": { path: notes, ts: Date.now(), open: true } };
+  fs.writeFileSync(path.join(data, "obsidian.json"), JSON.stringify({ vaults, updateDisabled: true }));
+  // アプリの中で更新された版があれば、それを使う。
+  const own = path.join(os.homedir(), "Library/Application Support/obsidian");
+  const asar = fs.existsSync(own) ? fs.readdirSync(own).filter((f) => /^obsidian-[\d.]+\.asar$/.test(f)) : [];
+  for (const f of asar) fs.copyFileSync(path.join(own, f), path.join(data, f));
+  return data;
+}
+
+/** 起動して、メモの文字が画面に出るまで待つ。 */
+async function launch(data) {
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const from = performance.now();
+  app = spawn(`${APP}/Contents/MacOS/Obsidian`, [`--user-data-dir=${data}`, `--remote-debugging-port=${port}`], { stdio: "ignore" });
+  let page;
+  while (!page) {
+    if (performance.now() - from > 30000) throw new Error("Obsidian の画面が出ませんでした");
+    await sleep(5);
+    const all = await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json(), () => []);
+    page = all.find((t) => t.type === "page" && t.url.startsWith("app://"));
+  }
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((r, e) => ((ws.onopen = r), (ws.onerror = e)));
+  const waiting = new Map();
+  let id = 0;
+  ws.onmessage = (m) => {
+    const d = JSON.parse(m.data);
+    waiting.get(d.id)?.(d);
+  };
+  const run = async (expression) => {
+    const d = await new Promise((r) => {
+      waiting.set(++id, r);
+      ws.send(JSON.stringify({ id, method: "Runtime.evaluate", params: { expression, awaitPromise: true, returnByValue: true } }));
+    });
+    if (d.error || d.result.exceptionDetails) throw new Error(JSON.stringify(d.error ?? d.result.exceptionDetails));
+    return d.result.result.value;
+  };
+  // 文字が入ったあと、それを描いたコマの終わりまで。
+  const shown = () => run(`new Promise((done) => { const look = () => document.visibilityState === "visible" && document.querySelector(".cm-line")?.innerText.trim()
+    ? requestAnimationFrame(() => setTimeout(done)) : setTimeout(look, 4); look(); })`);
+  // 起動の途中で画面が読み直されることがある。
+  await shown().catch((e) => (/context was destroyed/.test(e.message) ? shown() : Promise.reject(e)));
+  return { took: (performance.now() - from) / 1000, run, close: () => ws.close() };
+}
+
+async function stop() {
+  const gone = () => !app || app.exitCode !== null || app.signalCode !== null;
+  if (!gone()) app.kill();
+  for (let n = 0; !gone(); n++) {
+    if (n === 100) app.kill("SIGKILL");
+    await sleep(50);
+  }
+}
+
+/** 起動した Obsidian の、すべてのプロセス。 */
+function pids() {
+  const all = sh("ps", "-Ao", "pid=,ppid=").trim().split("\n").map((l) => l.trim().split(/\s+/).map(Number));
+  const mine = [app.pid];
+  for (const p of mine) mine.push(...all.filter(([, parent]) => parent === p).map(([pid]) => pid));
+  return mine;
+}
+const cpu = () =>
+  sh("ps", "-o", "time=", "-p", pids().join(",")).trim().split("\n")
+    .reduce((sum, t) => sum + t.trim().split(":").reduce((s, n) => s * 60 + Number(n), 0), 0);
+
+try {
+  const small = vault("small", Array.from({ length: 100 }, (_, i) => `${i + 1} 行目は **太字** と [リンク](https://example.com) を含みます。\n`).join(""));
+  const times = [];
+  for (let n = 0; n < RUNS; n++) {
+    const o = await launch(small);
+    if (n === 0) console.log(await o.run("document.title"));
+    else times.push(o.took); // 1 回目は準備が入るので除く
+    o.close();
+    if (n < RUNS - 1) await sleep(500), await stop();
+  }
+  console.log(`起動からメモが出るまで: 中央値 ${median(times).toFixed(2)} 秒（${Math.min(...times).toFixed(2)}〜${Math.max(...times).toFixed(2)}）`);
+  await sleep(25000);
+  const [, size, unit] = sh("footprint", ...pids().flatMap((p) => ["-p", String(p)])).match(/Summary Footprint: ([\d.]+) (KB|MB|GB)/);
+  console.log(`待機中のメモリ: ${Math.round(size * { KB: 1 / 1024, MB: 1, GB: 1024 }[unit])} MB（全プロセス）`);
+  const before = cpu();
+  await sleep(10000);
+  console.log(`待機中の CPU（10 秒間）: ${(cpu() - before).toFixed(2)} 秒`);
+  await stop();
+
+  const line = "これは検索の速さを測るための文章です。English words too.\n";
+  const large = vault("large", "これは **太字** と [リンク](https://example.com) を含む行です。\n".repeat(1000), (notes) => {
+    for (let n = 0; n < 1000; n++) fs.writeFileSync(path.join(notes, `${n}.md`), line.repeat(80));
+  });
+  const o = await launch(large);
+  await sleep(10000); // 索引ができるのを待つ
+  // 文字を入れて、画面の配置が決まるまで。描く時間は含めない。
+  const typing = await o.run(`(async () => { const ms = []; const e = app.workspace.activeEditor.editor; e.focus(); e.setCursor(0, 0);
+    for (let i = 0; i < 40; i++) { const t = performance.now(); e.replaceSelection("あ"); document.body.offsetHeight;
+      ms.push(performance.now() - t); await new Promise((r) => setTimeout(r, 50)); } return ms; })()`);
+  console.log(`1,000 行の文章での 1 文字: 中央値 ${median(typing).toFixed(1)} ms、最大 ${Math.max(...typing).toFixed(1)} ms`);
+  const search = await o.run(`(async () => { app.internalPlugins.plugins["global-search"].instance.openGlobalSearch("");
+    const view = app.workspace.getLeavesOfType("search")[0].view; await new Promise((r) => setTimeout(r, 1000)); const ms = [];
+    for (const word of ["どこにもない", "見つからない", "ありません"]) { const t = performance.now(); view.setQuery(word); view.startSearch();
+      while (view.dom.working) await new Promise((r) => setTimeout(r, 1));
+      ms.push(performance.now() - t); await new Promise((r) => setTimeout(r, 1500)); } return ms; })()`);
+  console.log(`1,000 件・約 6 MB の検索: 中央値 ${median(search).toFixed(0)} ms、最大 ${Math.max(...search).toFixed(0)} ms`);
+  o.close();
+  console.log(`アプリ: ${(Number(sh("du", "-sk", APP).split("\t")[0]) * 1024 / 1e6).toFixed(0)} MB`);
+} finally {
+  await stop();
+  fs.rmSync(tmp, { recursive: true, force: true });
+}

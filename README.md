@@ -27,16 +27,18 @@ On Linux with X11, text being converted appears in the input method's window, no
 
 ## Speed
 
-Measured with `scripts/measure.sh` on an M2 Mac with a 100-line note.
+Both apps were measured on the same M2 Mac, one after the other, with the same notes. Each range is three runs. Obsidian is 1.16.2 with only its core plugins and a fresh profile.
 
-| | Measured | Limit |
+| | Memoris | Obsidian |
 |---|---|---|
-| Launch to window (median, after the first) | 0.26–0.37 s | 0.4 s |
-| Memory while idle | 29–39 MB | 50 MB |
-| CPU while idle, over 10 s | 0–0.02 s | 0.02 s |
-| One keystroke in a 1,000-line note (median) | 2.0 ms | 4 ms |
-| Search of 1,000 notes, 6 MB in all | 0.2 s | 0.5 s |
-| Executable | 25.9 MB | 30 MB |
+| Launch until the note shows (median, after the first) | 0.25–0.29 s | 0.87–0.94 s |
+| Memory while idle | 35 MB | 198–205 MB |
+| CPU while idle, over 10 s | 0.01–0.03 s | 0.20–0.24 s |
+| One keystroke in a 1,000-line note (median) | 1.9–2.3 ms | 2.4–6.2 ms |
+| Search of 1,000 notes, 6 MB in all | 0.2 s | 0.01–0.03 s |
+| App size | 26 MB | 551 MB |
+
+Obsidian searches faster because it keeps an index; Memoris reads the files on every search. Obsidian's memory and CPU are the total of all its processes, and its app holds code for both Intel and Apple silicon. A keystroke is timed up to the layout, not to the screen: Memoris in a test without a window, Obsidian inside its own window. To measure again, use `scripts/measure.sh` and `scripts/measure-obsidian.mjs`; the typing and search figures for Memoris come from `cargo test --release -- --ignored --nocapture`.
 
 ## Install
 
