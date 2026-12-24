@@ -867,6 +867,37 @@ fn titles_follow_saves_and_are_read_again_on_return() {
     assert!(ui.shown().contains("次の題"), "{}", ui.shown());
 }
 
+/// macOS では、「ダウンロード」などのファイルを読むだけで、許可を求める窓が出る。
+#[test]
+fn files_outside_the_folder_are_not_read_until_opened() {
+    let ui = Ui::with("中の題");
+    let far = ui.dir.path().join("far");
+    fs::create_dir(&far).unwrap();
+    let (a, b) = (far.join("外a.md"), far.join("外b.md"));
+    fs::write(&a, "題a").unwrap();
+    fs::write(&b, "題b").unwrap();
+    let cfg = ui.dir.path().join("cfg");
+    let list = |paths: &[&PathBuf]| paths.iter().map(|p| format!("{}\n", p.display())).collect::<String>();
+    fs::write(cfg.join("recent.txt"), list(&[&ui.note(), &a])).unwrap();
+    fs::write(cfg.join("pinned.txt"), list(&[&b])).unwrap();
+    let refocus = |ui: &mut Ui| {
+        ui.rt.window_focus(false);
+        ui.rt.window_focus(true);
+        ui.rt.frame(0.0);
+    };
+    let mut ui = ui.restart();
+    for _ in 0..2 {
+        let shown = ui.shown();
+        assert!(shown.contains("中の題") && shown.contains("外a") && shown.contains("外b"), "{shown}");
+        assert!(!shown.contains("題a") && !shown.contains("題b"), "{shown}");
+        refocus(&mut ui);
+    }
+    ui.open(&a);
+    ui.open(&ui.note());
+    refocus(&mut ui);
+    assert!(ui.shown().contains("題a"), "開いたあとは、題名を覚えている: {}", ui.shown());
+}
+
 #[test]
 fn rich_copy_leaves_out_front_matter() {
     let html = |text: &str| {

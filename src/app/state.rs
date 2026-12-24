@@ -263,19 +263,28 @@ impl State {
         self.list(self.pinned.iter().map(|(path, _)| path.clone()).collect());
     }
 
+    /// 一覧に題名を出すために、読んでよいファイルか。メモのフォルダの外は、開くまで読まない。
+    /// macOS では、「ダウンロード」などを読むだけで、許可を求める窓が出る。
+    fn may_read(&self, path: &Path) -> bool {
+        let open = self.doc.as_ref().is_some_and(|d| d.path == path);
+        open || self.config.folder.as_ref().is_some_and(|f| path.starts_with(f))
+    }
+
     /// 一覧を作り直す。読むのは、開いているメモと、まだ題名を知らないものだけ。
     fn list(&mut self, pinned: Vec<PathBuf>) {
         let open = self.doc.as_ref().map(|d| d.path.as_path());
         let mut known = std::mem::take(&mut self.titles);
         known.append(&mut self.pinned);
+        let read = |path: &Path| if self.may_read(path) { store::title(path) } else { store::name(path) };
         let mut titled = |path: PathBuf| {
             let known = known.iter_mut().find(|(p, _)| *p == path && Some(p.as_path()) != open);
-            let title = known.map_or_else(|| store::title(&path), |(_, title)| std::mem::take(title));
+            let title = known.map_or_else(|| read(&path), |(_, title)| std::mem::take(title));
             (path, title)
         };
-        self.pinned = pinned.into_iter().map(&mut titled).collect();
+        let pinned = pinned.into_iter().map(&mut titled).collect();
         let recent = self.recent.entries().iter().filter(|p| !self.pins.contains(p));
-        self.titles = recent.cloned().map(titled).collect();
+        let titles = recent.cloned().map(titled).collect();
+        (self.pinned, self.titles) = (pinned, titles);
     }
 
     /// 開閉し、次の起動のために覚える。覚えられなくても、開閉はできる。
@@ -303,13 +312,15 @@ impl State {
         self.images.forget();
         self.check_disk();
         // 題名だけを読み直す。戻るためのクリックが別のメモに当たらないよう、行は動かさない。
-        self.titles.retain(|(path, _)| !path.is_file());
         // `list` が覚えている題名は使わず、あるファイルは読み直す。
-        for (path, title) in &mut self.pinned {
-            if path.is_file() {
+        let (mut titles, mut pinned) = (std::mem::take(&mut self.titles), std::mem::take(&mut self.pinned));
+        titles.retain(|(path, _)| !path.is_file() || !self.may_read(path));
+        for (path, title) in &mut pinned {
+            if path.is_file() && self.may_read(path) {
                 *title = store::title(path);
             }
         }
+        (self.titles, self.pinned) = (titles, pinned);
         self.sync_list();
     }
 
@@ -629,6 +640,7 @@ mod tests {
     fn rows_do_not_move_on_return() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = State::start(dir.path().join("cfg"), &[]);
+        s.config.folder = Some(dir.path().to_owned());
         let paths = ["a.md", "b.md", "c.md"].map(|n| dir.path().join(n));
         for path in &paths {
             fs::write(path, "前").unwrap();
