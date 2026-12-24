@@ -3,11 +3,15 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:   # release.yml からも同じ検査を使う
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # デバッグ情報を省き、キャッシュの復元とリンクを速くする。
+  CARGO_PROFILE_DEV_DEBUG: 0
 jobs:
   test:
     strategy:
@@ -15,14 +19,18 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev
-      - run: rustup show   # rust-toolchain.toml の版を入れる
+      - run: rustup toolchain install   # rust-toolchain.toml の版を入れる
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
-      - run: cargo build --release --locked
+      # テスト用の依存を外した、配布版と同じ機能の組でビルドできるかを見る。
+      # 最適化したビルドは時間がかかるので、release.yml だけで行う。
+      - run: cargo build --locked

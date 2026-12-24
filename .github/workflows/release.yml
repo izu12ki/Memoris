@@ -5,6 +5,8 @@ on:
 permissions:
   contents: read
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
   build:
     strategy:
       matrix:
@@ -15,11 +17,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev
-      - run: rustup show   # rust-toolchain.toml の版を入れる
-      - run: cargo test --locked
+      - run: rustup toolchain install   # rust-toolchain.toml の版を入れる
       - run: cargo build --release --locked
       - if: runner.os == 'macOS'
         run: scripts/package-macos.sh
@@ -34,18 +35,18 @@ jobs:
           mkdir -p dist/memoris
           cp target/release/memoris LICENSE THIRD_PARTY.md README.md README.ja.md scripts/memoris.desktop assets/memoris.png dist/memoris
           tar -C dist -czf dist/memoris-linux-x86_64.tar.gz memoris
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.file }}
           path: dist/${{ matrix.file }}
           if-no-files-found: error
   draft:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with: { path: dist, merge-multiple: true }
       # 下書きのまま置く。公開は人が確かめてから行う。
       - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --generate-notes dist/*
