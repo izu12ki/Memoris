@@ -150,6 +150,29 @@ cargo fmt --check
 
 配布用ビルドのあとに `scripts/measure.sh` を動かすと、起動・メモリ・CPU・サイズがスクリプトの中の上限に収まるかを macOS で確かめられます。`scripts/linux-ime/run.sh` は、Docker の中の Linux で日本語入力を確かめます。
 
+### リリースする
+
+`v*` のタグを push すると、Linux と Windows のファイルが入ったリリースの下書きができます。macOS のファイルは、Apple silicon の Mac で作って足します。GitHub の Mac は空きが足りず、ジョブが始まらないことが多いためです。Memoris を終了してから、新しいタグを入れて実行してください。`RUSTFLAGS` は、ホームフォルダのパスをアプリに残さないための指定です。
+
+```bash
+TAG=v0.3.0
+git switch --detach "$TAG" &&
+  cargo clippy --locked --all-targets -- -D warnings &&
+  cargo test --locked &&
+  RUSTFLAGS="--remap-path-prefix=$HOME=/home" cargo build --release --locked &&
+  scripts/package-macos.sh &&
+  open dist/Memoris.app
+```
+
+アプリが開いて問題なく動いたら、下書きができるのを待って、ファイルを足します。
+
+```bash
+gh release upload "$TAG" dist/memoris-macos-arm64.zip
+git switch main
+```
+
+最後に、下書きから「Do not publish yet」の行を消して公開します。macOS のファイルがないと、`scripts/install.sh` でダウンロードできません。
+
 ### 言語を足す
 
 [src/i18n.rs](src/i18n.rs) の `Lang` と `Words` に足します。文言が抜けているとコンパイルできません。
