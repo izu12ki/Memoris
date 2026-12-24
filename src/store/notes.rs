@@ -38,6 +38,11 @@ pub fn title(path: &Path) -> String {
     title_of(std::str::from_utf8(&head[..valid]).unwrap_or_default(), path)
 }
 
+/// ファイルを読まずに出せる題名。
+pub fn name(path: &Path) -> String {
+    title_of("", path)
+}
+
 /// `text` は本文か、その先頭の部分。
 pub(super) fn title_of(text: &str, path: &Path) -> String {
     let text = text.trim_start_matches('\u{feff}');
