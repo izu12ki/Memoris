@@ -36,7 +36,7 @@ Both apps were measured on the same M2 Mac, one after the other, with the same n
 | CPU while idle, over 10 s | 0.01–0.03 s | 0.20–0.24 s |
 | One keystroke in a 1,000-line note (median) | 1.9–2.3 ms | 2.4–6.2 ms |
 | Search of 1,000 notes, 6 MB in all | 0.2 s | 0.01–0.03 s |
-| App size | 26 MB | 551 MB |
+| App size | 28 MB | 551 MB |
 
 Obsidian is faster at search; Memoris reads every file again on each search. Obsidian's memory and CPU are the total of all its processes, and its app holds code for both Intel and Apple silicon. A keystroke is timed up to the layout, not to the screen: Memoris in a test without a window, Obsidian inside its own window. To measure again, use `scripts/measure.sh` and `scripts/measure-obsidian.mjs`; the typing and search figures for Memoris come from `cargo test --release -- --ignored --nocapture`.
 

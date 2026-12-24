@@ -36,7 +36,7 @@ Linux の X11 では、変換中の文字が本文内ではなく日本語入力
 | 待機中の CPU（10 秒間） | 0.01〜0.03 秒 | 0.20〜0.24 秒 |
 | 1,000 行のメモでの 1 文字の入力（中央値） | 1.9〜2.3 ms | 2.4〜6.2 ms |
 | 1,000 件・計 6 MB のメモの検索 | 0.2 秒 | 0.01〜0.03 秒 |
-| アプリの大きさ | 26 MB | 551 MB |
+| アプリの大きさ | 28 MB | 551 MB |
 
 検索は Obsidian のほうが速く、Memoris は検索のたびに全部のファイルを読み直します。Obsidian のメモリと CPU は全プロセスの合計で、アプリには Intel 用と Apple シリコン用の両方が入っています。1 文字の入力は、画面に出るまでではなく、配置が決まるまでの時間です。Memoris は窓を出さないテストで、Obsidian は実際の窓の中で測りました。測り直すには `scripts/measure.sh` と `scripts/measure-obsidian.mjs` を使います。Memoris の入力と検索の値は `cargo test --release -- --ignored --nocapture` で出ます。
 
