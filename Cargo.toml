@@ -10,7 +10,7 @@ repository = "https://github.com/izu12ki/Memoris"
 description = "A resource-efficient, Obsidian-like Markdown editor built with Rust and Rune."
 
 [dependencies]
-rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164" }
+rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 dirs = "7"
 htmd = "0.8"
 # 今の日時を、OS の時間帯で知るためだけに使う。`tzdb-bundle-platform` は、時間帯の一覧を持たない Windows だけで入る。
@@ -23,13 +23,13 @@ toml_edit = "0.25"
 # `aat` は、国旗や「人＋♂」のような、いくつかの文字でできた絵文字を 1 つの絵にするのに要る。
 # ファイル選択は既定の構成に入っていないので、どの OS でも足す。
 [target.'cfg(target_os = "macos")'.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164", default-features = false, features = ["aat", "accessibility", "spellcheck", "text-edit", "text-full", "text-selection", "desktop-shell", "macos-standard-menus", "metal-backend", "metal-wgsl-compiler", "retained-paint", "partial-damage", "native-file-dialog", "png", "jpeg", "gif", "webp", "animated", "virtual-list"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["aat", "accessibility", "spellcheck", "text-edit", "text-full", "text-selection", "desktop-shell", "macos-standard-menus", "metal-backend", "metal-wgsl-compiler", "retained-paint", "partial-damage", "native-file-dialog", "png", "jpeg", "gif", "webp", "animated", "virtual-list"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164", features = ["native-file-dialog"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["native-file-dialog"] }
 
 [dev-dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 tempfile = "3"
 
 [profile.release]
