@@ -12,10 +12,10 @@ description = "A resource-efficient, Obsidian-like Markdown editor built with Ru
 [dependencies]
 rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "583410fb68aa635aab9d6f74bacb60fc9ee97164" }
 dirs = "7"
-htmd = "0.5"
+htmd = "0.8"
 # 今の日時を、OS の時間帯で知るためだけに使う。`tzdb-bundle-platform` は、時間帯の一覧を持たない Windows だけで入る。
 jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
-markup5ever_rcdom = "0.38"
+markup5ever_rcdom = "0.40"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 toml_edit = "0.25"
 
