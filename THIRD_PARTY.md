@@ -28,7 +28,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-## bitflags 2.13.2 (MIT OR Apache-2.0), bumpalo 3.20.4 (MIT OR Apache-2.0), cfg-if 1.0.5 (MIT OR Apache-2.0), equivalent 1.0.3 (Apache-2.0 OR MIT), fastrand 2.5.0 (Apache-2.0 OR MIT), hashbrown 0.17.2 (MIT OR Apache-2.0), html5ever 0.38.0 (MIT OR Apache-2.0), indexmap 2.15.0 (Apache-2.0 OR MIT), js-sys 0.3.107 (MIT OR Apache-2.0), lock_api 0.4.14 (MIT OR Apache-2.0), log 0.4.35 (MIT OR Apache-2.0), markup5ever 0.38.0 (MIT OR Apache-2.0), markup5ever_rcdom 0.38.0+unofficial (MIT OR Apache-2.0), parking_lot 0.12.5 (MIT OR Apache-2.0), parking_lot_core 0.9.12 (MIT OR Apache-2.0), scopeguard 1.2.0 (MIT OR Apache-2.0), smallvec 1.16.7 (MIT OR Apache-2.0), string_cache 0.9.0 (MIT OR Apache-2.0), tendril 0.5.1 (MIT OR Apache-2.0), unicase 2.10.0 (MIT OR Apache-2.0), wasm-bindgen 0.2.130 (MIT OR Apache-2.0), wasm-bindgen-macro 0.2.130 (MIT OR Apache-2.0), wasm-bindgen-macro-support 0.2.130 (MIT OR Apache-2.0), wasm-bindgen-shared 0.2.130 (MIT OR Apache-2.0), web-sys 0.3.107 (MIT OR Apache-2.0), web_atoms 0.2.6 (MIT OR Apache-2.0), xml5ever 0.38.0 (MIT OR Apache-2.0)
+## bitflags 2.13.2 (MIT OR Apache-2.0), bumpalo 3.20.4 (MIT OR Apache-2.0), cfg-if 1.0.5 (MIT OR Apache-2.0), equivalent 1.0.3 (Apache-2.0 OR MIT), hashbrown 0.17.2 (MIT OR Apache-2.0), html5ever 0.40.1 (MIT OR Apache-2.0), indexmap 2.15.0 (Apache-2.0 OR MIT), js-sys 0.3.107 (MIT OR Apache-2.0), lock_api 0.4.14 (MIT OR Apache-2.0), log 0.4.35 (MIT OR Apache-2.0), markup5ever 0.40.0 (MIT OR Apache-2.0), parking_lot 0.12.5 (MIT OR Apache-2.0), parking_lot_core 0.9.12 (MIT OR Apache-2.0), scopeguard 1.2.0 (MIT OR Apache-2.0), smallvec 1.16.7 (MIT OR Apache-2.0), string_cache 0.11.0 (MIT OR Apache-2.0), tendril 0.5.1 (MIT OR Apache-2.0), unicase 2.10.0 (MIT OR Apache-2.0), wasm-bindgen 0.2.130 (MIT OR Apache-2.0), wasm-bindgen-macro 0.2.130 (MIT OR Apache-2.0), wasm-bindgen-macro-support 0.2.130 (MIT OR Apache-2.0), wasm-bindgen-shared 0.2.130 (MIT OR Apache-2.0), web-sys 0.3.107 (MIT OR Apache-2.0), web_atoms 0.3.0 (MIT OR Apache-2.0)
 
 ````text
 Apache License
@@ -234,7 +234,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ````
 
-## fastrand 2.5.0 (Apache-2.0 OR MIT), pin-project-lite 0.2.19 (Apache-2.0 OR MIT), portable-atomic 1.15.0 (Apache-2.0 OR MIT), portable-atomic-util 0.2.8 (Apache-2.0 OR MIT), proc-macro2 1.0.107 (MIT OR Apache-2.0), quote 1.0.47 (MIT OR Apache-2.0), serde 1.0.230 (MIT OR Apache-2.0), serde_core 1.0.230 (MIT OR Apache-2.0), serde_derive 1.0.230 (MIT OR Apache-2.0), syn 2.0.119 (MIT OR Apache-2.0), syn 3.0.10 (MIT OR Apache-2.0), thiserror 2.0.21 (MIT OR Apache-2.0), thiserror-impl 2.0.21 (MIT OR Apache-2.0), unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0)
+## pin-project-lite 0.2.19 (Apache-2.0 OR MIT), portable-atomic 1.15.0 (Apache-2.0 OR MIT), portable-atomic-util 0.2.8 (Apache-2.0 OR MIT), proc-macro2 1.0.107 (MIT OR Apache-2.0), quote 1.0.47 (MIT OR Apache-2.0), serde 1.0.230 (MIT OR Apache-2.0), serde_core 1.0.230 (MIT OR Apache-2.0), serde_derive 1.0.230 (MIT OR Apache-2.0), syn 3.0.10 (MIT OR Apache-2.0), thiserror 2.0.21 (MIT OR Apache-2.0), thiserror-impl 2.0.21 (MIT OR Apache-2.0), unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0)
 
 ````text
 Permission is hereby granted, free of charge, to any
@@ -262,7 +262,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-## libc 0.2.192 (MIT OR Apache-2.0), proc-macro2 1.0.107 (MIT OR Apache-2.0), quote 1.0.47 (MIT OR Apache-2.0), serde 1.0.230 (MIT OR Apache-2.0), serde_core 1.0.230 (MIT OR Apache-2.0), serde_derive 1.0.230 (MIT OR Apache-2.0), syn 2.0.119 (MIT OR Apache-2.0), syn 3.0.10 (MIT OR Apache-2.0), thiserror 2.0.21 (MIT OR Apache-2.0), thiserror-impl 2.0.21 (MIT OR Apache-2.0), unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0)
+## libc 0.2.192 (MIT OR Apache-2.0), proc-macro2 1.0.107 (MIT OR Apache-2.0), quote 1.0.47 (MIT OR Apache-2.0), serde 1.0.230 (MIT OR Apache-2.0), serde_core 1.0.230 (MIT OR Apache-2.0), serde_derive 1.0.230 (MIT OR Apache-2.0), syn 3.0.10 (MIT OR Apache-2.0), thiserror 2.0.21 (MIT OR Apache-2.0), thiserror-impl 2.0.21 (MIT OR Apache-2.0), unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0)
 
 ````text
 Apache License
@@ -534,61 +534,6 @@ ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
 OTHER DEALINGS IN THE SOFTWARE.
 
 For more information, please refer to <http://unlicense.org/>
-````
-
-## html5ever 0.38.0 (MIT OR Apache-2.0), markup5ever 0.38.0 (MIT OR Apache-2.0), markup5ever_rcdom 0.38.0+unofficial (MIT OR Apache-2.0), web_atoms 0.2.6 (MIT OR Apache-2.0), xml5ever 0.38.0 (MIT OR Apache-2.0)
-
-````text
-Copyright (c) 2014 The html5ever Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-````
-
-## phf 0.13.1 (MIT), phf_generator 0.13.1 (MIT), phf_macros 0.13.1 (MIT), phf_shared 0.13.1 (MIT)
-
-````text
-The MIT License (MIT)
-
-Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the "Software"), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software is furnished to do so,
-subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
-FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
-COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ````
 
 ## pin-project-lite 0.2.19 (Apache-2.0 OR MIT), portable-atomic 1.15.0 (Apache-2.0 OR MIT), portable-atomic-util 0.2.8 (Apache-2.0 OR MIT), raw-window-handle 0.6.2 (MIT OR Apache-2.0 OR Zlib)
@@ -1240,6 +1185,36 @@ limitations under the License.
 ````text
 Copyright (c) 2016 Alex Crichton
 Copyright (c) 2017 The Tokio Authors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+````
+
+## html5ever 0.40.1 (MIT OR Apache-2.0), markup5ever 0.40.0 (MIT OR Apache-2.0), web_atoms 0.3.0 (MIT OR Apache-2.0)
+
+````text
+Copyright (c) 2014 The html5ever Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1930,7 +1905,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-## htmd 0.5.6 (Apache-2.0), siphasher 1.0.5 (MIT OR Apache-2.0)
+## htmd 0.8.1 (Apache-2.0), siphasher 1.0.5 (MIT OR Apache-2.0)
 
 ````text
 Apache License
@@ -2136,6 +2111,31 @@ Apache License
    limitations under the License.
 ````
 
+## phf 0.14.0 (MIT), phf_shared 0.14.0 (MIT)
+
+````text
+The MIT License (MIT)
+
+Copyright (c) 2014-2022 Steven Fackler, Yuki Okushi
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS
+FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+````
+
 ## pulldown-cmark 0.13.6 (MIT), pulldown-cmark-escape 0.11.0 (MIT)
 
 ````text
@@ -2330,6 +2330,25 @@ Permission is granted to anyone to use this software for any purpose, including 
 2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original software.
 
 3. This notice may not be removed or altered from any source distribution.
+````
+
+## ego-tree 0.11.1 (ISC)
+
+````text
+Copyright © 2016, June McEnroe <june@causal.agency>
+Copyright © 2024-2025, rust-scraper Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 ````
 
 ## equivalent 1.0.3 (Apache-2.0 OR MIT)
@@ -3169,7 +3188,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-## string_cache 0.9.0 (MIT OR Apache-2.0)
+## string_cache 0.11.0 (MIT OR Apache-2.0)
 
 ````text
 Copyright (c) 2012-2013 Mozilla Foundation
