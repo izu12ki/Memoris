@@ -9,7 +9,7 @@ use super::update::Updates;
 use super::watch::Watch;
 use crate::i18n::{Lang, Words};
 use crate::store::{self, Autosave, Config, DiskState, Document, OpenError, Pins, Recent, SaveOutcome};
-use chrono::{NaiveDate, NaiveDateTime};
+use jiff::civil::{Date, DateTime};
 use rune::{AppHandle, FileDialogOptions, TextEdit, Tx, Waker, WindowHandle};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -162,12 +162,12 @@ impl State {
         self.switch(|_| Document::open(path));
     }
 
-    pub fn open_today(&mut self, date: NaiveDate) {
+    pub fn open_today(&mut self, date: Date) {
         let Some(folder) = self.config.folder.clone() else { return };
         self.switch(|s| store::daily_note(&folder, &s.config.daily, date));
     }
 
-    pub fn new_note(&mut self, now: NaiveDateTime) {
+    pub fn new_note(&mut self, now: DateTime) {
         let Some(folder) = self.config.folder.clone() else { return };
         self.switch(|_| Ok(store::new_note(&folder, now)));
     }
@@ -617,8 +617,8 @@ impl State {
     }
 }
 
-pub(super) fn now() -> NaiveDateTime {
-    chrono::Local::now().naive_local()
+pub(super) fn now() -> DateTime {
+    jiff::ZonedDateTime::now().datetime()
 }
 
 #[cfg(test)]

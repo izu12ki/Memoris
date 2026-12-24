@@ -171,7 +171,7 @@ fn missing_folder_offers_to_choose_again() {
 fn today_and_new_have_shortcuts() {
     let mut ui = Ui::with("a");
     ui.command('d');
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let today = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
     assert_eq!(ui.open_file(), ui.notes().join("daily").join(format!("{today}.md")));
     assert_eq!(ui.text(), format!("# {today}\n\n"));
     ui.command('n');

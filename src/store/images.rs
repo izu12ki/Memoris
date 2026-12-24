@@ -1,5 +1,5 @@
 //! メモに貼る画像のファイル。
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -13,8 +13,8 @@ pub fn is_image(path: &Path) -> bool {
 }
 
 /// 貼り付けた画像を `folder` に置き、ファイル名を返す。名前の付け方は Obsidian に合わせる。
-pub fn save_image(folder: &Path, now: NaiveDateTime, png: &[u8]) -> io::Result<String> {
-    place(folder, &format!("Pasted image {}", now.format("%Y%m%d%H%M%S")), "png", png)
+pub fn save_image(folder: &Path, now: DateTime, png: &[u8]) -> io::Result<String> {
+    place(folder, &format!("Pasted image {}", now.strftime("%Y%m%d%H%M%S")), "png", png)
 }
 
 /// 画像のファイルを `folder` に写し、ファイル名を返す。もう `folder` にあれば、写さない。
@@ -155,7 +155,7 @@ mod tests {
     #[test]
     fn images_never_replace_a_file() {
         let dir = tempfile::tempdir().unwrap();
-        let now = chrono::NaiveDate::from_ymd_opt(2026, 12, 23).unwrap().and_hms_opt(1, 2, 3).unwrap();
+        let now = DateTime::constant(2026, 12, 23, 1, 2, 3, 0);
         assert_eq!(save_image(dir.path(), now, b"a").unwrap(), "Pasted image 20261223010203.png");
         assert_eq!(save_image(dir.path(), now, b"b").unwrap(), "Pasted image 20261223010203 1.png");
         assert_eq!(fs::read(dir.path().join("Pasted image 20261223010203.png")).unwrap(), b"a");

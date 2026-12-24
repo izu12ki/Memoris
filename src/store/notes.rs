@@ -1,6 +1,6 @@
 //! 新しいメモ、デイリーノート、一覧に出す題名、最近開いたファイル、ピン留め。
 use super::document::{Document, OpenError, free_path, replace};
-use chrono::{NaiveDate, NaiveDateTime};
+use jiff::civil::{Date, DateTime};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 const MOST_RECENT: usize = 20;
 
 /// 時刻を名前にした空のメモ。何か書かれるまでファイルは作らない。
-pub fn new_note(folder: &Path, now: NaiveDateTime) -> Document {
-    Document::unsaved(free_path(folder, &now.format("%Y-%m-%d %H%M%S").to_string(), None), String::new())
+pub fn new_note(folder: &Path, now: DateTime) -> Document {
+    Document::unsaved(free_path(folder, &now.strftime("%Y-%m-%d %H%M%S").to_string(), None), String::new())
 }
 
 /// その日のノート。なければ日付の見出しを入れて作る。
-pub fn daily_note(folder: &Path, daily: &str, date: NaiveDate) -> Result<Document, OpenError> {
+pub fn daily_note(folder: &Path, daily: &str, date: Date) -> Result<Document, OpenError> {
     let path = folder.join(daily).join(format!("{date}.md"));
     let create = || -> io::Result<()> {
         fs::create_dir_all(folder.join(daily))?;
@@ -133,14 +133,14 @@ fn write_paths(file: &Path, paths: &[PathBuf]) -> io::Result<()> {
 mod tests {
     use super::*;
 
-    fn day(d: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 12, d).unwrap()
+    fn day(d: i8) -> Date {
+        Date::constant(2026, 12, d)
     }
 
     #[test]
     fn new_note_is_named_by_time_and_not_created() {
         let dir = tempfile::tempdir().unwrap();
-        let now = day(22).and_hms_opt(15, 30, 45).unwrap();
+        let now = day(22).at(15, 30, 45, 0);
         let doc = new_note(dir.path(), now);
         assert_eq!(doc.path, dir.path().join("2026-12-22 153045.md"));
         assert_eq!(doc.text, "");
