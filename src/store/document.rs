@@ -1,5 +1,5 @@
 //! 1 つのメモの読み書き。開いただけでは書き込まず、外での変更を上書きしない。
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
@@ -56,7 +56,7 @@ impl Document {
     }
 
     /// 手元に変更があるときだけ書く。外でも変わっていたら、両方を残す。
-    pub fn save(&mut self, now: NaiveDateTime) -> io::Result<SaveOutcome> {
+    pub fn save(&mut self, now: DateTime) -> io::Result<SaveOutcome> {
         if !self.is_dirty() {
             return Ok(SaveOutcome::Unchanged);
         }
@@ -131,9 +131,9 @@ impl Document {
         out
     }
 
-    fn write_conflict_copy(&self, bytes: &[u8], now: NaiveDateTime) -> io::Result<PathBuf> {
+    fn write_conflict_copy(&self, bytes: &[u8], now: DateTime) -> io::Result<PathBuf> {
         let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
-        let base = format!("{stem} ({} {})", self.conflict_label, now.format("%Y-%m-%d %H%M%S"));
+        let base = format!("{stem} ({} {})", self.conflict_label, now.strftime("%Y-%m-%d %H%M%S"));
         let copy = free_path(self.path.parent().unwrap_or(Path::new("")), &base, self.path.extension());
         fs::File::create_new(&copy)?.write_all(bytes)?;
         Ok(copy)
@@ -209,11 +209,10 @@ fn has_other_names(_: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
     use tempfile::TempDir;
 
-    fn now() -> NaiveDateTime {
-        NaiveDate::from_ymd_opt(2026, 12, 22).unwrap().and_hms_opt(15, 30, 45).unwrap()
+    fn now() -> DateTime {
+        DateTime::constant(2026, 12, 22, 15, 30, 45, 0)
     }
 
     fn file(bytes: impl AsRef<[u8]>) -> (TempDir, PathBuf) {

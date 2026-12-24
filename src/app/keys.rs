@@ -49,7 +49,7 @@ impl Command {
     }
 
     pub fn run(self, s: &mut State, tx: &mut Tx) {
-        let now = chrono::Local::now().naive_local();
+        let now = super::state::now();
         match self {
             Command::Today => s.open_today(now.date()),
             Command::New => s.new_note(now),
