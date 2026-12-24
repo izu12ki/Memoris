@@ -40,9 +40,15 @@ Linux の X11 では、変換中の文字が本文内ではなく日本語入力
 
 検索は Obsidian のほうが速く、Memoris は検索のたびに全部のファイルを読み直します。Obsidian のメモリと CPU は全プロセスの合計で、アプリには Intel 用と Apple シリコン用の両方が入っています。1 文字の入力は、画面に出るまでではなく、配置が決まるまでの時間です。Memoris は窓を出さないテストで、Obsidian は実際の窓の中で測りました。測り直すには `scripts/measure.sh` と `scripts/measure-obsidian.mjs` を使います。Memoris の入力と検索の値は `cargo test --release -- --ignored --nocapture` で出ます。
 
-## 入手
+## 入手と更新
 
-[最新のリリース](https://github.com/izu12ki/Memoris/releases/latest)から、お使いの OS のファイルをダウンロードしてください。[ビルド](#ビルド)もできます。配布物には署名していないため、最初に開くときに警告が出ます。
+Apple シリコンの Mac では、ターミナルで次を実行します。最新版が「アプリケーション」に入り、下に書いた警告も出ません。更新するときも同じコマンドです。メモと設定はそのまま残ります。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/izu12ki/Memoris/main/scripts/install.sh | sh
+```
+
+ほかの OS の場合や、手で入れる場合は、[最新のリリース](https://github.com/izu12ki/Memoris/releases/latest)から、お使いの OS のファイルをダウンロードしてください。[ビルド](#ビルド)もできます。配布物には署名していないため、最初に開くときに警告が出ます。
 
 - **macOS:** 一度開いてから、「システム設定」→「プライバシーとセキュリティ」で「このまま開く」を選びます。
 - **Windows:** 「詳細情報」→「実行」を選びます。

@@ -40,9 +40,15 @@ Both apps were measured on the same M2 Mac, one after the other, with the same n
 
 Obsidian is faster at search; Memoris reads every file again on each search. Obsidian's memory and CPU are the total of all its processes, and its app holds code for both Intel and Apple silicon. A keystroke is timed up to the layout, not to the screen: Memoris in a test without a window, Obsidian inside its own window. To measure again, use `scripts/measure.sh` and `scripts/measure-obsidian.mjs`; the typing and search figures for Memoris come from `cargo test --release -- --ignored --nocapture`.
 
-## Install
+## Install or update
 
-Download the file for your system from the [latest release](https://github.com/izu12ki/Memoris/releases/latest), or [build it](#build). Releases are not signed, so the system warns the first time:
+On a Mac with Apple silicon, run this in Terminal. It puts the latest version in Applications, without the warning described below. Run it again to update; your notes and settings stay as they are.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/izu12ki/Memoris/main/scripts/install.sh | sh
+```
+
+Or download the file for your system from the [latest release](https://github.com/izu12ki/Memoris/releases/latest), or [build it](#build). Releases are not signed, so the system warns the first time:
 
 - **macOS:** open the app once, then go to System Settings → Privacy & Security and choose Open Anyway.
 - **Windows:** choose More info → Run anyway.
