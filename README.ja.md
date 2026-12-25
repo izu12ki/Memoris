@@ -161,7 +161,7 @@ cargo fmt --check
 `v*` のタグを push すると、Linux と Windows のファイルが入ったリリースの下書きができます。macOS のファイルは、Apple silicon の Mac で作って足します。GitHub の Mac は空きが足りず、ジョブが始まらないことが多いためです。Memoris を終了してから、新しいタグを入れて実行してください。`RUSTFLAGS` は、ホームフォルダのパスをアプリに残さないための指定です。`--notarize` を付けると、アプリに署名して Apple の公証を受けるので、macOS では「開く」を選ぶだけで開けます。キーチェーンに Developer ID Application の証明書と、`notarytool store-credentials` で保存した `memoris-notary` が必要です。30 分で終わらなければ、あとで `scripts/package-macos.sh --resume` を実行します。
 
 ```bash
-TAG=v0.3.1
+TAG=v0.4.0
 git switch --detach "$TAG" &&
   cargo clippy --locked --all-targets -- -D warnings &&
   cargo test --locked &&

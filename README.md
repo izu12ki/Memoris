@@ -161,7 +161,7 @@ After a release build, `scripts/measure.sh` checks launch time, memory, CPU and 
 Pushing a `v*` tag makes a draft release with the Linux and Windows files. The macOS file is built on a Mac with Apple silicon, because GitHub often has no Mac free to run the job. Quit Memoris, then run this with the new tag. `RUSTFLAGS` keeps your home folder's path out of the app. `--notarize` signs the app and has Apple check it, so macOS only asks whether to open it; this needs a Developer ID Application certificate in the keychain and a `notarytool store-credentials` profile named `memoris-notary`. If Apple takes longer than 30 minutes, run `scripts/package-macos.sh --resume` later.
 
 ```bash
-TAG=v0.3.1
+TAG=v0.4.0
 git switch --detach "$TAG" &&
   cargo clippy --locked --all-targets -- -D warnings &&
   cargo test --locked &&
