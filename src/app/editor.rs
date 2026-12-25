@@ -1,13 +1,14 @@
 //! 入力欄。Markdown の見た目と、Enter・Tab・チェックの扱い。
 use super::images::picture;
+use super::settings::FLOAT;
 use super::state::State;
 use super::table::{Move, grid};
 use crate::markdown::{self, Edit, Glyph, Lead, Pairs, Style};
 use rune::text::content_widths;
 use rune::tok;
 use rune::{
-    ClipboardContent, Color, El, Family, InputCause, InputPress, Key, KeyEvent, LineFill, LineLayout, Mods,
-    Span, SpanStyle, TextEdit, TextHighlight, TextStyle, Tx, el, text_input,
+    ClipboardContent, Color, El, Family, FieldMenuContext, InputCause, InputPress, Key, KeyEvent, LineFill,
+    LineLayout, Mods, Span, SpanStyle, TextEdit, TextHighlight, TextStyle, Tx, el, text_input,
 };
 use std::collections::HashMap;
 use std::num::NonZeroU8;
@@ -160,7 +161,15 @@ pub fn editor(s: &State, dark: bool) -> El {
         .caret_blink(s.caret_blinks())
         .on_input_key(|s: &mut State, ev, _: &mut Tx| s.edit_key(ev))
         .on_input_press(|s: &mut State, press, tx: &mut Tx| s.press(press, tx))
-        .on_input_paste(|s: &mut State, content, _: &mut Tx| s.paste(content));
+        .on_input_paste(|s: &mut State, content, _: &mut Tx| s.paste(content))
+        .field_menu(
+            |s: &mut State, _: &FieldMenuContext, menu| menu.separator().item(s.float_item()),
+            |s: &mut State, id, _: &FieldMenuContext, tx: &mut Tx| {
+                if id == FLOAT {
+                    s.toggle_float(tx);
+                }
+            },
+        );
     for at in styled.rules {
         // 行の下端に置き、行の中央まで持ち上げる。
         let line = el().w_full().h(1.0).fill(t.text.alpha(0.18)).offset(0.0, -body.line_height / 2.0);

@@ -57,7 +57,7 @@ Or download the file for your system from the [latest release](https://github.co
 
 ## Keys
 
-On Linux and Windows, use Ctrl in place of ⌘, and Ctrl+H for ⌥⌘F.
+On Linux and Windows, use Ctrl in place of ⌘, and Ctrl+H for ⌥⌘F. Keeping the window above other apps (⇧⌘T) does not work on Wayland.
 
 | Key | Action |
 |---|---|
@@ -69,6 +69,7 @@ On Linux and Windows, use Ctrl in place of ⌘, and Ctrl+H for ⌥⌘F.
 | ⌥⌘F | Replace in this note (⌘Enter to replace all) |
 | ⇧⌘F | Search all notes (Esc to leave) |
 | ⌘\ | Show or hide the sidebar |
+| ⇧⌘T | Keep the window above other apps, or stop |
 | ⌘A | Select the text below the `# title`; press again to include the title |
 | ⌘B / ⌘I | Bold / italic |
 | ⌘E | Pick an emoji |

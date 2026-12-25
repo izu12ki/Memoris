@@ -15,6 +15,7 @@ pub enum Command {
     Bold,
     Italic,
     ToggleSidebar,
+    FloatOnTop,
     Search,
     Find,
     FindNext,
@@ -27,8 +28,8 @@ pub enum Command {
 impl Command {
     fn of(ev: &KeyEvent) -> Option<Command> {
         use Command::{
-            Bold, CopyRich, Emoji, Find, FindNext, FindPrevious, Italic, New, Open, PastePlain, Replace,
-            Search, Settings, Shortcuts, Today, ToggleSidebar,
+            Bold, CopyRich, Emoji, Find, FindNext, FindPrevious, FloatOnTop, Italic, New, Open, PastePlain,
+            Replace, Search, Settings, Shortcuts, Today, ToggleSidebar,
         };
         let plain = [
             ('d', Today),
@@ -45,7 +46,8 @@ impl Command {
             // 日本語配列では、同じ場所のキーが ¥ になる。
             ('¥', ToggleSidebar),
         ];
-        let shifted = [('c', CopyRich), ('v', PastePlain), ('f', Search), ('g', FindPrevious)];
+        let shifted =
+            [('c', CopyRich), ('v', PastePlain), ('f', Search), ('g', FindPrevious), ('t', FloatOnTop)];
         // macOS の ⌘H はアプリを隠すキーなので、置換は ⌥⌘F にする。
         let replaces = if cfg!(target_os = "macos") {
             ev.is_command('f') && ev.mods.alt && !ev.mods.shift
@@ -76,6 +78,7 @@ impl Command {
             Command::Bold => s.wrap("**"),
             Command::Italic => s.wrap("*"),
             Command::ToggleSidebar => s.toggle_sidebar(),
+            Command::FloatOnTop => s.toggle_float(tx),
             Command::Search => s.start_search(),
             Command::Find => s.start_within(),
             Command::Replace => s.start_replacing(),
@@ -117,7 +120,7 @@ pub fn capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// macOS のメニュー。キーは `capture` が先に受けるので、ここでは表示が主になる。
-pub fn menus(lang: Lang) -> Vec<MenuItem<State>> {
+pub fn menus(lang: Lang, floating: bool) -> Vec<MenuItem<State>> {
     if !cfg!(target_os = "macos") {
         return vec![];
     }
@@ -147,5 +150,9 @@ pub fn menus(lang: Lang) -> Vec<MenuItem<State>> {
         item(w.menu_format, w.copy_rich, "mod+shift+c", |s, tx| Command::CopyRich.run(s, tx)),
         item(w.menu_format, w.paste_plain, "mod+shift+v", |s, tx| Command::PastePlain.run(s, tx)),
         item(w.menu_format, w.emoji, "mod+e", |s, tx| Command::Emoji.run(s, tx)),
+        // OS が用意する「ウインドウ」メニューの、「閉じる」の次に置く。
+        item("Window", w.float_on_top, "mod+shift+t", |s, tx| Command::FloatOnTop.run(s, tx))
+            .after("performClose:")
+            .checked(floating),
     ]
 }

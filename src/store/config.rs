@@ -55,6 +55,8 @@ pub struct Config {
     pub indent_with_tabs: bool,
     /// タブ 1 つを、空白いくつ分の幅で見せるか。
     pub indent_width: u8,
+    /// ほかのアプリを使っていても、手前に表示する。
+    pub float_on_top: bool,
 }
 
 impl Default for Config {
@@ -75,6 +77,7 @@ impl Default for Config {
             pair_markdown: true,
             indent_with_tabs: true,
             indent_width: 4,
+            float_on_top: false,
         }
     }
 }
@@ -128,6 +131,7 @@ impl Config {
             pair_markdown: on("pair_markdown", default.pair_markdown)?,
             indent_with_tabs: on("indent_with_tabs", default.indent_with_tabs)?,
             indent_width: number("indent_width", default.indent_width, INDENT_WIDTHS)?,
+            float_on_top: on("float_on_top", default.float_on_top)?,
         };
         let inside = |c| matches!(c, Component::Normal(_) | Component::CurDir);
         if !Path::new(&config.daily).components().all(inside) {
@@ -137,7 +141,7 @@ impl Config {
     }
 
     /// 画面で変えられる設定。None は、書かずに既定に任せるもの。
-    fn entries(&self) -> [(&'static str, Option<Value>); 13] {
+    fn entries(&self) -> [(&'static str, Option<Value>); 14] {
         let text = |v: &Option<String>| v.as_ref().map(Value::from);
         [
             ("language", text(&self.language)),
@@ -153,6 +157,7 @@ impl Config {
             ("pair_markdown", Some(self.pair_markdown.into())),
             ("indent_with_tabs", Some(self.indent_with_tabs.into())),
             ("indent_width", Some(i64::from(self.indent_width).into())),
+            ("float_on_top", Some(self.float_on_top.into())),
         ]
     }
 

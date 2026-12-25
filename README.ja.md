@@ -57,7 +57,7 @@ curl -fsSL https://raw.githubusercontent.com/izu12ki/Memoris/main/scripts/instal
 
 ## キー
 
-Linux と Windows では ⌘ を Ctrl に、⌥⌘F を Ctrl+H に読み替えてください。
+Linux と Windows では ⌘ を Ctrl に、⌥⌘F を Ctrl+H に読み替えてください。手前に表示する機能（⇧⌘T）は、Wayland では効きません。
 
 | キー | 動き |
 |---|---|
@@ -69,6 +69,7 @@ Linux と Windows では ⌘ を Ctrl に、⌥⌘F を Ctrl+H に読み替え�
 | ⌥⌘F | メモの中を置換（⌘Enter ですべて置換） |
 | ⇧⌘F | すべてのメモを検索（Esc で戻る） |
 | ⌘\ | サイドバーを開閉 |
+| ⇧⌘T | ほかのアプリより手前に表示 / 解除 |
 | ⌘A | `# 題名` を除いて全選択（もう一度押すと題名も含める） |
 | ⌘B / ⌘I | 太字 / 斜体 |
 | ⌘E | 絵文字を選ぶ |
