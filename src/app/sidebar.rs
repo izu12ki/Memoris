@@ -128,7 +128,11 @@ pub fn sidebar(s: &State, inset: f32, dark: bool) -> El {
 
 /// 新しい版があるときだけ出す。
 fn update_button(s: &State, dark: bool) -> Option<El> {
-    let Status::Found(version) = &s.updates.status else { return None };
+    let (Status::Found(version) | Status::Installing(version) | Status::NotInstalled(version)) =
+        &s.updates.status
+    else {
+        return None;
+    };
     let open = |s: &mut State, tx: &mut Tx| {
         s.settings_tab = Tab::General;
         s.open_settings(tx);

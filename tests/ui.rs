@@ -1,5 +1,5 @@
 //! 窓を出さずに、画面とキー入力を通して確かめる。
-use memoris::app::{self, Notice, State};
+use memoris::app::{self, Notice, Staged, State, Status};
 use memoris::store::{Config, Scheme};
 use rune::{App, AppSpec, ClipboardContent, Env, Ime, Key, KeyEvent, Mods, Runtime};
 use std::fs;
@@ -2183,6 +2183,76 @@ fn settings_apply_at_once_and_are_saved() {
     assert_eq!(saved.indent_width, 3);
     assert_eq!(saved, ui.rt.state.config);
     assert!(saved.folder.is_some(), "ほかの設定は残す");
+}
+
+#[test]
+fn a_new_version_offers_an_update_only_where_it_can_be_installed() {
+    let mut ui = settings("a");
+    ui.rt.update(|s, _| {
+        s.updates.repository = "https://example.invalid/r".into();
+        s.updates.status = Status::Found("9.0.0".into());
+    });
+    ui.rt.frame(0.0);
+    assert!(!ui.has("install") && ui.shown().contains("ダウンロード"), "{}", ui.shown());
+
+    ui.rt.update(|s, _| s.updates.target = Some("/Applications/Memoris.app".into()));
+    ui.rt.frame(0.0);
+    assert!(ui.has("install") && ui.shown().contains("変更履歴"));
+
+    // 届かない公開先なので、押しても入れ替わらない。
+    let app = ui.dir.path().join("Memoris.app");
+    ui.rt.update(|s, _| s.updates.target = Some(app));
+    ui.click("install");
+    assert!(matches!(ui.rt.state.updates.status, Status::Installing(_)));
+
+    ui.rt.update(|s, _| s.updates.status = Status::Installing("9.0.0".into()));
+    ui.rt.frame(0.0);
+    assert!(!ui.has("install") && !ui.has("check-now"), "更新中は二重に押せない");
+
+    ui.rt.update(|s, _| s.updates.status = Status::NotInstalled("9.0.0".into()));
+    ui.rt.frame(0.0);
+    assert!(!ui.has("install") && ui.has("releases"), "手で入れる道を残す");
+}
+
+/// 新しい版の用意ができた状態。返すのは、今のアプリの中のファイル。
+fn ready_to_update(ui: &mut Ui) -> PathBuf {
+    let (work, app) = (ui.dir.path().join("work"), ui.dir.path().join("Memoris.app"));
+    for (folder, version) in [(&app, "old"), (&work.join("Memoris.app"), "new")] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("version"), version).unwrap();
+    }
+    let staged = Staged { work, app: app.clone() };
+    ui.rt.update(|s, _| {
+        s.updates.status = Status::Installing("9.0.0".into());
+        s.updates.staged = Some(staged);
+    });
+    app.join("version")
+}
+
+#[test]
+fn updating_saves_the_note_and_then_swaps_the_app() {
+    let mut ui = Ui::with("a");
+    ui.typed("b");
+    let version = ready_to_update(&mut ui);
+    ui.rt.request_quit(rune::QuitReason::Update);
+    assert!(ui.rt.quitted());
+    assert_eq!(ui.on_disk(), "ab");
+    assert_eq!(fs::read_to_string(version).unwrap(), "new");
+}
+
+#[test]
+fn going_back_to_an_unsaved_note_cancels_the_update() {
+    let mut ui = Ui::with("a");
+    fs::remove_dir_all(ui.notes()).unwrap();
+    ui.typed("b");
+    let version = ready_to_update(&mut ui);
+    ui.rt.request_quit(rune::QuitReason::Update);
+    ui.rt.frame(0.0);
+    ui.click("go-back");
+    assert!(!ui.rt.quitted() && ui.text() == "ab");
+    assert_eq!(fs::read_to_string(version).unwrap(), "old");
+    assert_eq!(ui.rt.state.updates.status, Status::Found("9.0.0".into()));
+    assert!(!ui.dir.path().join("work").exists());
 }
 
 #[test]

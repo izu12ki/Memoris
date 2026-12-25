@@ -1,6 +1,8 @@
-//! 新しい版があるかの確認。知らせるだけで、入れ替えはしない。
+//! 新しい版があるかの確認と、頼まれたときの更新。
+use super::install::{self, Staged};
 use super::state::State;
-use rune::{Tx, Waker};
+use rune::{QuitReason, Tx, Waker};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -21,6 +23,16 @@ pub enum Status {
     /// 新しい版の番号。
     Found(String),
     Failed,
+    /// この版をダウンロードしている。終わると、開き直す。
+    Installing(String),
+    /// この版に入れ替えられなかった。手で入れてもらう。
+    NotInstalled(String),
+}
+
+/// 裏での仕事の答え。
+enum Answer {
+    Status(Status),
+    Ready(Staged),
 }
 
 #[derive(Default)]
@@ -28,7 +40,11 @@ pub struct Updates {
     /// 空なら確かめない。テストでも空のままにする。
     pub repository: String,
     pub status: Status,
-    answer: Arc<Mutex<Option<Status>>>,
+    /// 入れ替えるアプリ。None なら、ダウンロードのページを開くだけにする。
+    pub target: Option<PathBuf>,
+    /// 終了するときに入れ替える、新しい版。
+    pub staged: Option<Staged>,
+    answer: Arc<Mutex<Option<Answer>>>,
     waker: Option<Waker>,
 }
 
@@ -38,26 +54,59 @@ impl Updates {
     }
 
     pub(super) fn check(&mut self, wait: Duration) {
-        if self.repository.is_empty() || self.status == Status::Checking {
+        if self.repository.is_empty() || self.is_busy() {
             return;
         }
         self.status = Status::Checking;
-        let (url, answer, waker) = (self.repository.clone(), self.answer.clone(), self.waker.clone());
-        thread::spawn(move || {
+        let url = self.repository.clone();
+        self.work(move || {
             thread::sleep(wait);
-            let status = ask(&url);
-            *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
+            Answer::Status(ask(&url))
+        });
+    }
+
+    fn is_busy(&self) -> bool {
+        matches!(self.status, Status::Checking | Status::Installing(_))
+    }
+
+    /// 裏で行い、答えを `take_update` に渡す。
+    fn work(&self, job: impl FnOnce() -> Answer + Send + 'static) {
+        let (answer, waker) = (self.answer.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let done = job();
+            *answer.lock().unwrap_or_else(|e| e.into_inner()) = Some(done);
             if let Some(wake) = waker {
                 wake();
             }
         });
     }
 
-    fn take_answer(&mut self) -> bool {
-        let answer = self.answer.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let arrived = answer.is_some();
-        self.status = answer.unwrap_or(std::mem::take(&mut self.status));
-        arrived
+    /// 見つけた版をダウンロードする。
+    pub(super) fn install(&mut self) {
+        let (Status::Found(version), Some(app)) = (&self.status, &self.target) else { return };
+        let (url, version, app) = (self.repository.clone(), version.clone(), app.clone());
+        self.status = Status::Installing(version.clone());
+        self.work(move || match install::fetch(&url, &version, &app) {
+            Some(staged) => Answer::Ready(staged),
+            None => Answer::Status(Status::NotInstalled(version)),
+        });
+    }
+
+    /// 終了をやめたので、入れ替えもやめる。
+    pub(super) fn give_up(&mut self) {
+        if let Some(staged) = self.staged.take() {
+            staged.discard();
+            if let Status::Installing(version) = &self.status {
+                self.status = Status::Found(version.clone());
+            }
+        }
+    }
+
+    /// 終了する直前に入れ替える。できなければ、元の版のまま開き直す。
+    pub(super) fn put_in_place(&mut self) {
+        if let Some(staged) = self.staged.take() {
+            let _ = staged.put_in_place();
+        }
     }
 }
 
@@ -112,14 +161,24 @@ impl State {
         }
     }
 
-    pub(super) fn take_update(&mut self) -> bool {
-        self.updates.take_answer()
+    pub(super) fn take_update(&mut self, tx: &mut Tx) -> bool {
+        let answer = self.updates.answer.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match answer {
+            Some(Answer::Status(status)) => self.updates.status = status,
+            Some(Answer::Ready(staged)) => {
+                self.updates.staged = Some(staged);
+                // 保存できない内容があれば、ふつうの終了と同じく先に確かめる。
+                tx.request_relaunch_with_reason(QuitReason::Update);
+            }
+            None => return false,
+        }
+        true
     }
 
     /// 変更履歴とダウンロードのページを、ブラウザで開く。
     pub(super) fn open_releases(&mut self, tx: &mut Tx) {
         let page = match &self.updates.status {
-            Status::Found(version) => format!("/tag/v{version}"),
+            Status::Found(version) | Status::NotInstalled(version) => format!("/tag/v{version}"),
             _ => String::new(),
         };
         // 開けなくても、編集には影響しない。

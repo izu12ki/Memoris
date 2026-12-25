@@ -408,7 +408,7 @@ impl State {
         redraw |= self.list_images();
         redraw |= self.images_arrived();
         redraw |= self.finish_copying_image(tx);
-        redraw |= self.take_update();
+        redraw |= self.take_update(tx);
         redraw |= self.keep_in_sync(clock, tx);
         // 変換の確定は、知らせなしに起きることもある。
         self.look(false);
@@ -521,6 +521,7 @@ impl State {
 
     pub fn keep_editing(&mut self, tx: &mut Tx) {
         self.quitting = false;
+        self.updates.give_up();
         tx.cancel_quit();
         self.focus_editor();
     }

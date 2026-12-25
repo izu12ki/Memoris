@@ -112,7 +112,7 @@ indent_with_tabs = true      # false indents with spaces
 indent_width = 4             # how many spaces wide a tab looks, 1 to 8
 ```
 
-The update check only tells you about a new version and links to its changelog and download. It is inactive in builds where `repository` in `Cargo.toml` is empty. It needs `curl`, which macOS and Windows include.
+The update check only asks GitHub whether there is a new version. On macOS, if Memoris is in Applications, choose Update in Settings to install it: Memoris downloads it, checks its signature, saves your note and reopens. Elsewhere the button opens the download page. The check is inactive in builds where `repository` in `Cargo.toml` is empty. It needs `curl`, which macOS and Windows include.
 
 Spellcheck uses the system's checker on macOS and Windows, and installed Hunspell dictionaries on Linux. Code, URLs and tags are skipped.
 
@@ -144,8 +144,6 @@ cargo build --release --locked &&
   open /Applications/Memoris.app
 ```
 
-The app is also zipped as `dist/memoris-macos-<arch>.zip`.
-
 ### Check
 
 ```bash
@@ -162,7 +160,7 @@ When the screen changes, run `scripts/site-media.py` to remake the videos and im
 
 ### Release
 
-Pushing a `v*` tag makes a draft release with the Linux and Windows files. The macOS file is built on a Mac with Apple silicon, because GitHub often has no Mac free to run the job. Quit Memoris, then run this with the new tag. `RUSTFLAGS` keeps your home folder's path out of the app. `--notarize` signs the app and has Apple check it, so macOS only asks whether to open it; this needs a Developer ID Application certificate in the keychain and a `notarytool store-credentials` profile named `memoris-notary`. If Apple takes longer than 30 minutes, run `scripts/package-macos.sh --resume` later.
+Pushing a `v*` tag makes a draft release with the Linux and Windows files. The macOS file is built on a Mac with Apple silicon, because GitHub often has no Mac free to run the job. Quit Memoris, then run this with the new tag. `RUSTFLAGS` keeps your home folder's path out of the app. `--notarize` signs the app and has Apple check it, so macOS only asks whether to open it, and makes the disk image. This needs a Developer ID Application certificate in the keychain, a `notarytool store-credentials` profile named `memoris-notary`, `rsvg-convert`, and permission for the terminal to control Finder. Apple checks the app and then the disk image; if either takes longer than 30 minutes, run `scripts/package-macos.sh --resume` later.
 
 ```bash
 TAG=v0.4.0
@@ -177,11 +175,11 @@ git switch --detach "$TAG" &&
 If the app opens and works, wait for the draft to appear, then add the file to it:
 
 ```bash
-gh release upload "$TAG" dist/memoris-macos-arm64.zip
+gh release upload "$TAG" dist/memoris-macos-arm64.dmg
 git switch main
 ```
 
-Then delete the "Do not publish yet" line from the draft and publish it. Without the macOS file, `scripts/install.sh` cannot download the app.
+Then delete the "Do not publish yet" line from the draft and publish it. Without the macOS file, neither the Update button nor `scripts/install.sh` can download the app.
 
 ### Add a language
 
