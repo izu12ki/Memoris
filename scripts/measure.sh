@@ -1,5 +1,6 @@
 #!/bin/bash
 # macOS で、起動時間・メモリ・待機中の CPU・サイズを測り、上限を超えたら 1 で終わる。
+# 結果は PR に貼ってもらうので、英語で出す（CONTRIBUTING.md）。
 # 使い方: cargo build --release && scripts/measure.sh [実行ファイル]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,7 +19,7 @@ launch() { # 窓が出るまでの秒数を $TOOK に入れる
   MEMORIS_CONFIG_DIR="$T/cfg" MEMORIS_TIMING=1 "$BIN" > "$T/out" 2>/dev/null & PID=$!
   for _ in $(seq 100); do grep -q '^ready' "$T/out" && break; sleep 0.05; done
   TOOK=$(awk -v a="$from" '/^ready/ { printf "%.3f", $2 - a }' "$T/out")
-  [ -n "$TOOK" ] || { echo "窓が出ませんでした"; exit 1; }
+  [ -n "$TOOK" ] || { echo "The window did not appear" >&2; exit 1; }
 }
 stop() { kill "$PID"; wait "$PID" 2>/dev/null || true; PID=; }
 cpu() { ps -o time= -p "$PID" | awk -F: '{ s = 0; for (i = 1; i <= NF; i++) s = s * 60 + $i; print s }'; }
@@ -36,10 +37,10 @@ stop
 
 FAIL=0
 check() { # 名前 値 上限 単位
-  if awk -v v="$2" -v m="$3" 'BEGIN { exit !(v <= m) }'; then echo "OK  $1: $2 $4（上限 $3）"; else echo "NG  $1: $2 $4（上限 $3）"; FAIL=1; fi
+  if awk -v v="$2" -v m="$3" 'BEGIN { exit !(v <= m) }'; then echo "OK  $1: $2 $4 (limit $3)"; else echo "NG  $1: $2 $4 (limit $3)"; FAIL=1; fi
 }
-check "起動から窓が出るまで" "$(sort -n "$T/times" | sed -n 5p)" 0.4 秒
-check "待機中のメモリ" "$MEM" 50 MB
-check "待機中の CPU（10 秒間）" "$(awk -v a="$A" -v b="$B" 'BEGIN { print b - a }')" 0.02 秒
-check "実行ファイル" "$(stat -f %z "$BIN" | awk '{ printf "%.1f", $1 / 1e6 }')" 30 MB
+check "Launch to window" "$(sort -n "$T/times" | sed -n 5p)" 0.4 s
+check "Idle memory" "$MEM" 50 MB
+check "Idle CPU over 10 s" "$(awk -v a="$A" -v b="$B" 'BEGIN { print b - a }')" 0.02 s
+check "Executable" "$(stat -f %z "$BIN" | awk '{ printf "%.1f", $1 / 1e6 }')" 30 MB
 exit $FAIL

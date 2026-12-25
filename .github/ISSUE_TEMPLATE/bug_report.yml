@@ -1,0 +1,32 @@
+name: Bug report
+description: Something does not work as it should / 不具合の報告
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include the steps that cause it, and what you expected instead. English or Japanese. / 手順と、本来どうなるはずかも書いてください。日本語でもかまいません。
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Memoris version
+      description: Shown in Settings. / 設定の画面に出ています。
+      placeholder: 0.5.0
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: On Linux, add the desktop and whether it is X11 or Wayland.
+      placeholder: macOS 27.2 / Windows 11 / Ubuntu 24.04, GNOME, Wayland
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Screenshots, a sample note, or your input method. Remove anything private first. / 個人的な内容は消してから載せてください。

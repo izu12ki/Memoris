@@ -1,0 +1,24 @@
+name: Feature request
+description: Something you would like Memoris to do / 機能の要望
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Memoris puts being lightweight first. Features that make launch, typing, memory or idle CPU worse are not accepted.
+        軽さを優先するので、起動、入力、メモリ、待機中の CPU が悪化する機能は採用しません。
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do?
+      description: English or Japanese. / 何をしたいのかを書いてください。日本語でもかまいません。
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How would you like it to work?
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it today?
