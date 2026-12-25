@@ -1,6 +1,7 @@
 //! 設定の窓。変えたものはすぐに効き、`config.toml` に残る。
 use super::editor::{MONO, SANS, css_family};
 use super::fonts::{self, Slot};
+use super::install;
 use super::keys::{self, Command};
 use super::sidebar::button;
 use super::state::{Notice, State};
@@ -270,14 +271,23 @@ fn general(s: &State, dark: bool) -> Vec<El> {
         Status::Latest => w.up_to_date.to_owned(),
         Status::Found(version) => format!("{} {version}", w.new_version),
         Status::Failed => w.check_failed.to_owned(),
+        Status::Installing(_) => w.updating.to_owned(),
+        Status::NotInstalled(_) => w.update_failed.to_owned(),
     };
     let mut buttons = row().gap(8.0);
     if published {
         let check =
             framed("check-now", w.check_now, dark).on_press(|s: &mut State| s.updates.check(Duration::ZERO));
-        let label = if matches!(s.updates.status, Status::Found(_)) { w.download } else { w.changelog };
-        let page = framed("releases", label, dark).on_press(|s: &mut State, tx: &mut Tx| s.open_releases(tx));
-        buttons = buttons.child(check).child(page);
+        let page = |label| {
+            framed("releases", label, dark).on_press(|s: &mut State, tx: &mut Tx| s.open_releases(tx))
+        };
+        let update = framed("install", w.update, dark).on_press(|s: &mut State| s.updates.install());
+        buttons = match &s.updates.status {
+            Status::Installing(_) => buttons,
+            Status::Found(_) if s.updates.target.is_some() => buttons.child(page(w.changelog)).child(update),
+            Status::Found(_) | Status::NotInstalled(_) => buttons.child(check).child(page(w.download)),
+            _ => buttons.child(check).child(page(w.changelog)),
+        };
     }
     let mut rows = vec![item(&format!("{} {VERSION}", w.version), &state, buttons, dark)];
     if published {
@@ -456,5 +466,6 @@ fn stepper(
 /// 公開先を知っている、本物の起動だけが確かめる。
 pub(super) fn with_updates(mut s: State) -> State {
     s.updates.repository = REPOSITORY.trim_end_matches('/').to_owned();
+    s.updates.target = install::target();
     s
 }

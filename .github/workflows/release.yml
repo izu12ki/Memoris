@@ -45,8 +45,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with: { path: dist, merge-multiple: true }
-      # 下書きのまま置く。macOS の zip は手元の Mac で作って足す（README の「リリースする」）。
+      # 下書きのまま置く。macOS の dmg は手元の Mac で作って足す（README の「リリースする」）。
       # 公開は人が確かめてから行う。
-      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --notes "**Do not publish yet:** add \`memoris-macos-arm64.zip\`, then delete this line." --generate-notes dist/*
+      - run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" --notes "**Do not publish yet:** add \`memoris-macos-arm64.dmg\`, then delete this line." --generate-notes dist/*
         env:
           GH_TOKEN: ${{ github.token }}

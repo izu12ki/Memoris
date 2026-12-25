@@ -112,7 +112,7 @@ indent_with_tabs = true      # false なら空白で字下げ
 indent_width = 4             # タブ 1 つを空白いくつ分の幅で見せるか（1〜8）
 ```
 
-更新の確認は、新しい版があることを知らせ、変更履歴とダウンロードのページを開けるようにするだけです。`Cargo.toml` の `repository` が空のビルドでは動きません。確認には `curl` を使います。macOS と Windows には最初から入っています。
+更新の確認では、GitHub に新しい版があるかだけを調べます。macOS で「アプリケーション」に入れてある場合は、設定の「更新」を押すと、ダウンロードして署名を確かめ、メモを保存してから、新しい版で開き直します。それ以外の場合は、ダウンロードのページを開きます。`Cargo.toml` の `repository` が空のビルドでは動きません。確認には `curl` を使います。macOS と Windows には最初から入っています。
 
 スペルチェックは、macOS と Windows では OS の機能を、Linux では入っている Hunspell の辞書を使います。コード、URL、タグは調べません。
 
@@ -144,8 +144,6 @@ cargo build --release --locked &&
   open /Applications/Memoris.app
 ```
 
-配布用の `dist/memoris-macos-<arch>.zip` も一緒にできます。
-
 ### 確かめる
 
 ```bash
@@ -162,7 +160,7 @@ cargo fmt --check
 
 ### リリースする
 
-`v*` のタグを push すると、Linux と Windows のファイルが入ったリリースの下書きができます。macOS のファイルは、Apple silicon の Mac で作って足します。GitHub の Mac は空きが足りず、ジョブが始まらないことが多いためです。Memoris を終了してから、新しいタグを入れて実行してください。`RUSTFLAGS` は、ホームフォルダのパスをアプリに残さないための指定です。`--notarize` を付けると、アプリに署名して Apple の公証を受けるので、macOS では「開く」を選ぶだけで開けます。キーチェーンに Developer ID Application の証明書と、`notarytool store-credentials` で保存した `memoris-notary` が必要です。30 分で終わらなければ、あとで `scripts/package-macos.sh --resume` を実行します。
+`v*` のタグを push すると、Linux と Windows のファイルが入ったリリースの下書きができます。macOS のファイルは、Apple silicon の Mac で作って足します。GitHub の Mac は空きが足りず、ジョブが始まらないことが多いためです。Memoris を終了してから、新しいタグを入れて実行してください。`RUSTFLAGS` は、ホームフォルダのパスをアプリに残さないための指定です。`--notarize` を付けると、アプリに署名して Apple の公証を受けるので、macOS では「開く」を選ぶだけで開けます。配布用の dmg も一緒にできます。キーチェーンの Developer ID Application の証明書、`notarytool store-credentials` で保存した `memoris-notary`、`rsvg-convert` と、ターミナルから Finder を操作する許可が必要です。公証はアプリと dmg の 2 回あり、どちらかが 30 分で終わらなければ、あとで `scripts/package-macos.sh --resume` を実行します。
 
 ```bash
 TAG=v0.4.0
@@ -177,11 +175,11 @@ git switch --detach "$TAG" &&
 アプリが開いて問題なく動いたら、下書きができるのを待って、ファイルを足します。
 
 ```bash
-gh release upload "$TAG" dist/memoris-macos-arm64.zip
+gh release upload "$TAG" dist/memoris-macos-arm64.dmg
 git switch main
 ```
 
-最後に、下書きから「Do not publish yet」の行を消して公開します。macOS のファイルがないと、`scripts/install.sh` でダウンロードできません。
+最後に、下書きから「Do not publish yet」の行を消して公開します。macOS のファイルがないと、「更新」のボタンでも `scripts/install.sh` でもダウンロードできません。
 
 ### 言語を足す
 

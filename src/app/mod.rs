@@ -4,6 +4,7 @@ mod emoji;
 mod find;
 mod fonts;
 mod images;
+mod install;
 mod keys;
 mod popup;
 pub mod settings;
@@ -15,6 +16,7 @@ mod view;
 mod watch;
 mod within;
 
+pub use install::Staged;
 pub use state::{Notice, State};
 pub use update::Status;
 
@@ -62,7 +64,10 @@ pub fn app(mut state: State) -> App<State> {
         })
         .on_quit_request(|s, _| if s.may_quit() { QuitResponse::Quit } else { QuitResponse::Defer })
         .on_close_request(|s, _| if s.may_quit() { CloseResponse::Close } else { CloseResponse::Defer })
-        .on_quit(|s, _| s.flush())
+        .on_quit(|s, _| {
+            s.flush();
+            s.updates.put_in_place();
+        })
         .on_close(|s, _| {
             s.flush();
             s.close_settings();
