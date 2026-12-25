@@ -139,11 +139,12 @@ pub fn editor(s: &State, dark: bool) -> El {
         .min_h(400.0)
         .color(t.text)
         .return_inserts_newline(true)
-        .spans(spans)
-        .strikes(strikes)
-        .line_fills(fills)
+        // Rune は、装飾を足すたびに全体を並べ直す。位置の対応を何度も作らせないよう、
+        // 隠すものと置き換えるものを最初に、いちばん多い `spans` を最後に渡す。
         .conceal(hidden)
         .replace_ranges(glyphs)
+        .strikes(strikes)
+        .line_fills(fills)
         .line_layouts(layouts)
         .span_styles(gaps)
         .text_highlights(marks)
@@ -184,7 +185,7 @@ pub fn editor(s: &State, dark: bool) -> El {
     for (at, block) in blocks {
         input = input.line_widget_auto(at, block);
     }
-    input
+    input.spans(spans)
 }
 
 /// メモの中の検索で見つかったところ。
