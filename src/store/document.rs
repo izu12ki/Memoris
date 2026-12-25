@@ -111,12 +111,8 @@ impl Document {
 
     /// ディスクの中身を今の内容にする。UTF-8 でなければ何も変えず false。
     fn adopt(&mut self, bytes: Vec<u8>) -> bool {
-        let bom = bytes.starts_with(BOM);
-        let Ok(raw) = std::str::from_utf8(&bytes[if bom { BOM.len() } else { 0 }..]) else { return false };
-        // 混ざった改行は直さない。触っていない行まで変わってしまう。
-        let pairs = raw.matches("\r\n").count();
-        let crlf = pairs > 0 && pairs == raw.matches('\n').count() && pairs == raw.matches('\r').count();
-        self.text = if crlf { raw.replace("\r\n", "\n") } else { raw.to_owned() };
+        let Some((text, crlf, bom)) = decode(&bytes) else { return false };
+        self.text = text;
         (self.crlf, self.bom, self.disk) = (crlf, bom, Some(bytes));
         true
     }
@@ -138,6 +134,16 @@ impl Document {
         fs::File::create_new(&copy)?.write_all(bytes)?;
         Ok(copy)
     }
+}
+
+/// ファイルの中身を本文に直す。すべて CRLF だったか、BOM があったかも返す。UTF-8 でなければ None。
+pub(super) fn decode(bytes: &[u8]) -> Option<(String, bool, bool)> {
+    let bom = bytes.starts_with(BOM);
+    let raw = std::str::from_utf8(&bytes[if bom { BOM.len() } else { 0 }..]).ok()?;
+    // 混ざった改行は直さない。触っていない行まで変わってしまう。
+    let pairs = raw.matches("\r\n").count();
+    let crlf = pairs > 0 && pairs == raw.matches('\n').count() && pairs == raw.matches('\r').count();
+    Some((if crlf { raw.replace("\r\n", "\n") } else { raw.to_owned() }, crlf, bom))
 }
 
 /// リンクをたどった先。先のファイルが消えていても、あるべき場所を返す。
