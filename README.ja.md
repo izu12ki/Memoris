@@ -152,6 +152,8 @@ cargo build --release --locked &&
 
 不具合の報告と機能の要望を [Issues](https://github.com/izu12ki/Memoris/issues) で受け付けています。Windows と Linux での動作報告は特に助かります。Memoris は軽さを優先するので、速さやメモリの使用量が悪化する機能は採用しません。PR を送る前に [CONTRIBUTING.md](CONTRIBUTING.md)（英語）を読んでください。
 
+Memoris を気に入ってもらえたら、[GitHub Sponsors](https://github.com/sponsors/izu12ki) で開発を支援できます。
+
 ## ライセンス
 
 [MIT](LICENSE) です。画面には [Rune](https://github.com/anomalyco/rune) を使っています。含まれるソフトウェアの一覧は [THIRD_PARTY.md](THIRD_PARTY.md) にあります。
