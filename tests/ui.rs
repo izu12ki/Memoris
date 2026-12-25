@@ -2513,3 +2513,24 @@ fn first_run_has_no_popups() {
     ui.command('/');
     assert!(!ui.has("emoji-card") && !ui.has("shortcuts-card"));
 }
+
+// ---- 手前に表示 ----
+
+#[test]
+fn floating_is_switched_by_key_and_right_click_and_remembered() {
+    let mut ui = Ui::with("a");
+    assert!(!ui.saved().float_on_top);
+    ui.shift_command('t');
+    assert!(ui.rt.state.config.float_on_top && ui.saved().float_on_top);
+    assert_eq!(ui.text(), "a", "キーは本文に入らない");
+
+    let mut ui = ui.restart();
+    for (key, on) in [("editor", false), ("title-bar", true), ("side-title-bar", false)] {
+        ui.right_click(key);
+        let item = format!("{:?}", ui.rt.popup_menu().unwrap().find("float-on-top").unwrap());
+        assert!(item.contains(&format!("checked: {}", !on)), "{key}: 今の状態に印がつく: {item}");
+        ui.rt.resolve_popup(Some("float-on-top")).unwrap();
+        ui.rt.frame(0.0);
+        assert_eq!((ui.rt.state.config.float_on_top, ui.saved().float_on_top), (on, on), "{key}");
+    }
+}

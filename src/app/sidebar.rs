@@ -1,6 +1,6 @@
 //! サイドバーの組み立て。
 use super::keys::Command;
-use super::settings::Tab;
+use super::settings::{FLOAT, Tab};
 use super::state::State;
 use super::update::Status;
 use rune::tok::{self, type_};
@@ -16,6 +16,7 @@ const SEARCH_KEY: &str = if cfg!(target_os = "macos") { "⇧⌘F" } else { "Ctrl
 
 /// 上端の帯の高さ。
 const BAR: f32 = 36.0;
+const BAR_KEY: &str = "title-bar";
 
 static SIDEBAR: Icon = Icon {
     name: "memo-sidebar",
@@ -71,7 +72,15 @@ pub fn with_file_menu(el: El, path: &Path) -> El {
 /// 窓の上端の帯。つかんで窓を動かせる。`toggle` は信号ボタンの右端で、あればその右に開閉のボタンを置く。
 pub fn bar(s: &State, toggle: Option<f32>, dark: bool) -> El {
     let t = tok::theme(dark);
-    let bar = row().w_full().h(BAR).center_y().window_drag();
+    let bar = row().key(BAR_KEY).w_full().h(BAR).center_y().window_drag().on_secondary_press(
+        |s: &mut State, press: PointerPress, tx: &mut Tx| {
+            tx.popup_menu(PopupMenu::new().item(s.float_item()), press, |s: &mut State, picked, tx| {
+                if picked == Some(FLOAT) {
+                    s.toggle_float(tx);
+                }
+            });
+        },
+    );
     let Some(inset) = toggle else { return bar };
     bar.pl(inset.max(4.0) + 8.0).child(
         row()
@@ -108,7 +117,13 @@ pub fn sidebar(s: &State, inset: f32, dark: bool) -> El {
             .children(update_button(s, dark))
             .child(command("settings", w.settings, "", Command::Settings))
     };
-    col().key("side").w(210.0).h_full().fill(t.card).child(bar(s, Some(inset), dark)).child(body)
+    col()
+        .key("side")
+        .w(210.0)
+        .h_full()
+        .fill(t.card)
+        .child(bar(s, Some(inset), dark).key("side-title-bar"))
+        .child(body)
 }
 
 /// 新しい版があるときだけ出す。

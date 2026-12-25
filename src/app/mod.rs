@@ -19,7 +19,7 @@ pub use state::{Notice, State};
 pub use update::Status;
 
 use crate::store::config_dir;
-use rune::{App, AppSpec, Chrome, CloseResponse, QuitResponse};
+use rune::{App, AppSpec, Chrome, CloseResponse, QuitResponse, WindowOptions};
 
 /// macOS の窓の枠。信号ボタンを上端の帯（`sidebar::BAR`）の中央に置き、帯の中のボタンを押せるようにする。
 pub const CHROME: Chrome =
@@ -36,11 +36,19 @@ pub fn app(mut state: State) -> App<State> {
         families: families(&state),
         ..spec
     });
-    state.set_handle(app.handle());
-    keys::menus(state.lang)
+    let handle = app.handle();
+    state.set_handle(handle.clone());
+    let floating = state.config.float_on_top;
+    keys::menus(state.lang, floating)
         .into_iter()
         .fold(app, App::menu_item)
+        .window_options(WindowOptions::default().always_on_top(floating))
         .chrome(CHROME)
+        // `on_ready` は 1 つしか持てず、`run` が計測に使う。
+        .on_window(move |window| {
+            let window = window.clone();
+            handle.update(move |s, _| s.set_window(window));
+        })
         .init(move || state)
         .on_key_capture(keys::capture)
         .on_focus(|s, focused, tx| {

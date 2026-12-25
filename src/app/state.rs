@@ -82,6 +82,8 @@ pub struct State {
     /// 開いたことのある設定の窓。
     pub(super) settings: Option<WindowHandle>,
     pub(super) handle: Option<AppHandle<State>>,
+    /// 本体の窓。できたときに入る。
+    pub(super) window: Option<WindowHandle>,
 }
 
 /// 保存に失敗したあと、次に試すまでの秒数。
@@ -138,6 +140,7 @@ impl State {
             fonts: None,
             settings: None,
             handle: None,
+            window: None,
         };
         s.prune_list();
         match &s.config.folder {

@@ -9,8 +9,8 @@ use crate::i18n::Lang;
 use crate::store::{Config, FONT_SIZES, INDENT_WIDTHS, Scheme};
 use rune::tok::{self, type_};
 use rune::{
-    AppHandle, Chrome, Color, ColorScheme, Cx, El, Key, KeyEvent, PopupMenu, ScrollSpec, SharedWindowSpec,
-    Tx, col, el, row, text,
+    AppHandle, Chrome, Color, ColorScheme, Cx, El, Key, KeyEvent, PopupItem, PopupMenu, ScrollSpec,
+    SharedWindowSpec, Tx, WindowHandle, WindowOptions, col, el, row, text,
 };
 use std::ops::RangeInclusive;
 use std::time::Duration;
@@ -21,6 +21,7 @@ const SIZE: (f32, f32) = (680.0, 540.0);
 const CHROME: Chrome = Chrome { full_size_content: false, traffic_lights: None, drag_regions: false };
 /// 選んでいないことを表す、メニューの項目の名前。空だと、macOS がメニューを出さない。
 const DEFAULT: &str = "default";
+pub(super) const FLOAT: &str = "float-on-top";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum Tab {
@@ -38,8 +39,10 @@ impl State {
         self.fonts = None;
         let title = self.words().settings_title;
         let spec = SharedWindowSpec::new(KEY, title, SIZE, view)
-            .min_size((520.0, 360.0))
             .chrome(CHROME)
+            // 手前に出した本体の窓に隠れないようにする。
+            .options(WindowOptions::default().always_on_top(self.config.float_on_top))
+            .min_size((520.0, 360.0))
             .on_key(on_key);
         self.settings = Some(tx.open_shared_window(spec));
     }
@@ -95,6 +98,12 @@ impl State {
         if self.config.language != old.language {
             self.change_language();
         }
+        if self.config.float_on_top != old.float_on_top {
+            for window in [&self.window, &self.settings].into_iter().flatten() {
+                window.set_always_on_top(self.config.float_on_top);
+            }
+            self.refresh_menu();
+        }
         match self.config.save_changes(&old, &self.config_file()) {
             Ok(()) if matches!(self.notice, Some(Notice::ConfigNotSaved(_))) => self.notice = None,
             Ok(()) => {}
@@ -109,10 +118,30 @@ impl State {
         if let Some(doc) = &mut self.doc {
             doc.conflict_label = self.lang.words().conflict_label;
         }
+        self.refresh_menu();
+    }
+
+    fn refresh_menu(&self) {
         if let Some(handle) = &self.handle {
             // メニューのない OS では失敗するが、困ることはない。
-            let _ = handle.set_menu(keys::menus(self.lang));
+            let _ = handle.set_menu(keys::menus(self.lang, self.config.float_on_top));
         }
+    }
+
+    pub(super) fn set_window(&mut self, window: WindowHandle) {
+        // 用意ができる前に切り替えていても、今の設定に合わせる。
+        window.set_always_on_top(self.config.float_on_top);
+        self.window = Some(window);
+    }
+
+    /// ほかのアプリより手前に表示するかを切り替える。次に起動したときも同じにする。
+    pub fn toggle_float(&mut self, tx: &mut Tx) {
+        self.configure(tx, |c| c.float_on_top = !c.float_on_top);
+    }
+
+    /// 右クリックのメニューに出す項目。
+    pub(super) fn float_item(&self) -> PopupItem {
+        PopupItem::new(FLOAT, self.words().float_on_top).checked(self.config.float_on_top)
     }
 
     /// 選択肢のメニューを、`key` のボタンに重ねて出す。
