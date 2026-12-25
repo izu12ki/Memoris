@@ -144,49 +144,6 @@ cargo build --release --locked &&
   open /Applications/Memoris.app
 ```
 
-### 確かめる
-
-```bash
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo fmt --check
-```
-
-配布用ビルドのあとに `scripts/measure.sh` を動かすと、起動・メモリ・CPU・サイズがスクリプトの中の上限に収まるかを macOS で確かめられます。`scripts/linux-ime/run.sh` は、Docker の中の Linux で日本語入力を確かめます。
-
-### 紹介ページの動画を作り直す
-
-画面が変わったら、`scripts/site-media.py` で `site/media/` の動画と画像を作り直します。`scripts/site-media.py find` のように、名前を付けると 1 つだけ作ります。`ffmpeg`、`cwebp`、`rsvg-convert` が必要です。
-
-### リリースする
-
-`v*` のタグを push すると、Linux と Windows のファイルが入ったリリースの下書きができます。macOS のファイルは、Apple silicon の Mac で作って足します。GitHub の Mac は空きが足りず、ジョブが始まらないことが多いためです。Memoris を終了してから、新しいタグを入れて実行してください。`RUSTFLAGS` は、ホームフォルダのパスをアプリに残さないための指定です。`--notarize` を付けると、アプリに署名して Apple の公証を受けるので、macOS では「開く」を選ぶだけで開けます。配布用の dmg も一緒にできます。キーチェーンの Developer ID Application の証明書、`notarytool store-credentials` で保存した `memoris-notary`、`rsvg-convert` と、ターミナルから Finder を操作する許可が必要です。公証はアプリと dmg の 2 回あり、どちらかが 30 分で終わらなければ、あとで `scripts/package-macos.sh --resume` を実行します。
-
-```bash
-TAG=v0.5.0
-git switch --detach "$TAG" &&
-  cargo clippy --locked --all-targets -- -D warnings &&
-  cargo test --locked &&
-  RUSTFLAGS="--remap-path-prefix=$HOME=/home" cargo build --release --locked &&
-  scripts/package-macos.sh --notarize &&
-  open dist/Memoris.app
-```
-
-アプリが開いて問題なく動いたら、下書きができるのを待って、ファイルを足します。
-
-```bash
-gh release upload "$TAG" dist/memoris-macos-arm64.dmg
-git switch main
-```
-
-最後に、下書きから「Do not publish yet」の行を消して公開します。公開したら、サイトのダウンロードのリンクを新しい版に直し、`site/index.html` を `main` に push します。
-
-```bash
-sed -i '' "s|releases/download/v[0-9.]*/|releases/download/$TAG/|" site/index.html
-```
-
-macOS のファイルがないと、「更新」のボタンでも `scripts/install.sh` でもダウンロードできません。
-
 ### 言語を足す
 
 [src/i18n.rs](src/i18n.rs) の `Lang` と `Words` に足します。文言が抜けているとコンパイルできません。

@@ -144,49 +144,6 @@ cargo build --release --locked &&
   open /Applications/Memoris.app
 ```
 
-### Check
-
-```bash
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo fmt --check
-```
-
-After a release build, `scripts/measure.sh` checks launch time, memory, CPU and size against the limits set in the script, on macOS. `scripts/linux-ime/run.sh` checks Japanese input on Linux with Docker.
-
-### Remaking the videos on the features page
-
-When the screen changes, run `scripts/site-media.py` to remake the videos and images in `site/media/`. Add a name, as in `scripts/site-media.py find`, to make just one. It needs `ffmpeg`, `cwebp` and `rsvg-convert`.
-
-### Release
-
-Pushing a `v*` tag makes a draft release with the Linux and Windows files. The macOS file is built on a Mac with Apple silicon, because GitHub often has no Mac free to run the job. Quit Memoris, then run this with the new tag. `RUSTFLAGS` keeps your home folder's path out of the app. `--notarize` signs the app and has Apple check it, so macOS only asks whether to open it, and makes the disk image. This needs a Developer ID Application certificate in the keychain, a `notarytool store-credentials` profile named `memoris-notary`, `rsvg-convert`, and permission for the terminal to control Finder. Apple checks the app and then the disk image; if either takes longer than 30 minutes, run `scripts/package-macos.sh --resume` later.
-
-```bash
-TAG=v0.5.0
-git switch --detach "$TAG" &&
-  cargo clippy --locked --all-targets -- -D warnings &&
-  cargo test --locked &&
-  RUSTFLAGS="--remap-path-prefix=$HOME=/home" cargo build --release --locked &&
-  scripts/package-macos.sh --notarize &&
-  open dist/Memoris.app
-```
-
-If the app opens and works, wait for the draft to appear, then add the file to it:
-
-```bash
-gh release upload "$TAG" dist/memoris-macos-arm64.dmg
-git switch main
-```
-
-Then delete the "Do not publish yet" line from the draft and publish it. Last, point the site's download links at the new version and push `site/index.html` to `main`:
-
-```bash
-sed -i '' "s|releases/download/v[0-9.]*/|releases/download/$TAG/|" site/index.html
-```
-
-Without the macOS file, neither the Update button nor `scripts/install.sh` can download the app.
-
 ### Add a language
 
 Add it to `Lang` and `Words` in [src/i18n.rs](src/i18n.rs). A missing string is a compile error.

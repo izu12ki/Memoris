@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS は GitHub のランナーが足りないので、手元の Mac で確かめる（README の「リリースする」）。
+        # macOS は GitHub のランナーが足りないので、手元の Mac で確かめる。
         os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
