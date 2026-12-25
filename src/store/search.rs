@@ -94,6 +94,12 @@ struct Looked {
 }
 
 impl Searcher {
+    /// 初めての検索も速くなるよう、まだ読んでいないメモを読んでおく。
+    /// `stop` が true を返したら途中でやめ、読んだ分だけ覚える。
+    pub fn prepare(&self, folder: &Path, stop: impl Fn() -> bool + Sync) {
+        self.run(folder, &[], stop);
+    }
+
     /// 空白で区切った語を、すべて含む行を探す。大文字と小文字は区別しない。新しく変更されたメモから順に返す。
     /// `stop` が true を返したら、途中でやめて None。
     pub fn search(&self, folder: &Path, query: &str, stop: impl Fn() -> bool + Sync) -> Option<Found> {
@@ -101,6 +107,11 @@ impl Searcher {
         if words.is_empty() {
             return Some(Found::default());
         }
+        self.run(folder, &words, stop)
+    }
+
+    /// `words` が空なら、初めて読むメモを覚えるだけで、何も見つけない。
+    fn run(&self, folder: &Path, words: &[String], stop: impl Fn() -> bool + Sync) -> Option<Found> {
         // 前の検索がまだ動いていれば、やめて覚え終えるのを待つ。
         let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         let now = SystemTime::now();
@@ -112,7 +123,7 @@ impl Searcher {
             note.digest = known.map(|(_, digest)| digest);
         }
 
-        let looked = look(&notes, &words, &stop);
+        let looked = look(&notes, words, &stop);
 
         // なくなったメモは忘れる。途中でやめても、読んだ分は覚える。
         seen.clear();
@@ -144,8 +155,9 @@ impl Searcher {
 /// 語があるかもしれないメモを、複数のスレッドで先頭から順に調べる。`notes` の番号の順に返す。
 /// 出せる行数を超えるだけ見つかったら、残りは調べない。
 fn look(notes: &[Note], words: &[String], stop: &(impl Fn() -> bool + Sync)) -> Vec<(usize, Looked)> {
-    let may_have = |note: &Note| note.digest.as_ref().is_none_or(|d| words.iter().all(|w| d.may_contain(w)));
-    let maybe: Vec<usize> = (0..notes.len()).filter(|&n| may_have(&notes[n])).collect();
+    let may_have = |digest: &Digest| !words.is_empty() && words.iter().all(|w| digest.may_contain(w));
+    let maybe: Vec<usize> =
+        (0..notes.len()).filter(|&n| notes[n].digest.as_ref().is_none_or(may_have)).collect();
     let (next, hits) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let work = || {
         let (mut done, mut bytes, mut folded) = (vec![], vec![], String::new());
@@ -183,7 +195,7 @@ fn read(note: &Note, words: &[String], bytes: &mut Vec<u8>, folded: &mut String)
     if note.digest.is_none() {
         looked.digest = Some(Digest::new(folded));
     }
-    if !words.iter().all(|w| folded.contains(w)) {
+    if words.is_empty() || !words.iter().all(|w| folded.contains(w)) {
         return looked;
     }
     // 行と位置は、開いたときの本文に合わせる。
@@ -459,6 +471,22 @@ mod tests {
         assert_eq!((search("鍵"), search("鍵 2"), search("扉")), (3, 1, 0), "覚えていても結果は同じ");
         fs::remove_file(&b).unwrap();
         assert_eq!((search("鍵"), seen()), (2, vec![a]));
+    }
+
+    #[test]
+    fn preparing_remembers_every_settled_note_until_stopped() {
+        let dir = folder(&[("a.md", "鍵"), ("x/b.md", "窓"), ("new.md", "扉")]);
+        let (a, b) = (dir.path().join("a.md"), dir.path().join("x/b.md"));
+        age(&a);
+        age(&b);
+        let searcher = Searcher::default();
+        searcher.prepare(dir.path(), || true);
+        assert!(searcher.seen.lock().unwrap().is_empty());
+        searcher.prepare(dir.path(), || false);
+        let mut seen: Vec<PathBuf> = searcher.seen.lock().unwrap().keys().cloned().collect();
+        seen.sort();
+        assert_eq!(seen, [a, b]);
+        assert_eq!(searcher.search(dir.path(), "窓", || false).unwrap().hits.len(), 1);
     }
 
     /// 長さも更新日時も同じままの書き換えは、Windows では見分けられない。
