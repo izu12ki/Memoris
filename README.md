@@ -163,7 +163,7 @@ When the screen changes, run `scripts/site-media.py` to remake the videos and im
 Pushing a `v*` tag makes a draft release with the Linux and Windows files. The macOS file is built on a Mac with Apple silicon, because GitHub often has no Mac free to run the job. Quit Memoris, then run this with the new tag. `RUSTFLAGS` keeps your home folder's path out of the app. `--notarize` signs the app and has Apple check it, so macOS only asks whether to open it, and makes the disk image. This needs a Developer ID Application certificate in the keychain, a `notarytool store-credentials` profile named `memoris-notary`, `rsvg-convert`, and permission for the terminal to control Finder. Apple checks the app and then the disk image; if either takes longer than 30 minutes, run `scripts/package-macos.sh --resume` later.
 
 ```bash
-TAG=v0.4.0
+TAG=v0.5.0
 git switch --detach "$TAG" &&
   cargo clippy --locked --all-targets -- -D warnings &&
   cargo test --locked &&
