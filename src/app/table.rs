@@ -1,9 +1,10 @@
 //! 罫線つきの表。セルの中の入力欄、列のつまみ、右クリックのメニュー。
 //!
 //! 本文（`State::edit`）が元で、入力欄にあるのは編集中のセルの写し。書いたらすぐ本文に戻す。
-use super::editor::{HIGHLIGHT, mono};
+use super::editor::{HIGHLIGHT, found_mark, mono};
 use super::state::State;
 use crate::markdown::{self, Align, Cell, Style, Table, TableEdit};
+use crate::store;
 use rune::tok;
 use rune::{
     ClipboardContent, Color, Drag, El, FieldMenuContext, InputCause, Key, KeyEvent, Phase, PointerPress,
@@ -600,6 +601,7 @@ pub(super) fn grid(s: &State, table: &Table, n: usize, body: TextStyle, dark: bo
         }
         grips = grips.child(grip(start, x, columns, n, picked == Some(x) || target == Some(x), (t, accent)));
     }
+    let found: Vec<_> = s.within.marks(text).filter(|(r, _)| table.range.contains(&r.start)).collect();
     let mut rows = col().w_full().border(1.0, line).radius(6.0);
     if selected {
         rows = rows.fill(accent.alpha(0.18));
@@ -624,7 +626,11 @@ pub(super) fn grid(s: &State, table: &Table, n: usize, body: TextStyle, dark: bo
                 cell_input(s, cell, body, dark)
             } else {
                 let from = source.start;
+                let inside = found.iter().filter(|(r, _)| from <= r.start && r.end <= source.end);
+                let inside =
+                    inside.map(|(r, current)| found_mark(r.start - from..r.end - from, *current, accent));
                 cell_text(&text[source.clone()], y == 0, body, (t, accent))
+                    .text_highlights(inside)
                     .on_hover_offset(move |s: &mut State, at, _| s.tables.hover = at.map(|at| from + at))
             };
             let mut area = col()
@@ -714,7 +720,12 @@ fn grip(table: usize, x: usize, columns: usize, n: usize, lit: bool, (t, accent)
 fn cell_input(s: &State, cell: Cell, body: TextStyle, dark: bool) -> El {
     let colors = (tok::theme(dark), s.accent(dark));
     let (spans, strikes, _) = dress(&s.tables.edit.text, cell.row == 0, true, colors);
+    // 今いるところは、選んである。
+    let current = s.tables.edit.range();
+    let found = store::matches(&s.tables.edit.text, s.within.word());
+    let found = found.into_iter().map(|r| found_mark(r.clone(), current == (r.start, r.end), colors.1));
     text_input(&s.tables.edit, body)
+        .text_highlights(found)
         .key("cell-editor")
         .spellcheck(s.config.spellcheck)
         // 長い URL なども、セルの幅で折り返す。

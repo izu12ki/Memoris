@@ -264,7 +264,7 @@ fn unescape(raw: &str) -> String {
 }
 
 /// セルに書ける形にする。改行は `<br>` にする。
-fn escape(value: &str) -> String {
+pub fn escape(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut slashes = 0;
     for c in value.replace("\r\n", "\n").chars() {

@@ -13,6 +13,7 @@ mod table;
 mod update;
 mod view;
 mod watch;
+mod within;
 
 pub use state::{Notice, State};
 pub use update::Status;

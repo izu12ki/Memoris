@@ -12,4 +12,6 @@ pub use style::{
     Align, Embed, Glyph, Lead, Style, Styled, Table, body_start, in_code_block, link_at, settings_end, style,
     style_cell, task_box_at,
 };
-pub use table::{Cell, TableEdit, cell_at, cell_source, cell_value, edit_table, set_cell};
+pub use table::{
+    Cell, TableEdit, cell_at, cell_source, cell_value, edit_table, escape as escape_cell, set_cell,
+};

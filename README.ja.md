@@ -57,13 +57,16 @@ curl -fsSL https://raw.githubusercontent.com/izu12ki/Memoris/main/scripts/instal
 
 ## キー
 
-Linux と Windows では ⌘ を Ctrl に読み替えてください。
+Linux と Windows では ⌘ を Ctrl に、⌥⌘F を Ctrl+H に読み替えてください。
 
 | キー | 動き |
 |---|---|
 | ⌘D | 今日のノート |
 | ⌘N | 新しいメモ |
 | ⌘O | ファイルを開く |
+| ⌘F | 開いているメモの中を検索（Esc で閉じる） |
+| ⌘G / ⇧⌘G | 次 / 前の見つかったところへ |
+| ⌥⌘F | メモの中を置換（⌘Enter ですべて置換） |
 | ⇧⌘F | すべてのメモを検索（Esc で戻る） |
 | ⌘\ | サイドバーを開閉 |
 | ⌘A | `# 題名` を除いて全選択（もう一度押すと題名も含める） |

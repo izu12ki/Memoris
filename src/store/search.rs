@@ -116,6 +116,34 @@ fn unfold(text: &str, folded: Range<usize>) -> Range<usize> {
     start.unwrap_or(end)..end
 }
 
+/// 1 つの文章から、`query` と同じところをすべて探す。大文字と小文字は区別せず、空白も文字として扱う。
+pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
+    let word: String = fold(query).collect();
+    if word.is_empty() {
+        return vec![];
+    }
+    let folded: String = fold(text).collect();
+    let mut chars = text.chars();
+    // 元の文章と `folded` の、読み終えた長さ。
+    let (mut at, mut seen) = (0, 0);
+    let mut found: Vec<Range<usize>> = vec![];
+    for (from, _) in folded.match_indices(&word) {
+        let mut start = at;
+        while seen < from + word.len() {
+            let Some(c) = chars.next() else { break };
+            if seen <= from {
+                start = at;
+            }
+            at += c.len_utf8();
+            seen += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        }
+        if start < at {
+            found.push(start..at);
+        }
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,6 +209,19 @@ mod tests {
             let hit = found(&dir, word).hits.remove(0);
             assert_eq!(&hit.text[hit.range], word);
         }
+    }
+
+    #[test]
+    fn every_match_in_a_text_is_found() {
+        assert_eq!(matches("Memo memo\nMEMO", "memo"), [0..4, 5..9, 10..14]);
+        assert_eq!(matches("aaaa", "aa"), [0..2, 2..4], "重ねては数えない");
+        assert_eq!(matches("a b ab a b", "a b"), [0..3, 7..10], "空白も文字として探す");
+        assert_eq!(matches("a", ""), []);
+        let text = "İİ 検索 ΟΔΟΣ 検索";
+        let words = |q| matches(text, q).into_iter().map(|r| &text[r]).collect::<Vec<_>>();
+        assert_eq!(words("検索"), ["検索", "検索"]);
+        assert_eq!(words("οδοσ"), ["ΟΔΟΣ"]);
+        assert_eq!(words("İ"), ["İ", "İ"]);
     }
 
     #[test]

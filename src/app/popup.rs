@@ -2,6 +2,7 @@
 use super::emoji::{self, Picker};
 use super::keys::Command;
 use super::state::State;
+use super::within;
 use rune::tok::{self, type_};
 use rune::{Align, Color, El, Icon, Key, KeyEvent, ScrollSpec, Side, Tx, col, el, icon, row, text};
 
@@ -15,8 +16,15 @@ static QUESTION: Icon = Icon {
 
 pub struct Popup {
     pub(super) kind: Kind,
-    /// 検索欄から開いた。閉じたら検索欄に戻る。
-    from_search: bool,
+    /// 開く前に打っていた、検索の欄。閉じたらそこに戻る。
+    from: Option<Field>,
+}
+
+#[derive(Clone, Copy)]
+enum Field {
+    Search,
+    Within,
+    Replacement,
 }
 
 pub(super) enum Kind {
@@ -41,7 +49,8 @@ impl State {
         if matches!(&self.popup, Some(Popup { kind: Kind::Emoji(_), .. })) {
             return self.close_popup();
         }
-        let caret = ["editor", "cell-editor", "search"].into_iter().find_map(|key| tx.input_caret(key));
+        let caret = ["editor", "cell-editor", "search", within::FIELD, within::REPLACEMENT];
+        let caret = caret.into_iter().find_map(|key| tx.input_caret(key));
         let picker = Picker::open(caret, &self.emoji_file());
         self.open_popup(Kind::Emoji(Box::new(picker)));
         tx.focus(emoji::SEARCH, false);
@@ -57,13 +66,22 @@ impl State {
 
     fn open_popup(&mut self, kind: Kind) {
         self.close_popup();
-        let from_search = self.find.query.focused;
+        let from = if self.find.query.focused {
+            Some(Field::Search)
+        } else {
+            let replacement = self.within.replacement.focused.then_some(Field::Replacement);
+            self.within.query.focused.then_some(Field::Within).or(replacement)
+        };
         self.finish_typing();
         self.find.query.finish_composition();
         self.edit.focused = false;
         self.tables.edit.focused = false;
         self.find.query.focused = false;
-        self.popup = Some(Popup { kind, from_search });
+        self.within.query.finish_composition();
+        self.within.query.focused = false;
+        self.within.replacement.finish_composition();
+        self.within.replacement.focused = false;
+        self.popup = Some(Popup { kind, from });
         self.stirred();
     }
 
@@ -71,10 +89,14 @@ impl State {
     pub fn close_popup(&mut self) {
         let Some(popup) = self.popup.take() else { return };
         self.focus_editor();
-        if popup.from_search {
+        if let Some(field) = popup.from {
             self.edit.focused = false;
             self.tables.edit.focused = false;
-            self.find.query.focused = true;
+            match field {
+                Field::Search => self.find.query.focused = true,
+                Field::Within => self.within.query.focused = true,
+                Field::Replacement => self.within.replacement.focused = true,
+            }
         }
         self.stirred();
     }
@@ -169,6 +191,8 @@ fn keys(chord: &str) -> String {
     chord
         .replace("⌘ + ", "Ctrl + ")
         .replace("⌘-", "Ctrl-")
+        // Windows と Linux では、置換は Ctrl+H が標準。
+        .replace("⌥⌘F", "Ctrl+H")
         .replace("⇧⌘", "Ctrl+Shift+")
         .replace('⌘', "Ctrl+")
         .replace('⇧', "Shift+")
