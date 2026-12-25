@@ -148,6 +148,10 @@ cargo build --release --locked &&
 
 [src/i18n.rs](src/i18n.rs) の `Lang` と `Words` に足します。文言が抜けているとコンパイルできません。
 
+## 協力のお願い
+
+不具合の報告と機能の要望を [Issues](https://github.com/izu12ki/Memoris/issues) で受け付けています。Windows と Linux での動作報告は特に助かります。Memoris は軽さを優先するので、速さやメモリの使用量が悪化する機能は採用しません。PR を送る前に [CONTRIBUTING.md](CONTRIBUTING.md)（英語）を読んでください。
+
 ## ライセンス
 
 [MIT](LICENSE) です。画面には [Rune](https://github.com/anomalyco/rune) を使っています。含まれるソフトウェアの一覧は [THIRD_PARTY.md](THIRD_PARTY.md) にあります。
