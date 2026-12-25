@@ -2,6 +2,8 @@
 
 A small, fast Markdown notepad for macOS, Linux and Windows. [日本語](README.ja.md)
 
+**[Download](https://izu12ki.github.io/Memoris/)**
+
 ![Memoris with a note open](docs/screenshot.png)
 
 - **Live preview.** Headings, bold, lists, tasks, quotes and code look formatted as you type. The marks show only on the line you are editing.

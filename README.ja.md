@@ -2,6 +2,8 @@
 
 macOS・Linux・Windows 向けの、小さくて速い Markdown のメモ帳です。[English](README.md)
 
+**[ダウンロード](https://izu12ki.github.io/Memoris/)**
+
 ![メモを開いた画面](docs/screenshot.png)
 
 - **書きながら見た目が整う。** 見出し、太字、箇条書き、チェック、引用、コードに書式が付きます。記号が見えるのは編集中の行だけです。

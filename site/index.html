@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Memoris</title>
+<meta name="description" content="A lightweight, Obsidian-like notepad. 軽い、Obsidian ライクなメモ帳。">
+<meta property="og:title" content="Memoris">
+<meta property="og:description" content="A lightweight, Obsidian-like notepad. 軽い、Obsidian ライクなメモ帳。">
+<meta property="og:url" content="https://izu12ki.github.io/Memoris/">
+<!-- assets/memoris-32.svg と同じ絵 -->
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E%3Crect x='99' y='99' width='826' height='826' rx='200' fill='%23f2eee5' stroke='%23d3cec1' stroke-width='12'/%3E%3Cpath d='M400 272H624C624 382 648 410 688 500L512 784L336 500C376 410 400 382 400 272ZM512 500V724' fill='none' stroke='%2325262c' stroke-width='52' stroke-linejoin='round' stroke-linecap='round'/%3E%3Ccircle cx='512' cy='500' r='52' fill='%23b9512f'/%3E%3C/svg%3E">
+<style>
+:root{color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:#eff0f5;color:#1c1d22;font-family:Inter,-apple-system,"Segoe UI","Hiragino Sans","Yu Gothic UI","Noto Sans JP",sans-serif;line-height:1.7}
+.page{max-width:760px;margin:0 auto;padding:24px 40px 72px}
+html[lang=ja] body [lang=en]:not(button),html[lang=en] body [lang=ja]:not(button){display:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:6px 12px;font-size:14px;font-weight:400;border-radius:6px}
+button[aria-pressed=true]{font-weight:700;text-decoration:underline;text-underline-offset:5px;text-decoration-thickness:2px}
+:focus-visible{outline:3px solid #2368c4;outline-offset:2px}
+header{display:flex;align-items:center;gap:8px;font-weight:700;font-size:17px}
+header svg{height:34px}
+.lang{display:flex;margin-left:auto}
+header a{font-size:14px;font-weight:400;color:inherit;text-underline-offset:4px;padding:6px 0}
+h1,h2,p{margin:0}
+h1{font-size:clamp(27px,6vw,46px);line-height:1.35;margin:64px 0 28px;text-wrap:balance;word-break:keep-all}
+h2{font-size:23px;line-height:1.5;margin:56px 0 8px}
+/* 記号は、アプリと同じく選んだ行にだけ出す。 */
+.line{cursor:text}
+.mark{display:none;font-weight:400;color:#74767f}
+.caret .mark{display:inline}
+.caret::after{content:"";display:inline-block;width:2px;height:1.05em;margin-left:2px;vertical-align:-.15em;background:#1c1d22;animation:blink 1.1s steps(1) 6}
+@keyframes blink{50%{opacity:0}}
+.dl{display:inline-block;background:#2368c4;color:#fff;border-radius:8px;padding:15px 30px;font-size:20px;font-weight:600;text-decoration:none}
+.dl:hover{background:#1b56a5}
+.note{font-size:14px;margin-top:8px;max-width:44em}
+.get+.get{margin-top:24px}
+/* OS が分かったときだけ 1 つに絞る。分からないときと JavaScript が無いときは 3 つとも出す。 */
+.os{display:none;margin:12px -12px 0}
+html[data-os] .os{display:flex}
+html[data-os] .get{display:none;margin:0}
+html[data-os=mac] [data-for=mac],html[data-os=win] [data-for=win],html[data-os=linux] [data-for=linux]{display:contents}
+html[data-os] .downloads{display:flex;flex-direction:column;align-items:flex-start}
+html[data-os] .note{order:1}
+table{border-collapse:collapse;margin:16px 0 10px;font-size:15px}
+th,td{border:1px solid #c5c8d0;padding:8px 18px;text-align:left}
+td{font-variant-numeric:tabular-nums;white-space:nowrap}
+.how{font-size:13px;color:#5d5f66}
+@media(max-width:560px){
+  .page{padding:16px 20px 48px}
+  h1{margin-top:40px}
+  .dl{padding:14px 22px;font-size:18px}
+  th,td{padding:7px 8px;font-size:13px}
+  .lang button{padding:6px 7px}
+}
+@media(prefers-reduced-motion:reduce){.caret::after{animation:none}}
+</style>
+</head>
+<body>
+<div class="page">
+<header>
+  <svg viewBox="350 240 324 545" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"><path d="M617 266C610 290 606 310 585 310C500 310 440 318 405 340C388 352 390 362 396 369"/><path d="M407 266C420 310 432 345 428 385C420 430 395 475 381 510Q376 525 384 540C430 605 475 680 499 752Q505 763 512 755L512 540"/><path d="M576 339C520 338 478 348 480 362C484 378 540 382 590 381C620 380 630 370 628 358C624 342 600 344 597 370C597 410 625 470 643 510Q648 524 640 538C590 610 550 690 525 761"/></g><circle cx="512" cy="520" r="24" fill="#b9512f"/></svg>
+  Memoris
+  <div class="lang" role="group" aria-label="Language">
+    <button type="button" lang="ja" data-lang="ja">日本語</button>
+    <button type="button" lang="en" data-lang="en">English</button>
+  </div>
+  <a href="https://github.com/izu12ki/Memoris">GitHub</a>
+</header>
+<main>
+  <h1 class="line caret"><span class="mark" aria-hidden="true"># </span><span lang="ja">軽い、<br>Obsidian ライクな<wbr>メモ帳</span><span lang="en">A lightweight, Obsidian-like notepad</span></h1>
+  <div class="downloads">
+    <div class="get" data-for="mac">
+      <a class="dl" href="https://github.com/izu12ki/Memoris/releases/latest/download/memoris-macos-arm64.zip"><span lang="ja">Mac 版をダウンロード</span><span lang="en">Download for Mac</span></a>
+      <p class="note"><span lang="ja">Apple シリコンの Mac 専用です。</span><span lang="en">For Macs with Apple silicon only.</span></p>
+    </div>
+    <div class="get" data-for="win">
+      <a class="dl" href="https://github.com/izu12ki/Memoris/releases/latest/download/memoris-windows-x86_64.zip"><span lang="ja">Windows 版をダウンロード</span><span lang="en">Download for Windows</span></a>
+      <p class="note"><span lang="ja"><strong>アルファ版</strong>です。実機での確認はまだです。最初に警告が出たら、「詳細情報」→「実行」を選びます。</span><span lang="en"><strong>Alpha.</strong> Not yet checked on a real PC. If Windows warns you the first time, choose More info, then Run anyway.</span></p>
+    </div>
+    <div class="get" data-for="linux">
+      <a class="dl" href="https://github.com/izu12ki/Memoris/releases/latest/download/memoris-linux-x86_64.tar.gz"><span lang="ja">Linux 版をダウンロード</span><span lang="en">Download for Linux</span></a>
+      <p class="note"><span lang="ja"><strong>アルファ版</strong>です。実機での確認はまだです。x86_64 用です。</span><span lang="en"><strong>Alpha.</strong> Not yet checked on a real PC. For x86_64.</span></p>
+    </div>
+    <div class="os" role="group" aria-label="OS">
+      <button type="button" data-os="mac">Mac</button>
+      <button type="button" data-os="win">Windows</button>
+      <button type="button" data-os="linux">Linux</button>
+    </div>
+  </div>
+  <h2 class="line"><span class="mark" aria-hidden="true">## </span><span lang="ja">待機中のメモリは 35 MB</span><span lang="en">35 MB of memory while idle</span></h2>
+  <table>
+    <tr><th><span lang="ja">待機中</span><span lang="en">While idle</span></th><th>Memoris</th><th>Obsidian</th></tr>
+    <tr><th><span lang="ja">メモリ</span><span lang="en">Memory</span></th><td>35 MB</td><td><span lang="ja">198〜205 MB</span><span lang="en">198–205 MB</span></td></tr>
+    <tr><th><span lang="ja">CPU（10 秒間）</span><span lang="en">CPU over 10 s</span></th><td><span lang="ja">0.01〜0.03 秒</span><span lang="en">0.01–0.03 s</span></td><td><span lang="ja">0.20〜0.24 秒</span><span lang="en">0.20–0.24 s</span></td></tr>
+  </table>
+  <p class="how"><span lang="ja">M2 の Mac で、同じメモを開いて計測。Obsidian 1.16.2、標準のプラグインだけ。</span><span lang="en">Measured on an M2 Mac with the same notes. Obsidian 1.16.2, core plugins only.</span></p>
+  <h2 class="line"><span class="mark" aria-hidden="true">## </span><span lang="ja">シンプル</span><span lang="en">Simple</span></h2>
+  <p class="line"><span lang="ja">Obsidian のように、書きながら Markdown の見た目が整います。グラフ表示やプラグインはありません。</span><span lang="en">Like Obsidian, it formats Markdown as you type. There is no graph view and there are no plugins.</span></p>
+</main>
+</div>
+<script>
+const root = document.documentElement;
+const press = (key, value) => document.querySelectorAll(`button[data-${key}]`)
+  .forEach(b => b.setAttribute('aria-pressed', b.dataset[key] === value));
+const setLang = lang => { root.lang = lang; press('lang', lang); };
+const setOs = os => { root.dataset.os = os; press('os', os); };
+
+// 保存を禁じているブラウザでは例外になる。
+let saved;
+try { saved = localStorage.getItem('lang'); } catch {}
+setLang(saved === 'ja' || saved === 'en' ? saved : navigator.language.startsWith('ja') ? 'ja' : 'en');
+
+// Android は Linux と、iPad は Mac と名乗るので、先に除く。
+const ua = navigator.userAgent;
+const mobile = /Android|iPhone|iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+const os = mobile ? null : /Windows/.test(ua) ? 'win' : /Macintosh/.test(ua) ? 'mac' : /Linux/.test(ua) ? 'linux' : null;
+if (os) setOs(os);
+
+document.addEventListener('click', e => {
+  const button = e.target.closest('button');
+  if (button?.dataset.os) setOs(button.dataset.os);
+  if (button?.dataset.lang) {
+    setLang(button.dataset.lang);
+    try { localStorage.setItem('lang', button.dataset.lang); } catch {}
+  }
+  const line = e.target.closest('.line');
+  if (line) document.querySelectorAll('.line').forEach(l => l.classList.toggle('caret', l === line));
+});
+</script>
+</body>
+</html>
