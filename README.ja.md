@@ -2,7 +2,7 @@
 
 macOS・Linux・Windows 向けの、小さくて速い Markdown のメモ帳です。[English](README.md)
 
-**[ダウンロード](https://izu12ki.github.io/Memoris/)**
+**[ダウンロード](https://izu12ki.github.io/Memoris/)** | [できることを画面で見る](https://izu12ki.github.io/Memoris/features.html)
 
 ![メモを開いた画面](docs/screenshot.png)
 
@@ -155,6 +155,10 @@ cargo fmt --check
 ```
 
 配布用ビルドのあとに `scripts/measure.sh` を動かすと、起動・メモリ・CPU・サイズがスクリプトの中の上限に収まるかを macOS で確かめられます。`scripts/linux-ime/run.sh` は、Docker の中の Linux で日本語入力を確かめます。
+
+### 紹介ページの動画を作り直す
+
+画面が変わったら、`scripts/site-media.py` で `site/media/` の動画と画像を作り直します。`scripts/site-media.py find` のように、名前を付けると 1 つだけ作ります。`ffmpeg`、`cwebp`、`rsvg-convert` が必要です。
 
 ### リリースする
 
