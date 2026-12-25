@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/izu12ki/Memoris/main/scripts/instal
 
 Or download the file for your system from the [latest release](https://github.com/izu12ki/Memoris/releases/latest), or [build it](#build). The system asks or warns you the first time:
 
-- **macOS:** choose Open. For v0.2.0 and earlier, which Apple has not checked, open the app once, then go to System Settings → Privacy & Security and choose Open Anyway.
+- **macOS:** open the disk image, drag Memoris to Applications and open it from there. Then choose Open. For v0.2.0 and earlier, which Apple has not checked, open the app once, then go to System Settings → Privacy & Security and choose Open Anyway.
 - **Windows:** choose More info → Run anyway.
 
 ## Keys
@@ -179,7 +179,13 @@ gh release upload "$TAG" dist/memoris-macos-arm64.dmg
 git switch main
 ```
 
-Then delete the "Do not publish yet" line from the draft and publish it. Without the macOS file, neither the Update button nor `scripts/install.sh` can download the app.
+Then delete the "Do not publish yet" line from the draft and publish it. Last, point the site's download links at the new version and push `site/index.html` to `main`:
+
+```bash
+sed -i '' "s|releases/download/v[0-9.]*/|releases/download/$TAG/|" site/index.html
+```
+
+Without the macOS file, neither the Update button nor `scripts/install.sh` can download the app.
 
 ### Add a language
 
