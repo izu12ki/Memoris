@@ -88,6 +88,19 @@ impl State {
         query.set_selection(0, query.text.len());
         self.stirred();
         self.look(true);
+        if !self.find.is_on() {
+            self.prepare_search();
+        }
+    }
+
+    /// 言葉を打っている間に、メモを読んでおく。検索が始まるか、検索をやめたら、そこで終わる。
+    fn prepare_search(&self) {
+        let Some(folder) = self.config.folder.clone() else { return };
+        let (turn, searcher) = (self.find.turn.clone(), self.find.searcher.clone());
+        let mine = turn.load(Ordering::Relaxed);
+        // スレッドを作れなければ、最初の検索で読む。
+        let _ = std::thread::Builder::new()
+            .spawn(move || searcher.prepare(&folder, || turn.load(Ordering::Relaxed) != mine));
     }
 
     /// 検索をやめて、一覧と本文に戻る。
