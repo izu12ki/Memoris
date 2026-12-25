@@ -3,6 +3,7 @@ use super::editor::editor;
 use super::popup::help_button;
 use super::sidebar::{bar, button, sidebar, with_file_menu};
 use super::state::{Notice, State};
+use super::within::find_bar;
 use crate::store::default_folder;
 use rune::tok::{self, type_};
 use rune::{Cx, El, ScrollSpec, Tx, col, el, row, text};
@@ -92,7 +93,11 @@ fn page(s: &State, dark: bool) -> El {
         .pt(6.0)
         .pb(28.0)
         .scroll(ScrollSpec::default());
-    col().grow(1.0).min_h(0.0).w_full().child(scroll.child(editor(s, dark))).child(
+    let mut page = col().grow(1.0).min_h(0.0).w_full();
+    if s.within.open {
+        page = page.child(find_bar(s, dark));
+    }
+    page.child(scroll.child(editor(s, dark))).child(
         row()
             .w_full()
             .h(30.0)

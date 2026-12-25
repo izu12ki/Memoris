@@ -1414,6 +1414,233 @@ fn leaving_the_search_box_ends_its_composition() {
     assert_eq!(ui.text(), "- a\n- ");
 }
 
+// ---- メモの中の検索 ----
+
+#[test]
+fn find_walks_the_matches_in_the_open_note() {
+    let mut ui = Ui::with(&format!("合言葉 1\n{}合言葉 2\n合言葉 3", "行\n".repeat(200)));
+    ui.rt.state.edit.set_selection(0, 0);
+    ui.command('f');
+    assert_eq!(ui.focused().as_deref(), Some("find"));
+    ui.typed("合言");
+    ui.typed("葉");
+    assert!(ui.shown().contains("1 / 3"), "{}", ui.shown());
+    assert_eq!((ui.selected(), ui.rt.state.edit.range().0), ("合言葉", 0));
+    ui.key(Key::Enter);
+    ui.wait(0.5);
+    assert!(ui.shown().contains("2 / 3"));
+    let y = ui.rect("editor")[1] + 201.0 * 27.0;
+    assert!((36.0..590.0).contains(&y), "見える位置まで動く: {y}");
+    assert_eq!(ui.focused().as_deref(), Some("find"), "続けて打てる");
+    ui.command('g');
+    ui.click("find-next");
+    assert!(ui.shown().contains("1 / 3"), "最後の次は最初");
+    ui.chord(Key::Enter, Mods { shift: true, ..Mods::default() });
+    assert!(ui.shown().contains("3 / 3"));
+    ui.shift_command('g');
+    ui.click("find-previous");
+    ui.command('g');
+    assert!(ui.shown().contains("2 / 3"));
+
+    ui.key(Key::Escape);
+    assert!(!ui.has("find-bar"));
+    assert_eq!(ui.focused().as_deref(), Some("editor"));
+    ui.typed("鍵");
+    assert!(ui.text().contains("\n鍵 2\n"), "見つけた語を書き換えられる");
+}
+
+#[test]
+fn opening_and_closing_find_leaves_the_note_alone() {
+    let mut ui = Ui::with("Memo\nmemo\nx");
+    ui.rt.state.edit.set_selection(5, 9);
+    ui.command('f');
+    assert_eq!(ui.rt.state.within.query.text, "memo", "選んだ文字を探す");
+    assert!(ui.shown().contains("2 / 2"));
+    ui.typed("どこにもない");
+    assert!(ui.shown().contains("見つかりません"));
+    ui.key(Key::Enter);
+    ui.command('b');
+    ui.wait(0.5);
+    ui.click("find-close");
+    assert!(!ui.has("find-bar"));
+    assert_eq!((ui.text(), ui.selected()), ("Memo\nmemo\nx", "memo"));
+
+    ui.rt.state.edit.set_selection(0, 0);
+    ui.command('f');
+    ui.key(Key::Escape);
+    assert_eq!(ui.rt.state.edit.range(), (0, 0), "開いただけでは動かない");
+}
+
+#[test]
+fn find_waits_for_the_composition() {
+    let mut ui = Ui::with("合言葉");
+    ui.command('f');
+    ui.composing("合言葉");
+    ui.key(Key::Enter);
+    ui.key(Key::Escape);
+    assert_eq!(ui.focused().as_deref(), Some("find"));
+    assert_eq!(ui.selected(), "");
+    ui.typed("合言葉");
+    assert_eq!(ui.selected(), "合言葉");
+}
+
+#[test]
+fn find_follows_edits_and_closes_with_the_note() {
+    let mut ui = Ui::with("鍵\n");
+    ui.command('f');
+    ui.typed("鍵");
+    ui.rt.state.edit.set_selection(4, 4);
+    ui.click("editor");
+    assert_eq!(ui.focused().as_deref(), Some("editor"));
+    ui.typed("鍵と鍵");
+    assert!(ui.rect("find-count")[2] > 0.0 && ui.shown().contains("\n3\n"), "{}", ui.shown());
+    ui.command('g');
+    assert_eq!(ui.focused().as_deref(), Some("editor"), "本文から進めたら、本文に残る");
+    assert_eq!(ui.selected(), "鍵");
+    ui.command('n');
+    assert!(!ui.has("find-bar"));
+}
+
+#[test]
+fn find_steps_through_table_cells() {
+    let mut ui = Ui::with("鍵\n\n| 鍵 | b |\n|---|---|\n| 1 | 鍵と鍵 |\n\n鍵");
+    ui.rt.state.edit.set_selection(0, 0);
+    let before = ui.text().to_owned();
+    ui.command('f');
+    ui.typed("鍵");
+    for n in 2..=5 {
+        ui.key(Key::Enter);
+        assert!(ui.shown().contains(&format!("{n} / 5")), "{n}: {}", ui.shown());
+        assert_eq!(ui.rt.state.tables.cell.is_some(), n < 5);
+        assert_eq!(ui.focused().as_deref(), Some("find"));
+    }
+    ui.chord(Key::Enter, Mods { shift: true, ..Mods::default() });
+    ui.key(Key::Escape);
+    assert_eq!(ui.focused().as_deref(), Some("cell-editor"));
+    assert_eq!(ui.rt.state.tables.edit.range(), ("鍵と".len(), "鍵と鍵".len()));
+    assert_eq!(ui.text(), before);
+}
+
+#[test]
+fn an_emoji_goes_back_into_the_find_field() {
+    let mut ui = Ui::with("a");
+    ui.command('f');
+    ui.command('e');
+    ui.key(Key::Enter);
+    assert_eq!(ui.focused().as_deref(), Some("find"));
+    assert!(!ui.rt.state.within.query.text.is_empty());
+    assert_eq!(ui.text(), "a");
+}
+
+// ---- 置換 ----
+
+impl Ui {
+    /// `query` を探し、置き換える文字に `new` を入れる。
+    fn replacing(&mut self, query: &str, new: &str) {
+        self.rt.state.edit.set_selection(0, 0);
+        self.command('f');
+        self.typed(query);
+        self.open_replace();
+        assert_eq!(self.focused().as_deref(), Some("replacement"));
+        self.typed(new);
+        self.wait(0.5);
+    }
+    fn open_replace(&mut self) {
+        if cfg!(target_os = "macos") {
+            self.chord(Key::Command('f'), Mods { cmd: true, alt: true, ..Mods::default() });
+        } else {
+            self.command('h');
+        }
+    }
+    fn command_enter(&mut self) {
+        self.chord(Key::Enter, Mods { cmd: true, ..Mods::default() });
+    }
+}
+
+#[test]
+fn replace_goes_one_by_one_and_skips_what_it_wrote() {
+    let mut ui = Ui::with("a b a b a");
+    ui.replacing("a", "aa");
+    ui.key(Key::Enter);
+    assert_eq!((ui.text(), ui.rt.state.edit.range()), ("aa b a b a", (5, 6)));
+    ui.command('g');
+    assert_eq!(ui.focused().as_deref(), Some("replacement"));
+    ui.click("replace");
+    assert_eq!(ui.text(), "aa b a b aa", "⌘G で飛ばしたところは変えない");
+    assert_eq!(ui.focused().as_deref(), Some("replacement"));
+    ui.key(Key::Escape);
+    ui.command('z');
+    assert_eq!(ui.text(), "aa b a b a");
+    ui.command('z');
+    assert_eq!(ui.text(), "a b a b a");
+    ui.command('f');
+    assert!(!ui.has("replacement"), "次は検索だけで開く");
+}
+
+#[test]
+fn replace_all_is_one_undo_and_is_saved() {
+    let mut ui = Ui::with("Memo と memo\nMEMO");
+    ui.replacing("memo", "メモ");
+    ui.command_enter();
+    assert_eq!(ui.text(), "メモ と メモ\nメモ");
+    assert!(ui.shown().contains("3 件を置換"), "{}", ui.shown());
+    ui.command_enter();
+    assert_eq!(ui.text(), "メモ と メモ\nメモ");
+    ui.wait(1.0);
+    assert_eq!(ui.on_disk(), "メモ と メモ\nメモ");
+    ui.key(Key::Escape);
+    ui.command('z');
+    assert_eq!(ui.text(), "Memo と memo\nMEMO");
+}
+
+#[test]
+fn replace_with_nothing_deletes_the_last_match() {
+    let mut ui = Ui::with("xay");
+    ui.replacing("a", "");
+    ui.click("replace");
+    assert_eq!((ui.text(), ui.rt.state.edit.range()), ("xy", (1, 1)));
+    ui.click("replace-all");
+    ui.key(Key::Enter);
+    assert_eq!(ui.text(), "xy");
+}
+
+#[test]
+fn replace_keeps_tables_whole() {
+    let table = "鍵\n\n| 鍵 | b |\n|---|---|\n| 1 | 鍵と鍵 |\n\n鍵";
+    let mut ui = Ui::with(table);
+    ui.replacing("鍵", "x|y");
+    ui.key(Key::Enter);
+    ui.key(Key::Enter);
+    assert_eq!(ui.text(), "x|y\n\n| x\\|y | b |\n|---|---|\n| 1 | 鍵と鍵 |\n\n鍵");
+    assert_eq!(ui.focused().as_deref(), Some("replacement"));
+    ui.command_enter();
+    assert_eq!(ui.text(), "x|y\n\n| x\\|y | b |\n|---|---|\n| 1 | x\\|yとx\\|y |\n\nx|y");
+    ui.key(Key::Escape);
+    assert_eq!(ui.focused().as_deref(), Some("cell-editor"));
+    for _ in 0..3 {
+        ui.command('z');
+    }
+    assert_eq!(ui.text(), table);
+}
+
+#[test]
+fn replace_waits_for_the_composition_and_tab_switches_fields() {
+    let mut ui = Ui::with("a");
+    ui.replacing("a", "");
+    ui.composing("か");
+    ui.key(Key::Enter);
+    ui.key(Key::Escape);
+    assert_eq!((ui.text(), ui.focused().as_deref()), ("a", Some("replacement")));
+    ui.typed("か");
+    ui.key(Key::Tab);
+    assert_eq!(ui.focused().as_deref(), Some("find"));
+    ui.key(Key::Tab);
+    ui.key(Key::Enter);
+    assert_eq!(ui.text(), "か");
+    ui.click("toggle-replace");
+    assert!(!ui.has("replacement") && ui.has("find-bar"));
+}
+
 // ---- 表 ----
 
 const TABLE: &str = "上\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n下";

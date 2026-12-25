@@ -7,6 +7,7 @@ use super::settings::Tab;
 use super::table::Tables;
 use super::update::Updates;
 use super::watch::Watch;
+use super::within::Within;
 use crate::i18n::{Lang, Words};
 use crate::store::{self, Autosave, Config, DiskState, Document, OpenError, Pins, Recent, SaveOutcome};
 use jiff::civil::{Date, DateTime};
@@ -65,6 +66,7 @@ pub struct State {
     let_go: bool,
     pub sidebar_open: bool,
     pub find: Find,
+    pub within: Within,
     pub tables: Tables,
     /// 本文の上に開いている、絵文字かキーの一覧。
     pub(super) popup: Option<Popup>,
@@ -124,6 +126,7 @@ impl State {
             let_go: false,
             sidebar_open: !config_dir.join(CLOSED).exists(),
             find: Find::default(),
+            within: Within::default(),
             tables: Tables::default(),
             popup: None,
             images: Images::default(),
@@ -207,6 +210,16 @@ impl State {
         self.tables.edit.focused = in_cell;
         self.find.query.focused = false;
         self.find.query.finish_composition();
+        self.within.query.focused = false;
+        self.within.query.finish_composition();
+        self.within.replacement.focused = false;
+        self.within.replacement.finish_composition();
+    }
+
+    /// 本文でなく、検索の欄で打っているなら、その欄。
+    pub(super) fn field(&mut self) -> Option<&mut TextEdit> {
+        let Within { query, replacement, .. } = &mut self.within;
+        [&mut self.find.query, query, replacement].into_iter().find(|query| query.focused)
     }
 
     fn show(&mut self, mut doc: Document) {
@@ -221,6 +234,7 @@ impl State {
         self.enter_table_at_caret();
         self.let_go = false;
         self.find.jumped = None;
+        self.within.open = false;
         self.follow();
         if exists {
             self.remember();
@@ -397,6 +411,7 @@ impl State {
         self.look(false);
         redraw |= self.look_for_emoji(tx);
         redraw |= self.take_found(tx);
+        redraw |= self.look_within(tx);
         let rests = self.caret_blinks().then_some(self.caret_rests);
         // 過ぎた時刻は、変換が終わるのを待っている保存。次の入力で起きる。
         let next = self.next_save().into_iter().chain(rests).filter(|&t| t > clock).reduce(f64::min);

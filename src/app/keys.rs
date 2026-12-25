@@ -16,6 +16,10 @@ pub enum Command {
     Italic,
     ToggleSidebar,
     Search,
+    Find,
+    FindNext,
+    FindPrevious,
+    Replace,
     Emoji,
     Shortcuts,
 }
@@ -23,8 +27,8 @@ pub enum Command {
 impl Command {
     fn of(ev: &KeyEvent) -> Option<Command> {
         use Command::{
-            Bold, CopyRich, Emoji, Italic, New, Open, PastePlain, Search, Settings, Shortcuts, Today,
-            ToggleSidebar,
+            Bold, CopyRich, Emoji, Find, FindNext, FindPrevious, Italic, New, Open, PastePlain, Replace,
+            Search, Settings, Shortcuts, Today, ToggleSidebar,
         };
         let plain = [
             ('d', Today),
@@ -34,12 +38,23 @@ impl Command {
             ('b', Bold),
             ('i', Italic),
             ('e', Emoji),
+            ('f', Find),
+            ('g', FindNext),
             ('/', Shortcuts),
             ('\\', ToggleSidebar),
             // 日本語配列では、同じ場所のキーが ¥ になる。
             ('¥', ToggleSidebar),
         ];
-        let shifted = [('c', CopyRich), ('v', PastePlain), ('f', Search)];
+        let shifted = [('c', CopyRich), ('v', PastePlain), ('f', Search), ('g', FindPrevious)];
+        // macOS の ⌘H はアプリを隠すキーなので、置換は ⌥⌘F にする。
+        let replaces = if cfg!(target_os = "macos") {
+            ev.is_command('f') && ev.mods.alt && !ev.mods.shift
+        } else {
+            ev.is_command('h') && !ev.mods.alt && !ev.mods.shift
+        };
+        if replaces {
+            return Some(Replace);
+        }
         let table: &[(char, Command)] = match (ev.mods.alt, ev.mods.shift) {
             (true, _) => return None,
             (_, true) => &shifted,
@@ -62,6 +77,10 @@ impl Command {
             Command::Italic => s.wrap("*"),
             Command::ToggleSidebar => s.toggle_sidebar(),
             Command::Search => s.start_search(),
+            Command::Find => s.start_within(),
+            Command::Replace => s.start_replacing(),
+            Command::FindNext => s.step_match(true, tx),
+            Command::FindPrevious => s.step_match(false, tx),
             Command::Emoji => s.toggle_emoji(tx),
             Command::Shortcuts => s.toggle_shortcuts(),
         }
@@ -87,7 +106,9 @@ pub fn capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         // Rune の入力欄は Esc でフォーカスを外し、続きの入力が失われる。
         None if ev.key != Key::Escape || !s.takes_key(ev) => false,
         None => {
-            if s.find.is_on() || s.find.query.focused {
+            if s.within.open && !s.find.query.focused {
+                s.end_within();
+            } else if s.find.is_on() || s.find.query.focused {
                 s.end_search();
             }
             true
@@ -114,6 +135,10 @@ pub fn menus(lang: Lang) -> Vec<MenuItem<State>> {
         item(w.menu_file, w.open, "mod+o", |s, tx| Command::Open.run(s, tx)),
         item(w.menu_file, w.choose_folder, "", |s, tx| Command::ChooseFolder.run(s, tx)),
         item(w.menu_file, w.settings, "mod+,", |s, tx| Command::Settings.run(s, tx)),
+        item(w.menu_view, w.find, "mod+f", |s, tx| Command::Find.run(s, tx)),
+        item(w.menu_view, w.find_next, "mod+g", |s, tx| Command::FindNext.run(s, tx)),
+        item(w.menu_view, w.find_previous, "mod+shift+g", |s, tx| Command::FindPrevious.run(s, tx)),
+        item(w.menu_view, w.replace_in_note, "mod+alt+f", |s, tx| Command::Replace.run(s, tx)),
         item(w.menu_view, w.search, "mod+shift+f", |s, tx| Command::Search.run(s, tx)),
         item(w.menu_view, w.toggle_sidebar, "mod+\\", |s, tx| Command::ToggleSidebar.run(s, tx)),
         item(w.menu_view, w.shortcuts, "mod+/", |s, tx| Command::Shortcuts.run(s, tx)),

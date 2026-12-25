@@ -75,6 +75,10 @@ impl State {
             self.toggle_sidebar();
         }
         self.finish_typing();
+        self.within.query.finish_composition();
+        self.within.query.focused = false;
+        self.within.replacement.finish_composition();
+        self.within.replacement.focused = false;
         self.edit.focused = false;
         self.tables.edit.focused = false;
         let query = &mut self.find.query;
@@ -143,28 +147,37 @@ impl State {
         if self.doc.as_ref().is_none_or(|d| d.path != hit.path) {
             return;
         }
-        self.leave_table();
-        self.focus_editor();
         match locate(&self.edit.text, &hit) {
-            Some(range) if markdown::cell_at(&self.edit.text, range.start).is_some() => {
-                let caret = |at| markdown::cell_at(&self.edit.text, at).unwrap_or_default();
-                let ((cell, from), (last, to)) = (caret(range.start), caret(range.end));
-                self.enter_cell(cell, from);
-                if cell == last {
-                    self.tables.edit.set_selection(from, to);
-                }
+            Some(range) if self.select_found(range.clone()) => {
                 tx.scroll_center_in_instant("page", "cell-editor");
             }
             Some(range) => {
-                self.edit.set_selection(range.start, range.end);
                 self.find.jumped = Some(range);
                 tx.scroll_center_in_instant("page", "found");
             }
             None => {
+                self.leave_table();
+                self.focus_editor();
                 self.edit.set_selection(0, 0);
                 tx.scroll_to_instant("page", 0.0, 0.0);
             }
         }
+    }
+
+    /// 見つかったところを選ぶ。表の中ならセルに入り、true を返す。
+    pub(super) fn select_found(&mut self, range: Range<usize>) -> bool {
+        self.leave_table();
+        self.focus_editor();
+        let Some((cell, from)) = markdown::cell_at(&self.edit.text, range.start) else {
+            self.edit.set_selection(range.start, range.end);
+            return false;
+        };
+        let (last, to) = markdown::cell_at(&self.edit.text, range.end).unwrap_or_default();
+        self.enter_cell(cell, from);
+        if cell == last {
+            self.tables.edit.set_selection(from, to);
+        }
+        true
     }
 }
 

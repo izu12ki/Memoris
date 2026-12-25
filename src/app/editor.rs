@@ -92,6 +92,10 @@ pub fn editor(s: &State, dark: bool) -> El {
         }
     }
     marks.extend(s.find.jumped.clone().map(|r| TextHighlight::new(r, accent.alpha(0.25)).key("found")));
+    marks.extend(s.within.marks(&s.edit.text).map(|(r, current)| {
+        let mark = found_mark(r, current, accent);
+        if current { mark.key("match") } else { mark }
+    }));
     let glyphs = styled.glyphs.iter().map(|(r, g)| (r.clone(), drawn(*g)));
     // 描ける画像だけ、埋め込みの文を隠す。画像だけの行は、前の行の改行から隠して空の行を残さない。
     let mut hidden = styled.hidden;
@@ -172,6 +176,11 @@ pub fn editor(s: &State, dark: bool) -> El {
         input = input.line_widget_auto(at, block);
     }
     input
+}
+
+/// メモの中の検索で見つかったところ。
+pub(super) fn found_mark(r: Range<usize>, current: bool, accent: Color) -> TextHighlight {
+    TextHighlight::new(r, accent.alpha(if current { 0.5 } else { 0.2 }))
 }
 
 pub(super) const HIGHLIGHT: Color = Color { r: 1.0, g: 0.82, b: 0.1, a: 0.4 };
@@ -276,6 +285,8 @@ impl State {
             && !self.quitting
             && !self.is_composing()
             && !self.find.query.is_composing()
+            && !self.within.query.is_composing()
+            && !self.within.replacement.is_composing()
             && matches!(ev.key, Key::Escape | Key::Enter | Key::Tab)
     }
 
@@ -447,9 +458,9 @@ impl State {
 
     pub fn paste_plain(&mut self, tx: &mut Tx) {
         tx.read_clipboard(|s: &mut State, content, _| {
-            if s.find.query.focused {
+            if let Some(field) = s.field() {
                 let words: Vec<&str> = content.text().split_whitespace().collect();
-                s.find.query.insert(&words.join(" "));
+                field.insert(&words.join(" "));
                 s.look(false);
             } else if s.tables.cell.is_some() {
                 s.insert_in_cell(content.text());
@@ -480,12 +491,15 @@ impl State {
     }
 
     pub fn wrap(&mut self, mark: &str) {
-        if self.tables.cell.is_some() && !self.find.query.focused {
+        if self.field().is_some() {
+            return;
+        }
+        if self.tables.cell.is_some() {
             let (from, to) = self.tables.edit.range();
             let e = markdown::wrap(&self.tables.edit.text, from..to, mark);
             replace(&mut self.tables.edit, e);
             self.sync_cell();
-        } else if self.doc.is_some() && !self.find.query.focused {
+        } else if self.doc.is_some() {
             self.apply(markdown::wrap(&self.edit.text, self.selection(), mark));
         }
     }

@@ -57,13 +57,16 @@ Or download the file for your system from the [latest release](https://github.co
 
 ## Keys
 
-On Linux and Windows, use Ctrl in place of ⌘.
+On Linux and Windows, use Ctrl in place of ⌘, and Ctrl+H for ⌥⌘F.
 
 | Key | Action |
 |---|---|
 | ⌘D | Today's note |
 | ⌘N | New note |
 | ⌘O | Open a file |
+| ⌘F | Find in this note (Esc to close) |
+| ⌘G / ⇧⌘G | Next / previous match |
+| ⌥⌘F | Replace in this note (⌘Enter to replace all) |
 | ⇧⌘F | Search all notes (Esc to leave) |
 | ⌘\ | Show or hide the sidebar |
 | ⌘A | Select the text below the `# title`; press again to include the title |

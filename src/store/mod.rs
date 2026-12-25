@@ -13,4 +13,4 @@ pub use images::{
     ImageIndex, copy_image, find_image, image_size, index_images, is_image, nearest_image, save_image,
 };
 pub use notes::{Pins, Recent, daily_note, name, new_note, title};
-pub use search::{Found, Hit, search};
+pub use search::{Found, Hit, matches, search};

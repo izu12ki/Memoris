@@ -216,8 +216,8 @@ impl State {
     fn insert_emoji(&mut self, glyph: &str) {
         self.remember_emoji(glyph);
         self.close_popup();
-        if self.find.query.focused {
-            self.find.query.insert(glyph);
+        if let Some(field) = self.field() {
+            field.insert(glyph);
             self.look(false);
         } else if self.tables.cell.is_some() {
             self.insert_in_cell(glyph);
