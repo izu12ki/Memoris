@@ -541,6 +541,9 @@ impl Walker {
         let first = self.embeds.len();
         self.inline(src, at(from)..line.end, shown);
         let embeds = &mut self.embeds[first..];
+        if embeds.is_empty() {
+            return;
+        }
         let ink = |r: &Range<usize>| src[r.clone()].chars().filter(|c| !c.is_whitespace()).count();
         let alone = ink(&line) == embeds.iter().map(|e| ink(&e.range)).sum::<usize>();
         for e in embeds {
@@ -573,8 +576,10 @@ impl Walker {
         // 対になる記号がもうないと分かったら、長い行で探し直さない。
         let mut unmatched: Vec<&str> = Vec::new();
         let mut i = r.start;
-        while let Some(c) = src[i..r.end].chars().next() {
+        while let Some(plain) = src[i..r.end].bytes().position(may_mark) {
+            i += plain;
             let rest = &src[i..r.end];
+            let Some(c) = rest.chars().next() else { break };
             let run = rest.chars().take_while(|x| *x == c).count();
             let before = src[r.start..i].chars().next_back();
             let step = match c {
@@ -683,6 +688,11 @@ impl Walker {
             i += step;
         }
     }
+}
+
+/// `inline` で意味を持つことがある文字か。ほかの文字は、まとめて読み飛ばす。
+fn may_mark(b: u8) -> bool {
+    matches!(b, b'\\' | b'`' | b'!' | b'[' | b'#' | b'h' | b'*' | b'_' | b'~' | b'=')
 }
 
 /// 強調を閉じる記号の位置。`text` は開く記号の次から。
