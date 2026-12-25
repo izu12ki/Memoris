@@ -2,7 +2,7 @@
 
 A small, fast Markdown notepad for macOS, Linux and Windows. [日本語](README.ja.md)
 
-**[Download](https://izu12ki.github.io/Memoris/)**
+**[Download](https://izu12ki.github.io/Memoris/)** | [See what it can do](https://izu12ki.github.io/Memoris/features.html)
 
 ![Memoris with a note open](docs/screenshot.png)
 
@@ -155,6 +155,10 @@ cargo fmt --check
 ```
 
 After a release build, `scripts/measure.sh` checks launch time, memory, CPU and size against the limits set in the script, on macOS. `scripts/linux-ime/run.sh` checks Japanese input on Linux with Docker.
+
+### Remaking the videos on the features page
+
+When the screen changes, run `scripts/site-media.py` to remake the videos and images in `site/media/`. Add a name, as in `scripts/site-media.py find`, to make just one. It needs `ffmpeg`, `cwebp` and `rsvg-convert`.
 
 ### Release
 
