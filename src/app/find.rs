@@ -1,7 +1,7 @@
 //! 横断検索。検索欄と結果、別のスレッドでの検索とのやりとり。
 use super::state::State;
 use crate::markdown;
-use crate::store::{self, Found, Hit};
+use crate::store::{Found, Hit, Searcher};
 use rune::{Latest, TextEdit, Tx, Waker};
 use std::ops::Range;
 use std::sync::Arc;
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// 入力が止まってから検索を始めるまでの時間。
-const PAUSE: Duration = Duration::from_millis(150);
+const PAUSE: Duration = Duration::from_millis(50);
 
 pub struct Find {
     /// 検索欄。
@@ -24,6 +24,7 @@ pub struct Find {
     entered: bool,
     /// 言葉が変わった。結果が届いたら、一覧の先頭から見せる。
     changed: bool,
+    searcher: Arc<Searcher>,
     answer: Latest<Found>,
     /// 検索のたびに増やす番号。古い検索はこれを見てやめる。
     turn: Arc<AtomicU64>,
@@ -38,6 +39,7 @@ impl Default for Find {
             jumped: None,
             entered: false,
             changed: false,
+            searcher: Arc::default(),
             answer: Latest::default().debounce(PAUSE),
             turn: Arc::default(),
         }
@@ -110,10 +112,10 @@ impl State {
         self.find.entered = false;
         self.find.changed |= query != self.find.asked;
         self.find.asked.clone_from(&query);
-        let turn = self.find.turn.clone();
+        let (turn, searcher) = (self.find.turn.clone(), self.find.searcher.clone());
         let mine = turn.fetch_add(1, Ordering::Relaxed) + 1;
         self.find.answer.request_opt((folder, query), move |(folder, query)| {
-            store::search(&folder, &query, || turn.load(Ordering::Relaxed) != mine)
+            searcher.search(&folder, &query, || turn.load(Ordering::Relaxed) != mine)
         });
     }
 

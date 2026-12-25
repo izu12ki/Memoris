@@ -1,6 +1,7 @@
 //! ファイルと設定。画面には依存しない。
 mod autosave;
 mod config;
+mod digest;
 mod document;
 mod images;
 mod notes;
@@ -13,4 +14,4 @@ pub use images::{
     ImageIndex, copy_image, find_image, image_size, index_images, is_image, nearest_image, save_image,
 };
 pub use notes::{Pins, Recent, daily_note, name, new_note, title};
-pub use search::{Found, Hit, matches, search};
+pub use search::{Found, Hit, Searcher, matches};

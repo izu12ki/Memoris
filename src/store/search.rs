@@ -1,15 +1,30 @@
-//! メモのフォルダの中から、文章を探す。索引は作らず、毎回ファイルを読む。
-use super::document::Document;
+//! メモのフォルダの中から、文章を探す。索引のファイルは作らない。
+//!
+//! 時間のほとんどは、ファイルを開くのにかかる。そこで、複数のスレッドで読み、一度読んだメモは小さな要約を覚えて、
+//! 語がありえないメモを次から開かない。見つかった行は、いつも今のファイルから出す。
+use super::digest::Digest;
+use super::document::decode;
 use super::notes::title_of;
+use std::collections::HashMap;
 use std::fs;
+use std::io::Read as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 /// 1 つのメモから出す行数。
 pub const PER_NOTE: usize = 3;
 /// 全体で出す行数。
 pub const MOST_HITS: usize = 100;
+/// 同時に読むスレッドの数の上限。
+const MOST_THREADS: usize = 8;
+/// 覚えておく要約の大きさの合計。文章にして、およそ 80 MB 分。超えた分のメモは、毎回読む。
+const MOST_SEEN: usize = 8 << 20;
+/// 変更されてからこの時間がたつまでは覚えない。更新日時の刻みが粗いと、続けて変わっても見分けられない。
+const SETTLED: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
@@ -30,51 +45,172 @@ pub struct Found {
     pub more: bool,
 }
 
-/// 空白で区切った語を、すべて含む行を探す。大文字と小文字は区別しない。新しく変更されたメモから順に返す。
-/// `stop` が true を返したら、途中でやめて None。
-pub fn search(folder: &Path, query: &str, stop: impl Fn() -> bool) -> Option<Found> {
-    let words: Vec<String> = query.split_whitespace().map(|w| fold(w).collect()).collect();
-    let mut found = Found::default();
-    let Some(first) = words.first() else { return Some(found) };
-    let mut notes = vec![];
-    collect(folder, &stop, &mut notes)?;
-    notes.sort_by(|a, b| b.cmp(a));
-    for (_, path) in notes {
-        if stop() {
-            return None;
-        }
-        // 読めないものと UTF-8 でないものは飛ばす。
-        let Ok(Document { text, .. }) = Document::open(&path) else { continue };
-        let folded: String = fold(&text).collect();
-        if !words.iter().all(|w| folded.contains(w)) {
-            continue;
-        }
-        let matches = text.split('\n').zip(folded.split('\n')).enumerate();
-        let matches = matches.filter(|(_, (_, folded))| words.iter().all(|w| folded.contains(w)));
-        for (n, (line, (text_line, folded))) in matches.enumerate() {
-            if n == PER_NOTE {
-                found.more = true;
-                break;
-            }
-            if found.hits.len() == MOST_HITS {
-                found.more = true;
-                return Some(found);
-            }
-            let at = folded.find(first).unwrap_or(0);
-            found.hits.push(Hit {
-                path: path.clone(),
-                title: title_of(&text, &path),
-                line,
-                text: text_line.to_owned(),
-                range: unfold(text_line, at..at + first.len()),
-            });
-        }
-    }
-    Some(found)
+/// 前に読んだメモを覚えておき、次の検索を速くする。
+#[derive(Default)]
+pub struct Searcher {
+    seen: Mutex<HashMap<PathBuf, (Stamp, Digest)>>,
 }
 
-/// フォルダの中の `.md` を、更新日時とともに集める。隠しフォルダとリンクされたフォルダは見ない。
-fn collect(folder: &Path, stop: &impl Fn() -> bool, notes: &mut Vec<(SystemTime, PathBuf)>) -> Option<()> {
+/// 同じなら、ファイルの中身も同じとみなす。
+#[derive(Debug, Clone, PartialEq)]
+struct Stamp {
+    modified: SystemTime,
+    len: u64,
+    /// ファイルの番号と、属性も含めて最後に変わった時刻。
+    #[cfg(unix)]
+    unix: (u64, u64, i64, i64),
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
+}
+
+impl Stamp {
+    fn new(meta: &fs::Metadata) -> Stamp {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt as _;
+        Stamp {
+            modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            len: meta.len(),
+            #[cfg(unix)]
+            unix: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+            #[cfg(not(unix))]
+            created: meta.created().ok(),
+        }
+    }
+}
+
+struct Note {
+    path: PathBuf,
+    stamp: Stamp,
+    digest: Option<Digest>,
+}
+
+/// 1 つのメモを調べた結果。
+#[derive(Default)]
+struct Looked {
+    hits: Vec<Hit>,
+    more: bool,
+    /// 初めて読んだときだけある。
+    digest: Option<Digest>,
+}
+
+impl Searcher {
+    /// 空白で区切った語を、すべて含む行を探す。大文字と小文字は区別しない。新しく変更されたメモから順に返す。
+    /// `stop` が true を返したら、途中でやめて None。
+    pub fn search(&self, folder: &Path, query: &str, stop: impl Fn() -> bool + Sync) -> Option<Found> {
+        let words: Vec<String> = query.split_whitespace().map(fold).collect();
+        if words.is_empty() {
+            return Some(Found::default());
+        }
+        // 前の検索がまだ動いていれば、やめて覚え終えるのを待つ。
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = SystemTime::now();
+        let mut notes = vec![];
+        collect(folder, &stop, &mut notes)?;
+        notes.sort_unstable_by(|a, b| (b.stamp.modified, &b.path).cmp(&(a.stamp.modified, &a.path)));
+        for note in &mut notes {
+            let known = seen.remove(&note.path).filter(|(stamp, _)| *stamp == note.stamp);
+            note.digest = known.map(|(_, digest)| digest);
+        }
+
+        let looked = look(&notes, &words, &stop);
+
+        // なくなったメモは忘れる。途中でやめても、読んだ分は覚える。
+        seen.clear();
+        let mut found = Found::default();
+        let mut size = 0;
+        let mut looked = looked.into_iter().peekable();
+        for (n, note) in notes.into_iter().enumerate() {
+            let new = looked.next_if(|(at, _)| *at == n).map(|(_, new)| new).unwrap_or_default();
+            found.more |= new.more;
+            for hit in new.hits {
+                if found.hits.len() == MOST_HITS {
+                    found.more = true;
+                    break;
+                }
+                found.hits.push(hit);
+            }
+            let settled = now.duration_since(note.stamp.modified).is_ok_and(|age| age > SETTLED);
+            if let Some(digest) = note.digest.or(new.digest).filter(|_| settled) {
+                size += digest.size();
+                if size <= MOST_SEEN {
+                    seen.insert(note.path, (note.stamp, digest));
+                }
+            }
+        }
+        (!stop()).then_some(found)
+    }
+}
+
+/// 語があるかもしれないメモを、複数のスレッドで先頭から順に調べる。`notes` の番号の順に返す。
+/// 出せる行数を超えるだけ見つかったら、残りは調べない。
+fn look(notes: &[Note], words: &[String], stop: &(impl Fn() -> bool + Sync)) -> Vec<(usize, Looked)> {
+    let may_have = |note: &Note| note.digest.as_ref().is_none_or(|d| words.iter().all(|w| d.may_contain(w)));
+    let maybe: Vec<usize> = (0..notes.len()).filter(|&n| may_have(&notes[n])).collect();
+    let (next, hits) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let work = || {
+        let (mut done, mut bytes, mut folded) = (vec![], vec![], String::new());
+        // 取った番号は必ず調べ終えるので、調べたメモに抜けはなく、先頭からの行がそろう。
+        while hits.load(Ordering::Relaxed) <= MOST_HITS && !stop() {
+            let Some(&n) = maybe.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+            let looked = read(&notes[n], words, &mut bytes, &mut folded);
+            hits.fetch_add(looked.hits.len(), Ordering::Relaxed);
+            done.push((n, looked));
+        }
+        done
+    };
+    let threads = thread::available_parallelism().map_or(1, usize::from).min(MOST_THREADS).min(maybe.len());
+    let mut looked = thread::scope(|scope| {
+        // 1 つは今のスレッドで動かす。スレッドを作れなくても、遅くなるだけで済む。
+        let others: Vec<_> =
+            (1..threads).filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
+        let mut looked = work();
+        for other in others {
+            looked.extend(other.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        }
+        looked
+    });
+    looked.sort_unstable_by_key(|(n, _)| *n);
+    looked
+}
+
+/// メモを読み、語をすべて含む行を探す。読めないものと UTF-8 でないものは飛ばす。`bytes` と `folded` は使い回す。
+fn read(note: &Note, words: &[String], bytes: &mut Vec<u8>, folded: &mut String) -> Looked {
+    let mut looked = Looked::default();
+    bytes.clear();
+    let read = fs::File::open(&note.path).and_then(|mut file| file.read_to_end(bytes));
+    let (Ok(_), Ok(raw)) = (read, std::str::from_utf8(bytes)) else { return looked };
+    fold_into(raw, folded);
+    if note.digest.is_none() {
+        looked.digest = Some(Digest::new(folded));
+    }
+    if !words.iter().all(|w| folded.contains(w)) {
+        return looked;
+    }
+    // 行と位置は、開いたときの本文に合わせる。
+    let Some((text, ..)) = decode(bytes) else { return looked };
+    if text.len() != bytes.len() {
+        fold_into(&text, folded);
+    }
+    let lines = text.split('\n').zip(folded.split('\n')).enumerate();
+    for (line, (text_line, folded)) in lines.filter(|(_, (_, line))| words.iter().all(|w| line.contains(w))) {
+        if looked.hits.len() == PER_NOTE {
+            looked.more = true;
+            break;
+        }
+        let at = folded.find(&words[0]).unwrap_or(0);
+        looked.hits.push(Hit {
+            path: note.path.clone(),
+            title: title_of(&text, &note.path),
+            line,
+            text: text_line.to_owned(),
+            range: unfold(text_line, at..at + words[0].len()),
+        });
+    }
+    looked
+}
+
+/// フォルダの中の `.md` を集める。隠しフォルダとリンクされたフォルダは見ない。
+fn collect(folder: &Path, stop: &impl Fn() -> bool, notes: &mut Vec<Note>) -> Option<()> {
     if stop() {
         return None;
     }
@@ -90,14 +226,44 @@ fn collect(folder: &Path, stop: &impl Fn() -> bool, notes: &mut Vec<(SystemTime,
             && let Ok(meta) = fs::metadata(&path)
             && meta.is_file()
         {
-            notes.push((meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), path));
+            notes.push(Note { path, stamp: Stamp::new(&meta), digest: None });
         }
     }
     Some(())
 }
 
-fn fold(text: &str) -> impl Iterator<Item = char> {
-    text.chars().flat_map(char::to_lowercase)
+/// 1 文字ずつ小文字にする。小文字にしても変わらない文字は、続いている分をまとめて写す。
+fn fold(text: &str) -> String {
+    let mut out = String::new();
+    fold_into(text, &mut out);
+    out
+}
+
+/// `out` は使い回す。
+fn fold_into(text: &str, out: &mut String) {
+    out.clear();
+    out.reserve(text.len());
+    // まだ写していない文字の始まりと、今見ている場所。
+    let (mut from, mut at) = (0, 0);
+    while let Some(&byte) = text.as_bytes().get(at) {
+        match byte {
+            // 英数字は、最後にまとめて直す。
+            0..=0x7f => at += 1,
+            // U+3000〜U+9FFF のかなや漢字に、大文字はない。3 バイトで書かれる。
+            0xe3..=0xe9 => at += 3,
+            _ => {
+                let Some(c) = text[at..].chars().next() else { break };
+                if !c.to_lowercase().eq([c]) {
+                    out.push_str(&text[from..at]);
+                    out.extend(c.to_lowercase());
+                    from = at + c.len_utf8();
+                }
+                at += c.len_utf8();
+            }
+        }
+    }
+    out.push_str(&text[from..]);
+    out.make_ascii_lowercase();
 }
 
 /// `fold` した文章の中の範囲を、元の文章の範囲に直す。長さが変わる文字があるため、1 文字ずつ数える。
@@ -118,11 +284,11 @@ fn unfold(text: &str, folded: Range<usize>) -> Range<usize> {
 
 /// 1 つの文章から、`query` と同じところをすべて探す。大文字と小文字は区別せず、空白も文字として扱う。
 pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
-    let word: String = fold(query).collect();
+    let word: String = fold(query);
     if word.is_empty() {
         return vec![];
     }
-    let folded: String = fold(text).collect();
+    let folded: String = fold(text);
     let mut chars = text.chars();
     // 元の文章と `folded` の、読み終えた長さ。
     let (mut at, mut seen) = (0, 0);
@@ -147,7 +313,7 @@ pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use crate::store::Document;
     use tempfile::TempDir;
 
     fn folder(notes: &[(&str, &str)]) -> TempDir {
@@ -160,7 +326,7 @@ mod tests {
         dir
     }
     fn found(dir: &TempDir, query: &str) -> Found {
-        search(dir.path(), query, || false).unwrap()
+        Searcher::default().search(dir.path(), query, || false).unwrap()
     }
     /// 見つかった行の文章。
     fn lines(dir: &TempDir, query: &str) -> Vec<String> {
@@ -250,7 +416,8 @@ mod tests {
         let dir = folder(&[("a.md", "鍵")]);
         fs::write(dir.path().join("b.md"), [0xff, 0xfe, 0x00]).unwrap();
         assert_eq!(lines(&dir, "鍵"), ["鍵"]);
-        assert_eq!(search(&dir.path().join("ない"), "鍵", || false), Some(Found::default()));
+        let none = Searcher::default().search(&dir.path().join("ない"), "鍵", || false);
+        assert_eq!(none, Some(Found::default()));
     }
 
     #[test]
@@ -265,7 +432,99 @@ mod tests {
     #[test]
     fn stops_when_asked() {
         let dir = folder(&[("a.md", "鍵")]);
-        assert_eq!(search(dir.path(), "鍵", || true), None);
+        assert_eq!(Searcher::default().search(dir.path(), "鍵", || true), None);
+    }
+
+    /// 書いたばかりのメモは要約を覚えないので、前に書いたことにする。
+    fn age(path: &Path) {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+    }
+
+    #[test]
+    fn notes_seen_before_are_remembered_until_they_are_gone() {
+        let dir = folder(&[("a.md", "鍵 1"), ("b.md", "鍵 2"), ("new.md", "鍵 3")]);
+        let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+        age(&a);
+        age(&b);
+        let searcher = Searcher::default();
+        let search = |query| searcher.search(dir.path(), query, || false).unwrap().hits.len();
+        assert_eq!(search("鍵"), 3);
+        let seen = || {
+            let mut seen: Vec<PathBuf> = searcher.seen.lock().unwrap().keys().cloned().collect();
+            seen.sort();
+            seen
+        };
+        assert_eq!(seen(), [a.clone(), b.clone()], "変わったばかりのメモは覚えない");
+        assert_eq!((search("鍵"), search("鍵 2"), search("扉")), (3, 1, 0), "覚えていても結果は同じ");
+        fs::remove_file(&b).unwrap();
+        assert_eq!((search("鍵"), seen()), (2, vec![a]));
+    }
+
+    /// 長さも更新日時も同じままの書き換えは、Windows では見分けられない。
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_note_is_read_again() {
+        let dir = folder(&[("a.md", "鍵"), ("b.md", "窓")]);
+        let (a, b) = (dir.path().join("a.md"), dir.path().join("b.md"));
+        age(&a);
+        age(&b);
+        let searcher = Searcher::default();
+        let search = |query| searcher.search(dir.path(), query, || false).unwrap().hits.len();
+        assert_eq!((search("鍵"), search("扉")), (1, 0));
+        fs::write(&a, "扉").unwrap();
+        assert_eq!((search("鍵"), search("扉")), (0, 1));
+        age(&a);
+        assert_eq!((search("鍵"), search("扉")), (0, 1));
+        fs::write(&a, "棚").unwrap();
+        age(&a);
+        assert_eq!((search("扉"), search("棚")), (0, 1), "更新日時が元に戻されていても気づく");
+        fs::rename(&b, &a).unwrap();
+        assert_eq!((search("棚"), search("窓")), (0, 1), "ほかのメモで置き換えられても気づく");
+    }
+
+    #[test]
+    fn a_search_that_was_stopped_does_not_spoil_the_next() {
+        let names: Vec<String> = (0..50).map(|n| format!("{n}.md")).collect();
+        let dir = folder(&names.iter().map(|n| (n.as_str(), "鍵")).collect::<Vec<_>>());
+        names.iter().for_each(|n| age(&dir.path().join(n)));
+        let searcher = Searcher::default();
+        let asked = AtomicUsize::new(0);
+        assert_eq!(searcher.search(dir.path(), "鍵", || asked.fetch_add(1, Ordering::Relaxed) > 10), None);
+        assert_eq!(searcher.search(dir.path(), "鍵", || false).unwrap().hits.len(), 50);
+    }
+
+    #[test]
+    fn hits_and_their_order_do_not_depend_on_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..300 {
+            let path = dir.path().join(format!("{n:03}.md"));
+            fs::write(&path, format!("# {n}\n{}", "鍵\n".repeat(n % 5))).unwrap();
+            age(&path);
+        }
+        // 更新日時が同じなら、名前の逆の順。
+        let mut want = vec![];
+        for n in (0..300).rev() {
+            want.extend((0..(n % 5).min(PER_NOTE)).map(|line| (n.to_string(), line + 1)));
+        }
+        want.truncate(MOST_HITS);
+        let searcher = Searcher::default();
+        for _ in 0..20 {
+            let found = searcher.search(dir.path(), "鍵", || false).unwrap();
+            let got: Vec<_> = found.hits.into_iter().map(|h| (h.title, h.line)).collect();
+            assert!(found.more);
+            assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn folding_is_the_same_as_lowercasing_each_character() {
+        let every: String = (0..=0x10ffff).filter_map(char::from_u32).collect();
+        let mixed = "Memo メモ ABCdef検索XYZ İK ΟΔΟΣ Ａé🔑\n";
+        for text in [every.as_str(), mixed, "", "a", "あ"] {
+            let want: String = text.chars().flat_map(char::to_lowercase).collect();
+            assert!(fold(text) == want, "{}", text.len());
+        }
     }
 
     /// `cargo test --release --lib -- --ignored search_cost --nocapture`
@@ -275,12 +534,28 @@ mod tests {
         let line = "これは検索の速さを測るための文章です。English words too.\n";
         let dir = tempfile::tempdir().unwrap();
         for n in 0..1000 {
-            fs::write(dir.path().join(format!("{n}.md")), line.repeat(80)).unwrap();
+            let path = dir.path().join(format!("{n}.md"));
+            fs::write(&path, line.repeat(80)).unwrap();
+            age(&path);
         }
-        let start = std::time::Instant::now();
-        assert!(found(&dir, "どこにもない").hits.is_empty());
-        let ms = start.elapsed().as_millis();
-        println!("1,000 件・約 6 MB の検索: {ms} ms");
-        assert!(ms <= 500);
+        let median = |searchers: &[Searcher], query: &str| {
+            let mut ms: Vec<f64> = (0..15)
+                .map(|n| {
+                    let start = std::time::Instant::now();
+                    let found = searchers[n % searchers.len()].search(dir.path(), query, || false).unwrap();
+                    assert_eq!(found.hits.is_empty(), query == "どこにもない");
+                    start.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            ms[7]
+        };
+        let new: Vec<Searcher> = (0..15).map(|_| Searcher::default()).collect();
+        let first = median(&new, "どこにもない");
+        let (again, common) = (median(&new[..1], "どこにもない"), median(&new[..1], "検索"));
+        println!(
+            "1,000 件・約 6 MB の検索: 初回 {first:.1} ms、2 回目から {again:.1} ms、どのメモにもある語 {common:.1} ms"
+        );
+        assert!(first <= 50.0 && again <= 10.0 && common <= 10.0);
     }
 }
