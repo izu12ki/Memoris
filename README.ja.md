@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/izu12ki/Memoris/main/scripts/instal
 
 ほかの OS の場合や、手で入れる場合は、[最新のリリース](https://github.com/izu12ki/Memoris/releases/latest)から、お使いの OS のファイルをダウンロードしてください。[ビルド](#ビルド)もできます。最初に開くときに、確認や警告が出ます。
 
-- **macOS:** 「開く」を選びます。Apple の公証を受けていない v0.2.0 以前では、一度開いてから、「システム設定」→「プライバシーとセキュリティ」で「このまま開く」を選びます。
+- **macOS:** dmg を開き、Memoris を Applications に移してから、そこから開きます。確認が出たら「開く」を選びます。Apple の公証を受けていない v0.2.0 以前では、一度開いてから、「システム設定」→「プライバシーとセキュリティ」で「このまま開く」を選びます。
 - **Windows:** 「詳細情報」→「実行」を選びます。
 
 ## キー
@@ -179,7 +179,13 @@ gh release upload "$TAG" dist/memoris-macos-arm64.dmg
 git switch main
 ```
 
-最後に、下書きから「Do not publish yet」の行を消して公開します。macOS のファイルがないと、「更新」のボタンでも `scripts/install.sh` でもダウンロードできません。
+最後に、下書きから「Do not publish yet」の行を消して公開します。公開したら、サイトのダウンロードのリンクを新しい版に直し、`site/index.html` を `main` に push します。
+
+```bash
+sed -i '' "s|releases/download/v[0-9.]*/|releases/download/$TAG/|" site/index.html
+```
+
+macOS のファイルがないと、「更新」のボタンでも `scripts/install.sh` でもダウンロードできません。
 
 ### 言語を足す
 
