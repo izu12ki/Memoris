@@ -171,6 +171,8 @@ Add it to `Lang` and `Words` in [src/i18n.rs](src/i18n.rs). A missing string is 
 
 Bug reports and feature requests are welcome in [Issues](https://github.com/izu12ki/Memoris/issues). Reports from Windows and Linux help the most. Memoris puts being lightweight first, so features that make it slower or use more memory are not accepted. Before sending a pull request, please read [CONTRIBUTING.md](CONTRIBUTING.md).
 
+If Memoris is useful to you, you can support its development on [GitHub Sponsors](https://github.com/sponsors/izu12ki).
+
 ## Licence
 
 [MIT](LICENSE). Memoris is built with [Rune](https://github.com/anomalyco/rune); see [THIRD_PARTY.md](THIRD_PARTY.md) for everything it includes.
