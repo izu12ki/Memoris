@@ -83,7 +83,7 @@ fn families(state: &State) -> (&'static str, &'static str) {
     (sans.leak(), mono.leak())
 }
 
-/// 設定を読み、窓を出すだけになったアプリ。`scripts/measure-search` も使う。
+/// 設定を読み、窓を出すだけになったアプリ。`scripts/measure-use` も使う。
 pub fn start() -> App<State> {
     let languages = rune::system_languages();
     let state = settings::with_updates(State::start(config_dir(), &languages));

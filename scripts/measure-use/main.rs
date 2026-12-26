@@ -1,14 +1,21 @@
-//! macOS で、窓を出したまま検索し、メモリと CPU を測る。手順は `scripts/measure-obsidian.mjs` と同じ。
-//! 使い方: scripts/measure-search.sh [メモの件数]
+//! macOS で、窓を出したまま入力や検索をし、メモリと CPU を測る。手順は `scripts/measure-obsidian.mjs` と同じ。
+//! 使い方: scripts/measure-use.sh type|search [メモの件数]
 use std::process::Command;
 use std::time::Duration;
 use std::{fs, process, thread};
 
 /// どれも 1 件のメモにだけある。
 const WORDS: [&str; 3] = ["目印七", "青空三", "夕焼五"];
+/// 入力する文字の数。1 秒に 5 文字。
+const TYPED: usize = 50;
 
 fn main() {
-    let count: usize = std::env::args().nth(1).map_or(1000, |n| n.parse().expect("メモの件数"));
+    let typing = match std::env::args().nth(1).as_deref() {
+        Some("type") => true,
+        Some("search") => false,
+        _ => panic!("type か search を指定してください"),
+    };
+    let count: usize = std::env::args().nth(2).map_or(1000, |n| n.parse().expect("メモの件数"));
     let dir = tempfile::tempdir().unwrap();
     let (config, notes) = (dir.path().join("cfg"), dir.path().join("notes"));
     fs::create_dir_all(&config).unwrap();
@@ -39,6 +46,36 @@ fn main() {
                 s.start_search();
             });
         };
+        if typing {
+            // 点滅が止まり、起動の片づけが済むのを待つ。
+            sleep(25_000);
+            let start = cpu();
+            sleep(10_000);
+            let (rested, idle) = (cpu(), memory());
+            handle.update(|s, _| s.edit.set_selection(0, 0));
+            let from = cpu();
+            for _ in 0..TYPED {
+                handle.update(|s, _| {
+                    s.edit.insert("あ");
+                });
+                sleep(200);
+            }
+            let typed = cpu();
+            println!(
+                "{count} 件: 待機 {idle:.0} MB・CPU {:.2} 秒、入力 {:.0} MB・CPU {:.2} 秒（どちらも 10 秒間）",
+                rested - start,
+                memory(),
+                typed - from
+            );
+            // 自動で保存されたか。
+            sleep(3000);
+            let saved = fs::read_to_string(&open).unwrap().starts_with(&"あ".repeat(TYPED));
+            drop(_dir);
+            if !saved {
+                eprintln!("入力した文字が保存されていません");
+            }
+            process::exit(i32::from(!saved));
+        }
         sleep(10_000);
         let idle = memory();
         let start = cpu();

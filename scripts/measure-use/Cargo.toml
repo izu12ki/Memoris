@@ -1,12 +1,12 @@
-# 検索のメモリと CPU を測る。Memoris の examples に置くと、開発用の Rune の機能が入ってメモリが増えるため、分けてある。
+# 待機・入力・検索のメモリと CPU を測る。Memoris の examples に置くと、開発用の Rune の機能が入ってメモリが増えるため、分けてある。
 [package]
-name = "measure-search"
+name = "measure-use"
 version = "0.0.0"
 edition = "2024"
 publish = false
 
 [[bin]]
-name = "measure-search"
+name = "measure-use"
 path = "main.rs"
 
 [dependencies]

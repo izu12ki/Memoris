@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// macOS で、Obsidian を README の「速さ」と同じ条件で測る。使い方: scripts/measure-obsidian.mjs [起動の回数]
+// macOS で、Obsidian を README の「速さ」と同じ条件で測る。使い方: scripts/measure-obsidian.mjs [起動の回数] [launch|time|search|type]
+// 2 つ目を付けると、起動と待機、入力と検索の時間、検索中のメモリと CPU、待機・入力中のメモリと CPU のうち、1 つだけ測る。
 // 設定とメモは一時フォルダに置く。ふだん使っている Obsidian には触れず、起動したままでもよい。プラグインは標準のものだけ。
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -8,6 +9,8 @@ import path from "node:path";
 
 const APP = "/Applications/Obsidian.app";
 const RUNS = Number(process.argv[2] ?? 10);
+const only = process.argv[3];
+const want = (part) => !only || only === part;
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "obsidian-")));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const median = (xs) => xs.toSorted((a, b) => a - b)[Math.floor((xs.length - 1) / 2)];
@@ -96,28 +99,30 @@ function memory() {
 const short = Array.from({ length: 100 }, (_, i) => `${i + 1} 行目は **太字** と [リンク](https://example.com) を含みます。\n`).join("");
 
 try {
-  const small = vault("small", short);
-  const times = [];
-  for (let n = 0; n < RUNS; n++) {
-    const o = await launch(small);
-    if (n === 0) console.log(await o.run("document.title"));
-    else times.push(o.took); // 1 回目は準備が入るので除く
-    o.close();
-    if (n < RUNS - 1) await sleep(500), await stop();
+  if (want("launch")) {
+    const small = vault("small", short);
+    const times = [];
+    for (let n = 0; n < RUNS; n++) {
+      const o = await launch(small);
+      if (n === 0) console.log(await o.run("document.title"));
+      else times.push(o.took); // 1 回目は準備が入るので除く
+      o.close();
+      if (n < RUNS - 1) await sleep(500), await stop();
+    }
+    console.log(`起動からメモが出るまで: 中央値 ${median(times).toFixed(2)} 秒（${Math.min(...times).toFixed(2)}〜${Math.max(...times).toFixed(2)}）`);
+    await sleep(25000);
+    console.log(`待機中のメモリ: ${memory()} MB（全プロセス）`);
+    const before = cpu();
+    await sleep(10000);
+    console.log(`待機中の CPU（10 秒間）: ${(cpu() - before).toFixed(2)} 秒`);
+    await stop();
   }
-  console.log(`起動からメモが出るまで: 中央値 ${median(times).toFixed(2)} 秒（${Math.min(...times).toFixed(2)}〜${Math.max(...times).toFixed(2)}）`);
-  await sleep(25000);
-  console.log(`待機中のメモリ: ${memory()} MB（全プロセス）`);
-  const before = cpu();
-  await sleep(10000);
-  console.log(`待機中の CPU（10 秒間）: ${(cpu() - before).toFixed(2)} 秒`);
-  await stop();
 
   const long = "これは **太字** と [リンク](https://example.com) を含む行です。\n".repeat(1000);
   const line = "これは検索の速さを測るための文章です。English words too.\n";
   // どれも 1 件のメモにだけある。
   const words = ["目印七", "青空三", "夕焼五"];
-  for (const count of [1000, 10000]) {
+  for (const count of only === "launch" ? [] : only === "type" ? [1000] : [1000, 10000]) {
     const large = vault(`large${count}`, long, (notes) => {
       for (let n = 0; n < count; n++) {
         const at = [777, 333, 555].indexOf(n);
@@ -129,7 +134,7 @@ try {
     await o.run(`(async () => { const c = app.metadataCache; while (Object.keys(c.fileCache).length <= ${count} || c.inProgressTaskCount)
       await new Promise((r) => setTimeout(r, 100)); })()`);
     await sleep(8000);
-    if (count === 1000) {
+    if (count === 1000 && want("time")) {
       // 文字を入れて、画面の配置が決まるまで。描く時間は含めない。
       const typing = await o.run(`(async () => { const ms = []; const e = app.workspace.activeEditor.editor; e.focus(); e.setCursor(0, 0);
         for (let i = 0; i < 40; i++) { const t = performance.now(); e.replaceSelection("あ"); document.body.offsetHeight;
@@ -140,7 +145,7 @@ try {
     o.close();
     await stop();
     // 起動してすぐと、しばらくたってからの、最初の検索。
-    for (const wait of [0, 10000]) {
+    for (const wait of want("time") ? [0, 10000] : []) {
       const [first, again] = [[], []];
       for (let n = 0; n < 3; n++) {
         o = await launch(large);
@@ -161,9 +166,9 @@ try {
       const show = (ms) => ms.map((n) => n.toFixed(0)).join("・");
       console.log(`${count.toLocaleString()} 件の検索、起動して ${wait / 1000 + 1} 秒後: 最初 ${show(first)} ms、2 回目から ${show(again)} ms`);
     }
-    // 検索で増えるメモリと、使う CPU。手順は scripts/measure-search と同じ。開くメモは、待機中のメモリのときと同じ。
+    // 検索で増えるメモリと、使う CPU。手順は scripts/measure-use と同じ。開くメモは、待機中のメモリのときと同じ。
     fs.writeFileSync(path.join(tmp, `large${count}/notes/t.md`), short);
-    for (let n = 0; n < 4; n++) {
+    for (let n = 0; want("search") && n < 4; n++) {
       o = await launch(large);
       await sleep(10000);
       const idle = memory();
@@ -180,6 +185,23 @@ try {
       if (hits !== 1) throw new Error(`${hits} 件見つかりました`);
       // 1 回目は、変えたメモの準備が入るので除く。
       if (n > 0) console.log(`${count.toLocaleString()} 件: メモリ ${idle} → ${memory()} MB、CPU 最初 ${(one - start).toFixed(2)} 秒、続く 10 回 ${(ten - one).toFixed(2)} 秒`);
+      o.close();
+      await stop();
+    }
+    // 待機中と、1 秒に 5 文字を入れる間。手順は scripts/measure-use と同じ。
+    for (let n = 0; count === 1000 && want("type") && n < 4; n++) {
+      o = await launch(large);
+      await sleep(25000);
+      const start = cpu();
+      await sleep(10000);
+      const [rested, idle] = [cpu(), memory()];
+      await o.run(`{ const e = app.workspace.activeEditor.editor; e.focus(); e.setCursor(0, 0); }`);
+      const from = cpu();
+      for (let i = 0; i < 50; i++) await o.run(`app.workspace.activeEditor.editor.replaceSelection("あ")`), await sleep(200);
+      const [typed, used] = [cpu(), memory()];
+      await sleep(3000);
+      if (!fs.readFileSync(path.join(tmp, `large${count}/notes/t.md`), "utf8").startsWith("あ".repeat(50 * (n + 1)))) throw new Error("入力した文字が保存されていません");
+      if (n > 0) console.log(`${count.toLocaleString()} 件: 待機 ${idle} MB・CPU ${(rested - start).toFixed(2)} 秒、入力 ${used} MB・CPU ${(typed - from).toFixed(2)} 秒（どちらも 10 秒間）`);
       o.close();
       await stop();
     }
