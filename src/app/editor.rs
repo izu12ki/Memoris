@@ -131,7 +131,7 @@ pub fn editor(s: &State, dark: bool) -> El {
     gaps.sort_by_key(SpanStyle::start);
     let mut input = text_input(&s.edit, body)
         .key("editor")
-        .spellcheck(s.config.spellcheck)
+        .spellcheck(s.checks_spelling())
         .spellcheck_skip(skip)
         .mono_tab_columns(NonZeroU8::new(s.config.indent_width).unwrap_or(NonZeroU8::MIN))
         .label(s.words().body)

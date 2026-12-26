@@ -727,7 +727,7 @@ fn cell_input(s: &State, cell: Cell, body: TextStyle, dark: bool) -> El {
     text_input(&s.tables.edit, body)
         .text_highlights(found)
         .key("cell-editor")
-        .spellcheck(s.config.spellcheck)
+        .spellcheck(s.checks_spelling())
         // 長い URL なども、セルの幅で折り返す。
         .wrap_anywhere()
         .label(s.words().cell)

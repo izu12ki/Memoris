@@ -791,6 +791,27 @@ fn the_caret_stops_blinking_when_nothing_happens() {
 }
 
 #[test]
+fn spelling_is_checked_once_typing_stops() {
+    let mut ui = Ui::with("abc");
+    ui.wait(1.0);
+    assert!(ui.rt.state.checks_spelling());
+    for _ in 0..5 {
+        ui.typed("d");
+        ui.wait(0.2);
+        assert!(!ui.rt.state.checks_spelling(), "入力が続く間は確かめない");
+    }
+    ui.wait(0.5);
+    assert!(ui.rt.state.checks_spelling());
+    ui.key(Key::Left);
+    ui.wait(0.1);
+    assert!(ui.rt.state.checks_spelling(), "キャレットの移動では消さない");
+
+    ui.rt.state.config.spellcheck = false;
+    ui.wait(1.0);
+    assert!(!ui.rt.state.checks_spelling());
+}
+
+#[test]
 fn leaving_a_deleted_note_writes_it_back_unless_dismissed() {
     type Leave = fn(&mut Ui);
     let ways: [Leave; 2] = [|ui| ui.click("new"), |ui| _ = ui.rt.request_quit(rune::QuitReason::User)];
