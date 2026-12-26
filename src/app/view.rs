@@ -3,6 +3,7 @@ use super::editor::editor;
 use super::popup::help_button;
 use super::sidebar::{bar, button, sidebar, with_file_menu};
 use super::state::{Notice, State};
+use super::table::GUTTER;
 use super::within::find_bar;
 use crate::store::default_folder;
 use rune::tok::{self, type_};
@@ -89,15 +90,17 @@ fn page(s: &State, dark: bool) -> El {
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .px(48.0)
+        .pl(48.0 - GUTTER)
+        .pr(48.0)
         .pt(6.0)
-        .pb(28.0)
         .scroll(ScrollSpec::default());
+    // 本文より下の余白。押すと、本文の最後に移る。
+    let below = el().key("below").w_full().grow(1.0).min_h(28.0).on_press(State::press_below);
     let mut page = col().grow(1.0).min_h(0.0).w_full();
     if s.within.open {
         page = page.child(find_bar(s, dark));
     }
-    page.child(scroll.child(editor(s, dark))).child(
+    page.child(scroll.child(editor(s, dark)).child(below)).child(
         row()
             .w_full()
             .h(30.0)

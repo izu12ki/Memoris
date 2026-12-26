@@ -98,7 +98,7 @@ pub fn capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.popup.is_some() {
         return s.popup_key(ev, Command::of(ev), tx);
     }
-    if !s.is_composing() && s.column_key(ev) {
+    if !s.is_composing() && s.picked_key(ev) {
         return true;
     }
     match Command::of(ev) {

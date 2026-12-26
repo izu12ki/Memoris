@@ -30,6 +30,12 @@ pub enum TableEdit {
     /// この番号の行の前に、空の行を足す。見出しの前には足せない。
     AddRow(usize),
     DeleteRow(usize),
+    DuplicateRow(usize),
+    /// 見出しは動かせず、見出しの上にも動かせない。
+    MoveRow {
+        from: usize,
+        to: usize,
+    },
 }
 
 /// 表の行。`lines` の 0 番目は見出し、1 番目は区切り。
@@ -218,6 +224,20 @@ pub fn edit_table(src: &str, table: usize, edit: TableEdit) -> Option<Edit> {
             }
             rows.remove(at + 1);
         }
+        TableEdit::DuplicateRow(at) => {
+            if at == 0 || at >= b.rows() {
+                return None;
+            }
+            rows.insert(at + 1, rows[at + 1].clone());
+        }
+        TableEdit::MoveRow { from, to } => {
+            let body = 1..b.rows();
+            if from == to || !body.contains(&from) || !body.contains(&to) {
+                return None;
+            }
+            let row = rows.remove(from + 1);
+            rows.insert(to + 1, row);
+        }
     }
     let mut insert = rows.iter().map(Row::write).collect::<Vec<_>>().join(if crlf { "\r\n" } else { "\n" });
     if src[b.range.clone()].ends_with('\r') {
@@ -227,6 +247,7 @@ pub fn edit_table(src: &str, table: usize, edit: TableEdit) -> Option<Edit> {
 }
 
 /// 1 行を、前後の空白とセルに分けたもの。
+#[derive(Clone)]
 struct Row {
     lead: String,
     slots: Vec<String>,

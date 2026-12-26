@@ -18,8 +18,8 @@ pub struct Tables {
     pub edit: TextEdit,
     /// 本文に戻し終えた文字。
     seen: String,
-    /// 選んだ列。表の始まりと列の番号。
-    picked: Option<(usize, usize)>,
+    /// 選んだ列か行と、その表の始まり。
+    picked: Option<(usize, Line)>,
     /// 動かしている列。表の始まり、元の場所、今の行き先。
     drag: Option<(usize, usize, usize)>,
     /// マウスの下の文字の、本文での位置。
@@ -46,6 +46,13 @@ pub(super) enum Move {
         below: bool,
     },
     Undo,
+}
+
+/// 表の列か行。見出しの行は 0。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Line {
+    Column(usize),
+    Row(usize),
 }
 
 /// 文を隠して、罫線や絵で見せているところ。`row` は表の最後の行。画像なら None。
@@ -149,6 +156,15 @@ impl State {
         self.edit.set_caret(at);
         self.focus_editor();
         self.stirred();
+    }
+
+    /// 本文より下の余白を押した。本文の最後に移る。表で終わっていれば、その下に出る。
+    pub(super) fn press_below(&mut self) {
+        self.finish_typing();
+        match last_table(&self.edit.text) {
+            Some(table) => self.step_after(table),
+            None => self.step_out(self.edit.text.len()),
+        }
     }
 
     /// キャレットが表の中にあれば、そのセルに入る。
@@ -474,16 +490,30 @@ impl State {
     /// 列を選ぶ。続けて Backspace を押すと消える。
     fn pick_column(&mut self, table: usize, col: usize) {
         if self.enter_cell(Cell { table, row: 0, col }, usize::MAX) {
-            self.tables.picked = Some((table, col));
+            self.tables.picked = Some((table, Line::Column(col)));
         }
     }
 
-    /// 列を選んでいるときのキー。true なら、ほかには渡さない。
-    pub(super) fn column_key(&mut self, ev: &KeyEvent) -> bool {
-        let Some((table, col)) = self.tables.picked.take() else { return false };
+    /// 行を選ぶ。続けて Backspace を押すと消える。
+    fn pick_row(&mut self, table: usize, row: usize) {
+        if self.enter_cell(Cell { table, row, col: 0 }, usize::MAX) {
+            self.tables.picked = Some((table, Line::Row(row)));
+        }
+    }
+
+    /// 列や行を選んでいるときのキー。true なら、ほかには渡さない。
+    pub(super) fn picked_key(&mut self, ev: &KeyEvent) -> bool {
+        let Some((table, line)) = self.tables.picked.take() else { return false };
         match ev.key {
             Key::Backspace | Key::Delete => {
-                self.change_table(Cell { table, row: 0, col }, TableEdit::DeleteColumn(col));
+                match line {
+                    Line::Column(col) => {
+                        self.change_table(Cell { table, row: 0, col }, TableEdit::DeleteColumn(col));
+                    }
+                    Line::Row(row) => {
+                        self.change_table(Cell { table, row, col: 0 }, TableEdit::DeleteRow(row));
+                    }
+                }
                 true
             }
             Key::Escape => true,
@@ -505,7 +535,7 @@ impl State {
                         Cell { table, row: 0, col: to },
                         TableEdit::MoveColumn { from: col, to },
                     );
-                    self.tables.picked = Some((table, to));
+                    self.tables.picked = Some((table, Line::Column(to)));
                 }
             }
         }
@@ -554,6 +584,24 @@ impl State {
             .item(item("row-delete", w.delete_row).enabled(body))
     }
 
+    /// 行のメニュー。見出しは、下に足すことだけできる。
+    fn row_menu(&self, cell: Cell) -> PopupMenu {
+        let w = self.words();
+        let body = cell.row > 0;
+        let below = Cell { row: cell.row + 1, ..cell };
+        let last = markdown::cell_source(&self.edit.text, below).is_none();
+        let item = |id: &str, title: &str| PopupItem::new(format!("table-row-{id}"), title);
+        PopupMenu::new()
+            .item(item("above", w.add_above).enabled(body))
+            .item(item("below", w.add_below))
+            .separator()
+            .item(item("up", w.move_up).enabled(cell.row > 1))
+            .item(item("down", w.move_down).enabled(body && !last))
+            .separator()
+            .item(item("duplicate", w.duplicate_row).enabled(body))
+            .item(item("delete", w.delete_row).enabled(body))
+    }
+
     fn table_menu_picked(&mut self, cell: Cell, id: &str) {
         let Cell { row, col, .. } = cell;
         let at = |row, col| Cell { row, col, ..cell };
@@ -571,14 +619,16 @@ impl State {
             "delete" => (cell, TableEdit::DeleteColumn(col)),
             "row-above" => (cell, TableEdit::AddRow(row)),
             "row-below" => (at(row + 1, col), TableEdit::AddRow(row + 1)),
+            "row-up" if row > 1 => (at(row - 1, col), TableEdit::MoveRow { from: row, to: row - 1 }),
+            "row-down" => (at(row + 1, col), TableEdit::MoveRow { from: row, to: row + 1 }),
+            "row-duplicate" => (at(row + 1, col), TableEdit::DuplicateRow(row)),
             "row-delete" => (cell, TableEdit::DeleteRow(row)),
             _ => return,
         };
         self.change_table(next, edit);
     }
 
-    fn open_table_menu(&mut self, cell: Cell, press: PointerPress, tx: &mut Tx) {
-        let menu = self.table_menu(PopupMenu::new(), cell);
+    fn open_table_menu(&mut self, menu: PopupMenu, cell: Cell, press: PointerPress, tx: &mut Tx) {
         tx.popup_menu(menu, press, move |s: &mut State, id, _| {
             if let Some(id) = id {
                 s.table_menu_picked(cell, id);
@@ -599,8 +649,10 @@ fn table_end(text: &str, table: usize) -> Option<usize> {
     styled.tables.iter().find(|t| t.range.start == table).map(|t| t.range.end)
 }
 
-/// つまみの高さ。
+/// つまみの太さ。
 const GRIP: f32 = 13.0;
+/// 本文の左の、行のつまみを出すところ。入力欄の左の余白にもなる。
+pub(super) const GUTTER: f32 = GRIP + 1.0;
 
 pub(super) fn grid(s: &State, table: &Table, n: usize, body: TextStyle, dark: bool) -> El {
     let (t, accent) = (tok::theme(dark), s.accent(dark));
@@ -609,6 +661,7 @@ pub(super) fn grid(s: &State, table: &Table, n: usize, body: TextStyle, dark: bo
     let start = table.range.start;
     let columns = table.aligns.len();
     let picked = s.tables.picked.filter(|p| p.0 == start).map(|p| p.1);
+    let column = |x| picked == Some(Line::Column(x));
     let target = s.tables.drag.filter(|d| d.0 == start).map(|d| d.2);
     let (from, to) = s.edit.range();
     let selected = s.tables.cell.is_none() && from < to && from <= start && table.range.end <= to;
@@ -618,7 +671,7 @@ pub(super) fn grid(s: &State, table: &Table, n: usize, body: TextStyle, dark: bo
         if x > 0 {
             grips = grips.child(el().w(1.0));
         }
-        grips = grips.child(grip(start, x, columns, n, picked == Some(x) || target == Some(x), (t, accent)));
+        grips = grips.child(grip(start, x, columns, n, column(x) || target == Some(x), (t, accent)));
     }
     let found: Vec<_> = s.within.marks(text).filter(|(r, _)| table.range.contains(&r.start)).collect();
     let mut rows = col().w_full().border(1.0, line).radius(6.0);
@@ -626,7 +679,14 @@ pub(super) fn grid(s: &State, table: &Table, n: usize, body: TextStyle, dark: bo
         rows = rows.fill(accent.alpha(0.18));
     }
     for (y, cells) in table.rows.iter().enumerate() {
-        let mut r = row().w_full();
+        let lit = picked == Some(Line::Row(y));
+        // つまみは、表の左の余白に出す。そこにマウスを移しても消えないよう、行と同じ組にする。
+        let group = format!("row-{n}-{y}");
+        let grip = row_grip(start, y, n, lit, (t, accent));
+        let gutter = row().w(GUTTER).grow(1.0).offset(-GUTTER, 0.0).child(grip);
+        let gutter = gutter.hover_group_shared(group.as_str());
+        let mut r = row().w_full().hover_group_shared(group.as_str());
+        r = r.child(col().w(0.0).self_stretch().child(gutter));
         if y > 0 {
             rows = rows.child(el().w_full().h(1.0).fill(line));
         }
@@ -662,17 +722,18 @@ pub(super) fn grid(s: &State, table: &Table, n: usize, body: TextStyle, dark: bo
                 .child(content.w_full().align(align));
             if target == Some(x) {
                 area = area.fill(accent.alpha(0.2));
-            } else if picked == Some(x) {
+            } else if column(x) || lit {
                 area = area.fill(accent.alpha(0.1));
             }
-            if active {
+            // 選んだ列や行は、1 つの色で見せる。
+            if active && picked.is_none() {
                 area = area.fill(t.text.alpha(0.06));
             }
             let source = source.clone();
             r = r.child(area.on_press(move |s: &mut State| s.press_cell(cell, &source)).on_secondary_press(
                 move |s: &mut State, press: PointerPress, tx: &mut Tx| {
                     s.enter_cell(cell, usize::MAX);
-                    s.open_table_menu(cell, press, tx);
+                    s.open_table_menu(s.table_menu(PopupMenu::new(), cell), cell, press, tx);
                 },
             ));
         }
@@ -725,7 +786,8 @@ fn grip(table: usize, x: usize, columns: usize, n: usize, lit: bool, (t, accent)
         .on_drag(move |s: &mut State, drag, _| s.drag_column(table, x, columns, drag))
         .on_secondary_press(move |s: &mut State, press: PointerPress, tx: &mut Tx| {
             s.pick_column(table, x);
-            s.open_table_menu(Cell { table, row: 0, col: x }, press, tx);
+            let cell = Cell { table, row: 0, col: x };
+            s.open_table_menu(s.table_menu(PopupMenu::new(), cell), cell, press, tx);
         });
     if lit {
         grip = grip.fill(accent).radius(4.0);
@@ -733,6 +795,29 @@ fn grip(table: usize, x: usize, columns: usize, n: usize, lit: bool, (t, accent)
         grip = grip.group_opacity(0.0, 1.0);
     }
     grip
+}
+
+/// 行の左のつまみ。押すと行を選ぶ。
+fn row_grip(table: usize, y: usize, n: usize, lit: bool, (t, accent): (tok::Theme, Color)) -> El {
+    let color = if lit { Color::WHITE } else { t.text_secondary };
+    let mut dots = col().gap(2.0);
+    for _ in 0..3 {
+        let dot = || el().size(2.0, 2.0).radius(1.0).fill(color);
+        dots = dots.child(row().gap(2.0).child(dot()).child(dot()));
+    }
+    let grip = row()
+        .key(format!("row-grip-{n}-{y}"))
+        .w(GRIP)
+        .self_stretch()
+        .center()
+        .child(dots)
+        .on_press(move |s: &mut State| s.pick_row(table, y))
+        .on_secondary_press(move |s: &mut State, press: PointerPress, tx: &mut Tx| {
+            s.pick_row(table, y);
+            let cell = Cell { table, row: y, col: 0 };
+            s.open_table_menu(s.row_menu(cell), cell, press, tx);
+        });
+    if lit { grip.fill(accent).radius(4.0) } else { grip.group_opacity(0.0, 1.0) }
 }
 
 /// 編集中のセル。記号も見せる。
