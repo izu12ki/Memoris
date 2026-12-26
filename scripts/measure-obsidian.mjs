@@ -108,24 +108,55 @@ try {
   console.log(`待機中の CPU（10 秒間）: ${(cpu() - before).toFixed(2)} 秒`);
   await stop();
 
+  const long = "これは **太字** と [リンク](https://example.com) を含む行です。\n".repeat(1000);
   const line = "これは検索の速さを測るための文章です。English words too.\n";
-  const large = vault("large", "これは **太字** と [リンク](https://example.com) を含む行です。\n".repeat(1000), (notes) => {
-    for (let n = 0; n < 1000; n++) fs.writeFileSync(path.join(notes, `${n}.md`), line.repeat(80));
-  });
-  const o = await launch(large);
-  await sleep(10000); // 索引ができるのを待つ
-  // 文字を入れて、画面の配置が決まるまで。描く時間は含めない。
-  const typing = await o.run(`(async () => { const ms = []; const e = app.workspace.activeEditor.editor; e.focus(); e.setCursor(0, 0);
-    for (let i = 0; i < 40; i++) { const t = performance.now(); e.replaceSelection("あ"); document.body.offsetHeight;
-      ms.push(performance.now() - t); await new Promise((r) => setTimeout(r, 50)); } return ms; })()`);
-  console.log(`1,000 行の文章での 1 文字: 中央値 ${median(typing).toFixed(1)} ms、最大 ${Math.max(...typing).toFixed(1)} ms`);
-  const search = await o.run(`(async () => { app.internalPlugins.plugins["global-search"].instance.openGlobalSearch("");
-    const view = app.workspace.getLeavesOfType("search")[0].view; await new Promise((r) => setTimeout(r, 1000)); const ms = [];
-    for (const word of ["どこにもない", "見つからない", "ありません"]) { const t = performance.now(); view.setQuery(word); view.startSearch();
-      while (view.dom.working) await new Promise((r) => setTimeout(r, 1));
-      ms.push(performance.now() - t); await new Promise((r) => setTimeout(r, 1500)); } return ms; })()`);
-  console.log(`1,000 件・約 6 MB の検索: 中央値 ${median(search).toFixed(0)} ms、最大 ${Math.max(...search).toFixed(0)} ms`);
-  o.close();
+  // どれも 1 件のメモにだけある。
+  const words = ["目印七", "青空三", "夕焼五"];
+  for (const count of [1000, 10000]) {
+    const large = vault(`large${count}`, long, (notes) => {
+      for (let n = 0; n < count; n++) {
+        const at = [777, 333, 555].indexOf(n);
+        fs.writeFileSync(path.join(notes, `${n}.md`), line.repeat(80) + (at < 0 ? "" : words[at]));
+      }
+    });
+    let o = await launch(large);
+    // 索引ができて、保存されるのを待つ。
+    await o.run(`(async () => { const c = app.metadataCache; while (Object.keys(c.fileCache).length <= ${count} || c.inProgressTaskCount)
+      await new Promise((r) => setTimeout(r, 100)); })()`);
+    await sleep(8000);
+    if (count === 1000) {
+      // 文字を入れて、画面の配置が決まるまで。描く時間は含めない。
+      const typing = await o.run(`(async () => { const ms = []; const e = app.workspace.activeEditor.editor; e.focus(); e.setCursor(0, 0);
+        for (let i = 0; i < 40; i++) { const t = performance.now(); e.replaceSelection("あ"); document.body.offsetHeight;
+          ms.push(performance.now() - t); await new Promise((r) => setTimeout(r, 50)); } return ms; })()`);
+      console.log(`1,000 行の文章での 1 文字: 中央値 ${median(typing).toFixed(1)} ms、最大 ${Math.max(...typing).toFixed(1)} ms`);
+      await sleep(3000); // 変えたメモが保存されるのを待つ
+    }
+    o.close();
+    await stop();
+    // 起動してすぐと、しばらくたってからの、最初の検索。
+    for (const wait of [0, 10000]) {
+      const [first, again] = [[], []];
+      for (let n = 0; n < 3; n++) {
+        o = await launch(large);
+        await sleep(wait);
+        const ms = await o.run(`(async () => { while (!app.workspace.layoutReady) await new Promise((r) => setTimeout(r, 1));
+          app.internalPlugins.plugins["global-search"].instance.openGlobalSearch(""); await new Promise((r) => setTimeout(r, 1000));
+          const view = app.workspace.getLeavesOfType("search")[0].view; const ms = [];
+          for (const word of ${JSON.stringify(words)}) { const t = performance.now(); view.setQuery(word); view.startSearch();
+            while (view.dom.working) await new Promise((r) => setTimeout(r, 1));
+            ms.push(performance.now() - t);
+            if (view.dom.resultDomLookup.size !== 1) throw new Error(word + " が " + view.dom.resultDomLookup.size + " 件見つかりました");
+            await new Promise((r) => setTimeout(r, 1500)); } return ms; })()`);
+        first.push(ms[0]);
+        again.push(median(ms.slice(1)));
+        o.close();
+        await stop();
+      }
+      const show = (ms) => ms.map((n) => n.toFixed(0)).join("・");
+      console.log(`${count.toLocaleString()} 件の検索、起動して ${wait / 1000 + 1} 秒後: 最初 ${show(first)} ms、2 回目から ${show(again)} ms`);
+    }
+  }
   console.log(`アプリ: ${(Number(sh("du", "-sk", APP).split("\t")[0]) * 1024 / 1e6).toFixed(0)} MB`);
 } finally {
   await stop();

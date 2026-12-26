@@ -560,30 +560,36 @@ mod tests {
     #[ignore = "計測。release で動かす"]
     fn search_cost() {
         let line = "これは検索の速さを測るための文章です。English words too.\n";
-        let dir = tempfile::tempdir().unwrap();
-        for n in 0..1000 {
-            let path = dir.path().join(format!("{n}.md"));
-            fs::write(&path, line.repeat(80)).unwrap();
-            age(&path);
+        // 件数と、初回・2 回目からの上限（ミリ秒）。
+        for (count, most_first, most_again) in [(1_000, 50.0, 10.0), (10_000, 600.0, 100.0)] {
+            let dir = tempfile::tempdir().unwrap();
+            for n in 0..count {
+                let path = dir.path().join(format!("{n}.md"));
+                // 「目印」は 1 件のメモにだけある。
+                fs::write(&path, line.repeat(80) + if n == 777 { "目印七" } else { "" }).unwrap();
+                age(&path);
+            }
+            let median = |searchers: &[Searcher], query: &str, hits: usize| {
+                let mut ms: Vec<f64> = (0..15)
+                    .map(|n| {
+                        let start = std::time::Instant::now();
+                        let found =
+                            searchers[n % searchers.len()].search(dir.path(), query, || false).unwrap();
+                        assert_eq!(found.hits.len(), hits);
+                        start.elapsed().as_secs_f64() * 1e3
+                    })
+                    .collect();
+                ms.sort_by(f64::total_cmp);
+                ms[7]
+            };
+            let new: Vec<Searcher> = (0..15).map(|_| Searcher::default()).collect();
+            let first = median(&new, "目印七", 1);
+            let again = median(&new[..1], "目印七", 1);
+            let common = median(&new[..1], "検索", MOST_HITS);
+            println!(
+                "{count} 件の検索: 初回 {first:.1} ms、2 回目から {again:.1} ms、どのメモにもある語 {common:.1} ms"
+            );
+            assert!(first <= most_first && again <= most_again && common <= most_again);
         }
-        let median = |searchers: &[Searcher], query: &str| {
-            let mut ms: Vec<f64> = (0..15)
-                .map(|n| {
-                    let start = std::time::Instant::now();
-                    let found = searchers[n % searchers.len()].search(dir.path(), query, || false).unwrap();
-                    assert_eq!(found.hits.is_empty(), query == "どこにもない");
-                    start.elapsed().as_secs_f64() * 1e3
-                })
-                .collect();
-            ms.sort_by(f64::total_cmp);
-            ms[7]
-        };
-        let new: Vec<Searcher> = (0..15).map(|_| Searcher::default()).collect();
-        let first = median(&new, "どこにもない");
-        let (again, common) = (median(&new[..1], "どこにもない"), median(&new[..1], "検索"));
-        println!(
-            "1,000 件・約 6 MB の検索: 初回 {first:.1} ms、2 回目から {again:.1} ms、どのメモにもある語 {common:.1} ms"
-        );
-        assert!(first <= 50.0 && again <= 10.0 && common <= 10.0);
     }
 }
