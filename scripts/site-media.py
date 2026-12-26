@@ -65,7 +65,8 @@ def table(ja):
     b, u = typed(t + 1.0, "お土産" if ja else "Gifts", 0.12)
     c, v = typed(u + 0.7, "5,000" if ja else "40", 0.12)
     return [{"t": 0.8, "type": "tap", "key": "cell-0-3-2"}, *a, key(t + 0.5, "Tab"), *b,
-            key(u + 0.3, "Tab"), *c], v + 1.4
+            key(u + 0.3, "Tab"), *c, {"t": v + 0.8, "type": "tap", "key": "cell-0-2-0"},
+            {"t": v + 1.5, "type": "tap", "key": "row-grip-0-2"}], v + 3.3
 
 
 def find(ja):
