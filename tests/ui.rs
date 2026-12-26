@@ -1812,12 +1812,14 @@ fn the_line_above_a_table_is_not_the_table() {
     ui.rt.frame(0.0);
     ui.typed("x");
     assert_eq!(ui.text(), src.replace("上の行", "x"));
-    // 表の下の余白を押すと、最後のセルに入る。
+    // 表の下の余白を押すと、表の下の行に出る。
     let mut ui = Ui::with(src);
     start(&mut ui);
     let r = ui.rect("table-0");
     ui.click_at(r[0] + 100.0, r[1] + r[3] + 40.0);
-    assert_eq!(ui.cell(), Some((1, 0)));
+    assert_eq!(ui.cell(), None);
+    ui.typed("x");
+    assert_eq!(ui.text(), format!("{src}\n\nx"));
 }
 
 #[test]
@@ -1834,6 +1836,56 @@ fn text_can_follow_a_table_at_the_end() {
     ui.key(Key::Up);
     ui.typed("前");
     assert_eq!(ui.text(), format!("前\n{src}\n\n続き"));
+}
+
+#[test]
+fn clicking_below_the_last_table_leaves_it() {
+    // 開くと最後のセルにいる。そこからでも、ほかのセルからでも出られる。
+    for cell in [None, Some("cell-0-0-0")] {
+        let src = "| a |\n|---|\n| 1 |";
+        let mut ui = Ui::with(src);
+        if let Some(cell) = cell {
+            ui.click(cell);
+        }
+        assert!(ui.cell().is_some());
+        let r = ui.rect("table-0");
+        ui.click_at(r[0] + 100.0, r[1] + r[3] + 40.0);
+        assert_eq!((ui.cell(), ui.focused().as_deref()), (None, Some("editor")));
+        ui.typed("続き");
+        assert_eq!(ui.text(), format!("{src}\n\n続き"));
+        // もう行があれば、足さない。
+        ui.click("cell-0-1-0");
+        let r = ui.rect("table-0");
+        ui.click_at(r[0] + 100.0, r[1] + r[3] + 200.0);
+        ui.typed("。");
+        assert_eq!(ui.text(), format!("{src}\n\n続き。"));
+    }
+}
+
+#[test]
+fn pasting_a_table_puts_the_caret_below_it() {
+    let table = "## 題\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+    // 貼る前の本文とキャレット、続けて書いた後の本文。
+    for (before, at, after) in [
+        ("", 0, format!("{table}\n\nx")),
+        ("上\n\n", "上\n\n".len(), format!("上\n\n{table}\n\nx")),
+        ("上\n\n\n\n下", "上\n\n".len(), format!("上\n\n{table}\nx\n下")),
+    ] {
+        let mut ui = Ui::with(before);
+        ui.rt.state.step_out(at);
+        ui.rt.frame(0.0);
+        ui.rt.paste_content(ClipboardContent::new(table));
+        ui.rt.frame(0.0);
+        assert_eq!((ui.cell(), ui.focused().as_deref()), (None, Some("editor")), "{before:?}");
+        ui.command('z');
+        assert_eq!(ui.text(), before, "1 回で元に戻る");
+        ui.rt.state.step_out(at);
+        ui.rt.frame(0.0);
+        ui.rt.paste_content(ClipboardContent::new(table));
+        ui.rt.frame(0.0);
+        ui.typed("x");
+        assert_eq!(ui.text(), after);
+    }
 }
 
 #[test]

@@ -59,6 +59,8 @@ enum Goal {
     Stay,
     Caret(usize),
     Cell(Cell, usize),
+    /// この位置から始まる表の、下の行。
+    Below(usize),
 }
 
 impl Default for Tables {
@@ -216,6 +218,10 @@ impl State {
                 to != at
             }
             Goal::Cell(cell, caret) => self.enter_cell(cell, caret),
+            Goal::Below(table) => {
+                self.step_after(table);
+                true
+            }
         }
     }
 
@@ -231,6 +237,13 @@ impl State {
         };
         if by == Move::Undo {
             return inside(at);
+        }
+        // 本文の最後の表より下を押した。今その表の中にいても、外に出る。
+        if by == (Move::Mouse { below: true })
+            && !picking
+            && let Some(table) = last_table(text)
+        {
+            return Goal::Below(table);
         }
         let blocks = self.hidden_blocks(from);
         let enter = |b: &Block, down: bool| match b {
@@ -322,7 +335,7 @@ impl State {
             }
             _ => {
                 if !self.enter_cell(Cell { row: cell.row + 1, ..cell }, from) {
-                    self.step_after(cell);
+                    self.step_after(cell.table);
                 }
             }
         }
@@ -339,10 +352,10 @@ impl State {
     }
 
     /// 表の下の行に出る。表が本文の最後にあれば、行を足す。
-    fn step_after(&mut self, cell: Cell) {
+    pub(super) fn step_after(&mut self, table: usize) {
         self.finish_typing();
         let text = &self.edit.text;
-        let Some(end) = table_end(text, cell.table) else { return };
+        let Some(end) = table_end(text, table) else { return };
         if end == text.len() {
             self.apply(markdown::Edit { range: end..end, insert: "\n\n".into(), select: end..end });
             return self.step_out(end + 2);
@@ -412,7 +425,7 @@ impl State {
             }
             Key::Right if empty && caret == end => {
                 if !self.step_right(cell, 0) {
-                    self.step_after(cell);
+                    self.step_after(cell.table);
                 }
             }
             Key::Up | Key::Down => {
@@ -575,6 +588,12 @@ impl State {
 }
 
 /// 表の最後の行の終わり。
+/// 本文が表で終わっていれば、その表の始まり。
+pub(super) fn last_table(text: &str) -> Option<usize> {
+    let styled = markdown::style(text, usize::MAX..usize::MAX);
+    styled.tables.last().filter(|t| t.range.end == text.len()).map(|t| t.range.start)
+}
+
 fn table_end(text: &str, table: usize) -> Option<usize> {
     let styled = markdown::style(text, usize::MAX..usize::MAX);
     styled.tables.iter().find(|t| t.range.start == table).map(|t| t.range.end)
