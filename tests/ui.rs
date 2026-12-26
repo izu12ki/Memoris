@@ -1732,6 +1732,30 @@ fn replace_keeps_tables_whole() {
 }
 
 #[test]
+fn replace_starts_at_the_match_found_in_a_cell() {
+    let table = "鍵\n\n| 鍵 | b |\n|---|---|\n| 1 | a\\|鍵と鍵 |\n\n鍵";
+    // 見つけたところから数えて、何回「次へ」を押したか。
+    for (steps, replaced) in [
+        (1, table.replace("| 鍵 |", "| 新 |")),
+        (2, table.replace("鍵と鍵", "新と鍵")),
+        (3, table.replace("鍵と鍵", "鍵と新")),
+    ] {
+        let mut ui = Ui::with(table);
+        ui.rt.state.edit.set_selection(0, 0);
+        ui.command('f');
+        ui.typed("鍵");
+        for _ in 0..steps {
+            ui.key(Key::Enter);
+        }
+        ui.open_replace();
+        assert!(ui.shown().contains(&format!("{} / 5", steps + 1)), "{steps}: {}", ui.shown());
+        ui.typed("新");
+        ui.key(Key::Enter);
+        assert_eq!(ui.text(), replaced, "{steps}: 1 回目の Enter で置き換える");
+    }
+}
+
+#[test]
 fn replace_waits_for_the_composition_and_tab_switches_fields() {
     let mut ui = Ui::with("a");
     ui.replacing("a", "");
