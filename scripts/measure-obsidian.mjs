@@ -88,9 +88,15 @@ function pids() {
 const cpu = () =>
   sh("ps", "-o", "time=", "-p", pids().join(",")).trim().split("\n")
     .reduce((sum, t) => sum + t.trim().split(":").reduce((s, n) => s * 60 + Number(n), 0), 0);
+function memory() {
+  const [, size, unit] = sh("footprint", ...pids().flatMap((p) => ["-p", String(p)])).match(/Summary Footprint: ([\d.]+) (KB|MB|GB)/);
+  return Math.round(size * { KB: 1 / 1024, MB: 1, GB: 1024 }[unit]);
+}
+
+const short = Array.from({ length: 100 }, (_, i) => `${i + 1} 行目は **太字** と [リンク](https://example.com) を含みます。\n`).join("");
 
 try {
-  const small = vault("small", Array.from({ length: 100 }, (_, i) => `${i + 1} 行目は **太字** と [リンク](https://example.com) を含みます。\n`).join(""));
+  const small = vault("small", short);
   const times = [];
   for (let n = 0; n < RUNS; n++) {
     const o = await launch(small);
@@ -101,8 +107,7 @@ try {
   }
   console.log(`起動からメモが出るまで: 中央値 ${median(times).toFixed(2)} 秒（${Math.min(...times).toFixed(2)}〜${Math.max(...times).toFixed(2)}）`);
   await sleep(25000);
-  const [, size, unit] = sh("footprint", ...pids().flatMap((p) => ["-p", String(p)])).match(/Summary Footprint: ([\d.]+) (KB|MB|GB)/);
-  console.log(`待機中のメモリ: ${Math.round(size * { KB: 1 / 1024, MB: 1, GB: 1024 }[unit])} MB（全プロセス）`);
+  console.log(`待機中のメモリ: ${memory()} MB（全プロセス）`);
   const before = cpu();
   await sleep(10000);
   console.log(`待機中の CPU（10 秒間）: ${(cpu() - before).toFixed(2)} 秒`);
@@ -155,6 +160,28 @@ try {
       }
       const show = (ms) => ms.map((n) => n.toFixed(0)).join("・");
       console.log(`${count.toLocaleString()} 件の検索、起動して ${wait / 1000 + 1} 秒後: 最初 ${show(first)} ms、2 回目から ${show(again)} ms`);
+    }
+    // 検索で増えるメモリと、使う CPU。手順は scripts/measure-search と同じ。開くメモは、待機中のメモリのときと同じ。
+    fs.writeFileSync(path.join(tmp, `large${count}/notes/t.md`), short);
+    for (let n = 0; n < 4; n++) {
+      o = await launch(large);
+      await sleep(10000);
+      const idle = memory();
+      await o.run(`app.internalPlugins.plugins["global-search"].instance.openGlobalSearch("")`);
+      await sleep(1000);
+      const search = (n) => o.run(`{ const view = app.workspace.getLeavesOfType("search")[0].view; view.setQuery("${words[n % 3]}"); view.startSearch(); }`);
+      const start = cpu();
+      await search(0);
+      await sleep(1000);
+      const one = cpu();
+      for (let n = 1; n <= 10; n++) await search(n), await sleep(500);
+      const ten = cpu();
+      const hits = await o.run(`app.workspace.getLeavesOfType("search")[0].view.dom.resultDomLookup.size`);
+      if (hits !== 1) throw new Error(`${hits} 件見つかりました`);
+      // 1 回目は、変えたメモの準備が入るので除く。
+      if (n > 0) console.log(`${count.toLocaleString()} 件: メモリ ${idle} → ${memory()} MB、CPU 最初 ${(one - start).toFixed(2)} 秒、続く 10 回 ${(ten - one).toFixed(2)} 秒`);
+      o.close();
+      await stop();
     }
   }
   console.log(`アプリ: ${(Number(sh("du", "-sk", APP).split("\t")[0]) * 1024 / 1e6).toFixed(0)} MB`);

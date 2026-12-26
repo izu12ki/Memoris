@@ -83,12 +83,17 @@ fn families(state: &State) -> (&'static str, &'static str) {
     (sans.leak(), mono.leak())
 }
 
-pub fn run() {
+/// 設定を読み、窓を出すだけになったアプリ。`scripts/measure-search` も使う。
+pub fn start() -> App<State> {
     let languages = rune::system_languages();
     let state = settings::with_updates(State::start(config_dir(), &languages));
     // 伝えないと、かなのない行の漢字が中国語の字形になる。
     rune::text::set_language(state.lang.han(&languages));
     app(state)
+}
+
+pub fn run() {
+    start()
         .on_ready(|_| {
             // 起動時間の計測用。
             if std::env::var_os("MEMORIS_TIMING").is_some() {

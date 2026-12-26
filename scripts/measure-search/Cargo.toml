@@ -1,0 +1,23 @@
+# 検索のメモリと CPU を測る。Memoris の examples に置くと、開発用の Rune の機能が入ってメモリが増えるため、分けてある。
+[package]
+name = "measure-search"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "measure-search"
+path = "main.rs"
+
+[dependencies]
+memoris = { path = "../.." }
+tempfile = "3"
+
+# 配布版と同じ。
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[workspace]
