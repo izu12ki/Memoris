@@ -77,15 +77,15 @@ td{font-variant-numeric:tabular-nums;white-space:nowrap}
   <!-- 転送を減らして早く始まるよう、版を直接指す。リリースを公開したら直す。 -->
   <div class="downloads">
     <div class="get" data-for="mac">
-      <a class="dl" href="https://github.com/izu12ki/Memoris/releases/download/v0.5.0/memoris-macos-arm64.dmg"><span lang="ja">Mac 版をダウンロード</span><span lang="en">Download for Mac</span></a>
+      <a class="dl" href="https://github.com/izu12ki/Memoris/releases/download/v0.6.0/memoris-macos-arm64.dmg"><span lang="ja">Mac 版をダウンロード</span><span lang="en">Download for Mac</span></a>
       <p class="note"><span lang="ja">Apple シリコンの Mac 専用です。開いたら、Memoris を Applications に移します。</span><span lang="en">For Macs with Apple silicon only. Open it and drag Memoris to Applications.</span></p>
     </div>
     <div class="get" data-for="win">
-      <a class="dl" href="https://github.com/izu12ki/Memoris/releases/download/v0.5.0/memoris-windows-x86_64.zip"><span lang="ja">Windows 版をダウンロード</span><span lang="en">Download for Windows</span></a>
+      <a class="dl" href="https://github.com/izu12ki/Memoris/releases/download/v0.6.0/memoris-windows-x86_64.zip"><span lang="ja">Windows 版をダウンロード</span><span lang="en">Download for Windows</span></a>
       <p class="note"><span lang="ja"><strong>アルファ版</strong>です。実機での確認はまだです。最初に警告が出たら、「詳細情報」→「実行」を選びます。</span><span lang="en"><strong>Alpha.</strong> Not yet checked on a real PC. If Windows warns you the first time, choose More info, then Run anyway.</span></p>
     </div>
     <div class="get" data-for="linux">
-      <a class="dl" href="https://github.com/izu12ki/Memoris/releases/download/v0.5.0/memoris-linux-x86_64.tar.gz"><span lang="ja">Linux 版をダウンロード</span><span lang="en">Download for Linux</span></a>
+      <a class="dl" href="https://github.com/izu12ki/Memoris/releases/download/v0.6.0/memoris-linux-x86_64.tar.gz"><span lang="ja">Linux 版をダウンロード</span><span lang="en">Download for Linux</span></a>
       <p class="note"><span lang="ja"><strong>アルファ版</strong>です。実機での確認はまだです。x86_64 用です。</span><span lang="en"><strong>Alpha.</strong> Not yet checked on a real PC. For x86_64.</span></p>
     </div>
     <div class="os" role="group" aria-label="OS">
@@ -94,13 +94,15 @@ td{font-variant-numeric:tabular-nums;white-space:nowrap}
       <button type="button" data-os="linux">Linux</button>
     </div>
   </div>
-  <h2 class="line"><span class="mark" aria-hidden="true">## </span><span lang="ja">待機中のメモリは 35 MB</span><span lang="en">35 MB of memory while idle</span></h2>
+  <h2 class="line"><span class="mark" aria-hidden="true">## </span><span lang="ja">待機中のメモリは 32 MB</span><span lang="en">32 MB of memory while idle</span></h2>
   <table>
-    <tr><th><span lang="ja">待機中</span><span lang="en">While idle</span></th><th>Memoris</th><th>Obsidian</th></tr>
-    <tr><th><span lang="ja">メモリ</span><span lang="en">Memory</span></th><td>35 MB</td><td><span lang="ja">198〜205 MB</span><span lang="en">198–205 MB</span></td></tr>
-    <tr><th><span lang="ja">CPU（10 秒間）</span><span lang="en">CPU over 10 s</span></th><td><span lang="ja">0.01〜0.03 秒</span><span lang="en">0.01–0.03 s</span></td><td><span lang="ja">0.20〜0.24 秒</span><span lang="en">0.20–0.24 s</span></td></tr>
+    <tr><th></th><th>Memoris</th><th>Obsidian</th></tr>
+    <tr><th><span lang="ja">待機中のメモリ</span><span lang="en">Memory while idle</span></th><td><span lang="ja">31〜32 MB</span><span lang="en">31–32 MB</span></td><td><span lang="ja">191〜194 MB</span><span lang="en">191–194 MB</span></td></tr>
+    <tr><th><span lang="ja">待機中の CPU</span><span lang="en">CPU while idle</span></th><td><span lang="ja">0〜0.01 秒</span><span lang="en">0–0.01 s</span></td><td><span lang="ja">0.34〜0.42 秒</span><span lang="en">0.34–0.42 s</span></td></tr>
+    <tr><th><span lang="ja">入力中の CPU</span><span lang="en">CPU while typing</span></th><td><span lang="ja">0.69〜0.81 秒</span><span lang="en">0.69–0.81 s</span></td><td><span lang="ja">1.50〜1.71 秒</span><span lang="en">1.50–1.71 s</span></td></tr>
+    <tr><th><span lang="ja">検索（2 回目から）</span><span lang="en">Search, after the first</span></th><td><span lang="ja">3〜4 ms</span><span lang="en">3–4 ms</span></td><td><span lang="ja">8〜10 ms</span><span lang="en">8–10 ms</span></td></tr>
   </table>
-  <p class="how"><span lang="ja">M2 の Mac で、同じメモを開いて計測。Obsidian 1.16.2、標準のプラグインだけ。</span><span lang="en">Measured on an M2 Mac with the same notes. Obsidian 1.16.2, core plugins only.</span></p>
+  <p class="how"><span lang="ja">M2 の Mac で、同じ 1,000 件のメモを使って計測。CPU は 10 秒間に使った時間。Obsidian 1.16.2、標準のプラグインだけ。</span><span lang="en">Measured on an M2 Mac with the same 1,000 notes. CPU is the time used over 10 seconds. Obsidian 1.16.2, core plugins only.</span></p>
   <h2 class="line"><span class="mark" aria-hidden="true">## </span><span lang="ja">シンプル</span><span lang="en">Simple</span></h2>
   <p class="line"><span lang="ja">Obsidian のように、書きながら Markdown の見た目が整います。グラフ表示やプラグインはありません。</span><span lang="en">Like Obsidian, it formats Markdown as you type. There is no graph view and there are no plugins.</span></p>
   <p class="more"><a href="features.html"><span lang="ja">できることを画面で見る</span><span lang="en">See what you can do</span></a></p>
