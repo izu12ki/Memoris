@@ -21,7 +21,7 @@ pub struct Tables {
     /// 選んだ列か行と、その表の始まり。
     picked: Option<(usize, Line)>,
     drag: Option<Moving>,
-    /// 行をつかんだ表の、画面での位置。0 番目は表全体、ほかはその行のすぐ上の罫線。
+    /// 行をつかんでいる間の、表の画面での位置。0 番目は表全体、ほかはその行のすぐ上の罫線。
     edges: Vec<Live<[f32; 4]>>,
     /// マウスの下のセル（表の番号、行、列）と、その中の位置。
     hover: Option<((usize, usize, usize), usize)>,
@@ -557,16 +557,25 @@ impl State {
         self.drag_line(Moving { table, from: Line::Column(col), to, by }, drag.dx, drag);
     }
 
+    /// 動かせる行のつまみを押している間か。
+    pub(super) fn holds_row(&self) -> bool {
+        !self.tables.edges.is_empty()
+    }
+
     fn drag_row(&mut self, (n, row): (usize, usize), drag: &Drag) {
         if drag.phase == Phase::Down {
             let Some((cell, _)) = self.cell_in((n, row, 0)) else { return };
-            let rows = self.styled().tables.get(n).map_or(0, |t| t.rows.len());
+            // 見出しは動かせない。
+            let rows = self.styled().tables.get(n).filter(|_| row > 0).map_or(0, |t| t.rows.len());
             self.tables.edges = (0..rows).map(|_| Live::new([0.0; 4])).collect();
             return self.pick_row(cell.table, row);
         }
-        // 見出しは動かせない。
-        let Some((table, Line::Row(_))) = self.tables.picked.filter(|_| row > 0) else { return };
         let edges: Vec<_> = self.tables.edges.iter().map(Live::get).collect();
+        if drag.phase == Phase::Up {
+            self.tables.edges.clear();
+        }
+        // 動かしている間に選ぶのをやめていたら、入れ替えない。
+        let Some((table, Line::Row(_))) = self.tables.picked else { return self.tables.drag = None };
         let (Some(all), Some(first)) = (edges.first(), edges.get(1)) else { return };
         // まだ描いていなければ、位置がわからない。
         if all[3] == 0.0 {
