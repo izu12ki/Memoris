@@ -58,6 +58,10 @@ pub struct State {
     stirred: bool,
     /// キャレットの点滅を止める時刻。点滅のたびの描き直しをなくし、待機中の CPU を 0 にする。
     caret_rests: f64,
+    /// 前のフレームの、本文と表のセルの版。
+    revisions: (u64, u64),
+    /// 入力が続いているとみなす終わりの時刻。
+    typing_until: f64,
     /// 保存できないまま終了しようとして、確認を出している。
     pub quitting: bool,
     /// 保存せずに終了すると決めた。
@@ -90,6 +94,8 @@ pub struct State {
 const RETRY: f64 = 5.0;
 /// 何もしないとき、キャレットの点滅を止めるまでの秒数。
 const CARET_REST: f64 = 5.0;
+/// 入力が止まってから、綴りを確かめるまでの秒数。
+const SPELL_REST: f64 = 0.5;
 
 /// あればサイドバーを閉じて始める、空のファイル。
 const CLOSED: &str = "sidebar-closed";
@@ -123,6 +129,8 @@ impl State {
             clock: 0.0,
             stirred: true,
             caret_rests: 0.0,
+            revisions: (0, 0),
+            typing_until: 0.0,
             quitting: false,
             discard: false,
             let_go: false,
@@ -392,6 +400,12 @@ impl State {
         self.clock < self.caret_rests
     }
 
+    /// 綴りの誤りに印を付けるか。Rune は 1 文字ごとに本文をすべて OS に渡し、それが入力中の CPU の大半になるので、
+    /// 入力が止まるまで待つ。その間、印は消える。
+    pub fn checks_spelling(&self) -> bool {
+        self.config.spellcheck && self.clock >= self.typing_until
+    }
+
     /// 次に保存する時刻。待つものがなければ None で、画面は止まったままになる。
     pub fn next_save(&self) -> Option<f64> {
         self.autosave.due_at().into_iter().chain(self.retry).reduce(f64::min)
@@ -399,7 +413,7 @@ impl State {
 
     /// 描く前に毎回呼ばれる。`clock` は起動からの秒数。
     pub fn tick(&mut self, clock: f64, tx: &mut Tx) -> bool {
-        let blinked = self.caret_blinks();
+        let (blinked, checked) = (self.caret_blinks(), self.checks_spelling());
         self.clock = clock;
         if std::mem::take(&mut self.stirred) {
             self.caret_rests = clock + CARET_REST;
@@ -416,12 +430,18 @@ impl State {
         redraw |= self.take_found(tx);
         redraw |= self.look_within(tx);
         let rests = self.caret_blinks().then_some(self.caret_rests);
+        let revisions = (self.edit.content_revision(), self.tables.edit.content_revision());
+        if std::mem::replace(&mut self.revisions, revisions) != revisions {
+            self.typing_until = clock + SPELL_REST;
+        }
+        let spell = self.config.spellcheck.then_some(self.typing_until);
         // 過ぎた時刻は、変換が終わるのを待っている保存。次の入力で起きる。
-        let next = self.next_save().into_iter().chain(rests).filter(|&t| t > clock).reduce(f64::min);
+        let next =
+            self.next_save().into_iter().chain(rests).chain(spell).filter(|&t| t > clock).reduce(f64::min);
         if let Some(next) = next {
             tx.wake_after(Duration::from_secs_f64(next - clock));
         }
-        redraw || blinked != self.caret_blinks()
+        redraw || blinked != self.caret_blinks() || checked != self.checks_spelling()
     }
 
     fn keep_in_sync(&mut self, clock: f64, tx: &mut Tx) -> bool {

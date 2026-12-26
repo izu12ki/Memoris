@@ -50,8 +50,8 @@ Both apps were measured on the same M2 Mac, one after the other, with the same n
 |---|---|---|
 | Idle: memory | 31–32 MB | 191–194 MB |
 | Idle: CPU time over 10 s | 0–0.01 s | 0.34–0.42 s |
-| Typing: memory | 36–37 MB | 221–224 MB |
-| Typing 5 characters a second: CPU time over 10 s | 3.26–3.34 s | 1.50–1.71 s |
+| Typing: memory | 36–39 MB | 221–224 MB |
+| Typing 5 characters a second: CPU time over 10 s | 0.69–0.81 s | 1.50–1.71 s |
 | Searching: memory before → after 11 searches | 35–38 → 37–38 MB | 223–235 → 255–264 MB |
 | First search: CPU time | 0.15–0.19 s | 0.03 s |
 | Next 10 searches: CPU time | 0.19–0.28 s | 0.30–0.39 s |
@@ -59,7 +59,7 @@ Both apps were measured on the same M2 Mac, one after the other, with the same n
 | First search of 10,000 notes: CPU time | 1.12–1.18 s | 0.15 s |
 | Next 10 searches of 10,000 notes: CPU time | 0.60–0.70 s | 0.67–0.84 s |
 
-In Memoris, the first search reads every note, however long ago the app started. After that, it skips notes that cannot match, and forgets what it learned when it quits. Notes changed in the last few seconds are always read again. Obsidian had built its index in an earlier launch. The searches look for a word that is in one note, and leave out the short wait after a key press. Memory and CPU time were measured in the windows of both apps with a 100-line note open and default settings, and CPU time adds up all cores. Most of what Memoris uses while typing is the macOS spell checker, which gets the text again after every key; with spellcheck off it was 0.59–0.74 s. The first search in Memoris includes reading every note, while Obsidian had already loaded them, which is not counted. Obsidian's figures are the total of all its processes, and its app holds code for both Intel and Apple silicon. A keystroke is timed up to the layout, not to the screen. Keystrokes and search times were measured in Memoris in a test without a window, and in Obsidian inside its own window. To measure again, use `scripts/measure.sh`, `scripts/measure-use.sh` and `scripts/measure-obsidian.mjs`; the typing and search times for Memoris come from `cargo test --release -- --ignored --nocapture`.
+In Memoris, the first search reads every note, however long ago the app started. After that, it skips notes that cannot match, and forgets what it learned when it quits. Notes changed in the last few seconds are always read again. Obsidian had built its index in an earlier launch. The searches look for a word that is in one note, and leave out the short wait after a key press. Memory and CPU time were measured in the windows of both apps with a 100-line note open and default settings, and CPU time adds up all cores. Memoris checks spelling once typing has stopped for half a second, so its typing figure has no spelling checks in it. The first search in Memoris includes reading every note, while Obsidian had already loaded them, which is not counted. Obsidian's figures are the total of all its processes, and its app holds code for both Intel and Apple silicon. A keystroke is timed up to the layout, not to the screen. Keystrokes and search times were measured in Memoris in a test without a window, and in Obsidian inside its own window. To measure again, use `scripts/measure.sh`, `scripts/measure-use.sh` and `scripts/measure-obsidian.mjs`; the typing and search times for Memoris come from `cargo test --release -- --ignored --nocapture`.
 
 ## Install or update
 
