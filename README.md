@@ -46,7 +46,9 @@ Both apps were measured on the same M2 Mac, one after the other, with the same n
 | 10,000 notes: first search, 11 s after launch | 220–226 ms | 75–76 ms |
 | 10,000 notes: searches after that (median) | 40–45 ms | 33–75 ms |
 
-| Memory and CPU, 1,000 notes unless noted | Memoris | Obsidian |
+Memory and CPU were measured with 1,000 notes in the folder. The last three rows were measured with 10,000.
+
+| Memory and CPU | Memoris | Obsidian |
 |---|---|---|
 | Idle: memory | 31–32 MB | 191–194 MB |
 | Idle: CPU time over 10 s | 0–0.01 s | 0.34–0.42 s |
