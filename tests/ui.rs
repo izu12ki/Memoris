@@ -2238,6 +2238,72 @@ fn rows_are_dragged() {
     }
 }
 
+/// `cargo test --release --test ui -- --ignored row_drag_cost --nocapture`
+#[test]
+#[ignore = "計測。release で動かす"]
+fn row_drag_cost() {
+    for n in [20, 100, 1000] {
+        let rows: String = (0..n).map(|n| format!("| {n} | これの品目 | それとこれ |\n")).collect();
+        let mut ui = Ui::with(&format!("| a | b | c |\n|---|---|---|\n{rows}\n下"));
+        let page = ui.rect("page");
+        let (x, y) = ui.center("row-grip-0-2");
+        ui.grab("row-grip-0-2");
+        let frames = |ui: &mut Ui, to: &dyn Fn(usize) -> f32| {
+            let mut ms: Vec<_> = (0..40)
+                .map(|i| {
+                    ui.rt.pointer_move(x, to(i));
+                    let t = std::time::Instant::now();
+                    ui.rt.frame(1.0 / 60.0);
+                    t.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            format!("{:.1} ms（最大 {:.1}）", ms[20], ms[39])
+        };
+        let moved = frames(&mut ui, &|i| y + 10.0 + i as f32 * 3.0);
+        let bottom = page[1] + page[3];
+        println!("{n} 行: 動かす {moved}、端でスクロール {}", frames(&mut ui, &|_| bottom));
+    }
+}
+
+#[test]
+fn dragging_a_row_to_the_edge_scrolls() {
+    let mut rows: Vec<_> = (1..=25).map(|n| format!("| {n} | x |")).collect();
+    let note = |rows: &[String]| format!("| a | b |\n|---|---|\n{}\n\n下", rows.join("\n"));
+    let mut ui = Ui::with(&note(&rows));
+    let page = ui.rect("page");
+    let x = ui.center("row-grip-0-2").0;
+    // 端を越えて、下の欄の上に出たところ。
+    let bottom = page[1] + page[3] + 10.0;
+    // 列では動かさない。
+    let top = ui.rect("table-0")[1];
+    ui.grab("grip-0-0");
+    ui.drag_to((x + 200.0, bottom));
+    ui.wait(0.5);
+    assert_eq!(ui.rect("table-0")[1], top);
+    ui.key(Key::Escape);
+    ui.release((x, bottom));
+    ui.grab("row-grip-0-2");
+    ui.drag_to((x, bottom));
+    // マウスを止めたままでも、最後まで進む。
+    ui.wait(2.0);
+    assert!(ui.rect("cell-0-25-0")[1] < page[1] + page[3], "{:?}", ui.rect("cell-0-25-0"));
+    let (grip, line) = (ui.center("moving-grip"), ui.rect("drop-line"));
+    let last = ui.rect("cell-0-25-0");
+    assert!(grip.1 > page[1] && grip.1 < page[1] + page[3], "つまみは見えたまま: {grip:?}");
+    assert!((line[1] + 1.5 - last[1] - last[3]).abs() < 2.0, "{line:?} {last:?}");
+    // 上の端でも同じ。
+    ui.drag_to((x, page[1] - 10.0));
+    ui.wait(2.0);
+    assert!((ui.rect("table-0")[1] - top).abs() < 1.0, "いちばん上まで戻る");
+    ui.drag_to((x, bottom));
+    ui.wait(2.0);
+    ui.release((x, bottom));
+    let moved = rows.remove(1);
+    rows.push(moved);
+    assert_eq!(ui.text(), note(&rows));
+}
+
 #[test]
 fn a_row_stays_when_the_drag_is_given_up() {
     let src = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n下";
