@@ -93,9 +93,10 @@ pub fn editor(s: &State, dark: bool) -> El {
         }
     }
     marks.extend(s.find.jumped.clone().map(|r| TextHighlight::new(r, accent.alpha(0.25)).key("found")));
-    marks.extend(s.within.marks(&s.edit.text).map(|(r, current)| {
-        let mark = found_mark(r, current, accent);
-        if current { mark.key("match") } else { mark }
+    let found: Vec<_> = s.within.marks(&s.edit.text).collect();
+    marks.extend(found.iter().map(|(r, current)| {
+        let mark = found_mark(r.clone(), *current, accent);
+        if *current { mark.key("match") } else { mark }
     }));
     let glyphs = styled.glyphs.iter().map(|(r, g)| (r.clone(), drawn(*g)));
     // 描ける画像だけ、埋め込みの文を隠す。画像だけの行は、前の行の改行から隠して空の行を残さない。
@@ -179,7 +180,7 @@ pub fn editor(s: &State, dark: bool) -> El {
     }
     for (n, table) in styled.tables.iter().enumerate() {
         let at = table.range.start.saturating_sub(1);
-        blocks.push((at, grid(s, table, n, body, dark)));
+        blocks.push((at, grid(s, table, n, &found, body, dark)));
     }
     // 続けて並ぶものは、足した順に積まれる。
     blocks.sort_by_key(|(at, _)| *at);
