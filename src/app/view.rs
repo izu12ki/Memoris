@@ -7,7 +7,7 @@ use super::table::GUTTER;
 use super::within::find_bar;
 use crate::store::default_folder;
 use rune::tok::{self, type_};
-use rune::{Cx, El, ScrollSpec, Tx, col, el, row, text};
+use rune::{Cx, DragAutoScroll, El, ScrollSpec, Tx, col, el, row, text};
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.dark(cx.system_dark());
@@ -30,6 +30,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     root = root.child(right.child(main));
     if let Some(popup) = &s.popup {
         root = root.child(popup.view(s, cx.window_height(), dark));
+    }
+    if s.holds_row() {
+        // 端を越えて、下の欄や上の帯までマウスが出ても、続けて動かす。
+        root = root.hit().wheel_scrolls("page");
     }
     if s.quitting {
         root = root.child(quit_question(s, dark));
@@ -85,6 +89,8 @@ fn page(s: &State, dark: bool) -> El {
     if let Some(doc) = &s.doc {
         status = with_file_menu(status, &doc.path);
     }
+    // 行をつかんで上か下の端に寄せたら、続きを見せる。動かし始めてからでは、間に合わない。
+    let edge = DragAutoScroll::default().on_pointer_drag(s.holds_row());
     let scroll = col()
         .key("page")
         .grow(1.0)
@@ -93,7 +99,8 @@ fn page(s: &State, dark: bool) -> El {
         .pl(48.0 - GUTTER)
         .pr(48.0)
         .pt(6.0)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default())
+        .scroll_drag_auto_scroll(edge);
     // 本文より下の余白。押すと、本文の最後に移る。
     let below = el().key("below").w_full().grow(1.0).min_h(28.0).on_press(State::press_below);
     let mut page = col().grow(1.0).min_h(0.0).w_full();
