@@ -1,7 +1,7 @@
 /target
 /dist
-# scripts/measure-search.sh が写す
-/scripts/measure-search/Cargo.lock
+# scripts/measure-use.sh が写す
+/scripts/measure-use/Cargo.lock
 .superpowers/
 .DS_Store
 
