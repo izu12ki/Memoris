@@ -2,7 +2,7 @@
 use super::images::picture;
 use super::settings::FLOAT;
 use super::state::State;
-use super::table::{Move, grid};
+use super::table::{Move, grid, last_table};
 use crate::markdown::{self, Edit, Glyph, Lead, Pairs, Style};
 use rune::text::content_widths;
 use rune::tok;
@@ -452,7 +452,20 @@ impl State {
             return true;
         }
         let in_code = markdown::in_code_block(&self.edit.text, self.selection().start);
-        self.insert(&markdown::paste_text(content.text(), content.html(), in_code))
+        let mut text = markdown::paste_text(content.text(), content.html(), in_code);
+        // 表で終わっていれば、続きを書けるように、表の下の行に出る。
+        let table = last_table(&text).filter(|_| !in_code);
+        if table.is_some() && self.selection().end == self.edit.text.len() {
+            text.push_str("\n\n");
+        }
+        let from = self.selection().start;
+        let pasted = self.insert(&text);
+        if let Some(cell) = self.tables.cell
+            && table.is_some_and(|at| from + at == cell.table)
+        {
+            self.step_after(cell.table);
+        }
+        pasted
     }
 
     pub(super) fn insert(&mut self, text: &str) -> bool {
