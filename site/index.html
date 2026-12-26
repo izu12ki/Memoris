@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Memoris</title>
-<meta name="description" content="A lightweight, Obsidian-like notepad. 軽い、Obsidian ライクなメモ帳。">
-<meta property="og:title" content="Memoris">
+<title>Memoris – 軽い、Obsidian ライクな Markdown メモ帳 | Lightweight Markdown notepad</title>
+<link rel="canonical" href="https://izu12ki.github.io/Memoris/">
+<meta name="description" content="A lightweight, Obsidian-like Markdown notepad for macOS, Windows and Linux. 軽い、Obsidian ライクな Markdown メモ帳。macOS、Windows、Linux 用。">
+<meta property="og:title" content="Memoris – 軽い、Obsidian ライクな Markdown メモ帳 | Lightweight Markdown notepad">
 <meta property="og:description" content="A lightweight, Obsidian-like notepad. 軽い、Obsidian ライクなメモ帳。">
 <meta property="og:url" content="https://izu12ki.github.io/Memoris/">
 <!-- assets/memoris-32.svg と同じ絵 -->
@@ -46,8 +47,10 @@ html[data-os] .note{order:1}
 table{border-collapse:collapse;margin:16px 0 10px;font-size:15px}
 th,td{border:1px solid #c5c8d0;padding:8px 18px;text-align:left}
 td{font-variant-numeric:tabular-nums;white-space:nowrap}
-.more{margin-top:12px}
-.more a{color:#1b56a5;text-underline-offset:4px}
+.more{margin-top:20px}
+.more a{display:inline-block;border:2px solid #2368c4;color:#1b56a5;border-radius:8px;padding:10px 22px;font-size:17px;font-weight:600;text-decoration:none}
+.more a::after{content:"→" / "";margin-left:10px}
+.more a:hover{background:#2368c4;color:#fff}
 .how{font-size:13px;color:#5d5f66}
 @media(max-width:560px){
   .page{padding:16px 20px 48px}
