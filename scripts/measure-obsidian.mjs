@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// macOS で、Obsidian を README の「速さ」と同じ条件で測る。使い方: scripts/measure-obsidian.mjs [起動の回数] [launch|time|search|type]
-// 2 つ目を付けると、起動と待機、入力と検索の時間、検索中のメモリと CPU、待機・入力中のメモリと CPU のうち、1 つだけ測る。
+// macOS で、Obsidian を README の「速さ」と同じ条件で測る。使い方: scripts/measure-obsidian.mjs [起動の回数] [launch|time|search|type|find]
+// 2 つ目を付けると、起動と待機、入力と検索の時間、検索中のメモリと CPU、待機・入力中のメモリと CPU、
+// メモの中の検索と置換のうち、1 つだけ測る。
 // 設定とメモは一時フォルダに置く。ふだん使っている Obsidian には触れず、起動したままでもよい。プラグインは標準のものだけ。
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -122,7 +123,60 @@ try {
   const line = "これは検索の速さを測るための文章です。English words too.\n";
   // どれも 1 件のメモにだけある。
   const words = ["目印七", "青空三", "夕焼五"];
-  for (const count of only === "launch" ? [] : only === "type" ? [1000] : [1000, 10000]) {
+  if (want("find")) {
+    // tests/ui.rs の `within_cost` と同じ文章と言葉。
+    const rows = (n) => `| 日付 | 名前 | 値段 | メモ |\n|---|---|---|---|\n${"| 1/2 | これの品目 | 120 | それとこれ |\n".repeat(n)}\n`;
+    const [prose, cells] = [["目印七", "太字"], ["目印七", "品目"]];
+    const cases = [
+      ["1,000 行の文章", long, prose],
+      ["10,000 行の文章", long.repeat(10), prose],
+      ["100 行の表", rows(100), cells],
+      ["1,000 行の表", rows(1000), cells],
+    ];
+    const o = await launch(vault("find", short, (notes) => cases.forEach(([, text], n) => fs.writeFileSync(path.join(notes, `f${n}.md`), `${text}目印七\n`))));
+    await sleep(5000);
+    for (const [n, [name, , words]] of cases.entries()) {
+      for (const word of words) {
+        // 言葉を打ってから探し始めるまでの待ち時間は、含めない。
+        const r = await o.run(`(async () => {
+          const rest = (ms) => new Promise((r) => setTimeout(r, ms));
+          const count = (text, word) => text.split(word).length - 1;
+          const word = ${JSON.stringify(word)};
+          const [find, next, one, all] = [[], [], [], []];
+          await app.workspace.activeLeaf.openFile(app.vault.getAbstractFileByPath("f${n}.md"));
+          const e = app.workspace.activeEditor.editor;
+          const text = e.getValue();
+          for (let n = 0; n < 3; n++) {
+            e.setValue(text); e.setCursor(0, 0); e.scrollTo(0, 0);
+            await rest(1000);
+            app.commands.executeCommandById("editor:open-search-replace");
+            const s = app.workspace.activeEditor.editMode.search;
+            await rest(300);
+            const timed = async (to, act) => { const t = performance.now(); act(); s.updateCount(); e.cm.measure(); document.body.offsetHeight;
+              to.push(performance.now() - t); await rest(200); };
+            s.searchInputEl.value = word; s.replaceInputEl.value = "新";
+            await timed(find, () => s.onSearchInput());
+            for (let i = 0; i < 5; i++) await timed(next, () => s.findNext());
+            if (count(text, word) > 1) {
+              await timed(one, () => s.replaceCurrentMatch());
+              if (count(e.getValue(), word) !== count(text, word) - 1) throw new Error("1 つの置換ができていません");
+            }
+            await timed(all, () => s.replaceAll());
+            if (count(e.getValue(), word) || count(e.getValue(), "新") !== count(text, word)) throw new Error("置換ができていません");
+            s.hide();
+          }
+          e.setValue(text);
+          await rest(2500);
+          return { count: count(text, word), find, next, one, all };
+        })()`);
+        const ms = (xs) => (xs.length ? median(xs).toFixed(1) : "-");
+        console.log(`${name}、${r.count} か所: 探す ${ms(r.find)} ms、次へ ${ms(r.next)} ms、1 つ置換 ${ms(r.one)} ms、すべて置換 ${ms(r.all)} ms`);
+      }
+    }
+    o.close();
+    await stop();
+  }
+  for (const count of ["launch", "find"].includes(only) ? [] : only === "type" ? [1000] : [1000, 10000]) {
     const large = vault(`large${count}`, long, (notes) => {
       for (let n = 0; n < count; n++) {
         const at = [777, 333, 555].indexOf(n);

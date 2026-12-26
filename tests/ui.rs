@@ -33,6 +33,8 @@ impl Ui {
     fn sized(dir: TempDir, language: &str, size: (f32, f32)) -> Ui {
         let state = State::start(dir.path().join("cfg"), &[language.to_owned()]);
         let mut rt = app::app(state).headless_runtime(size, Env::new(false, 2.0));
+        // `memo` の版に入れ忘れたものがあれば、古い表示を使い回したところで失敗する。
+        rt.verify_memos(rune::memo::MemoVerifyMode::STRICT);
         rt.frame(0.0);
         Ui { rt, dir }
     }
@@ -442,10 +444,22 @@ fn typing_cost() {
     let line = "これは **太字** と [リンク](https://example.com) を含む行です。\n";
     one_letter("文章", &line.repeat(1000));
     one_letter("箇条書き", &"- [ ] これは **太字** を含む項目\n  - 入れ子の項目\n".repeat(500));
+    let table = format!("あ\n\n| 日付 | 名前 |\n|---|---|\n{}", "| 1/2 | これの品目 |\n".repeat(1000));
+    one_letter_at("表の上", &table, 0);
+    one_letter_at("表の中", &table, table.find("1/2").unwrap());
 }
 
 fn one_letter(name: &str, text: &str) {
+    let ms = one_letter_at(name, text, text.len());
+    assert!(ms <= 4.0);
+}
+
+fn one_letter_at(name: &str, text: &str, at: usize) -> f64 {
     let mut ui = Ui::with(text);
+    if at < text.len() {
+        ui.rt.state.step_out(at);
+        ui.rt.state.enter_table_at_caret();
+    }
     ui.wait(0.2);
     let mut ms: Vec<f64> = (0..40)
         .map(|_| {
@@ -457,7 +471,80 @@ fn one_letter(name: &str, text: &str) {
         .collect();
     ms.sort_by(f64::total_cmp);
     println!("1,000 行の{name}での 1 文字: 中央値 {:.1} ms、最大 {:.1} ms", ms[20], ms[39]);
-    assert!(ms[20] <= 4.0);
+    assert!(ui.text().contains(&"あ".repeat(40)));
+    ms[20]
+}
+
+/// `cargo test --release --test ui -- --ignored within_cost --nocapture`
+#[test]
+#[ignore = "計測。release で動かす"]
+fn within_cost() {
+    let line = "これは **太字** と [リンク](https://example.com) を含む行です。\n";
+    let rows = |n| {
+        let row = "| 1/2 | これの品目 | 120 | それとこれ |\n";
+        format!("| 日付 | 名前 | 値段 | メモ |\n|---|---|---|---|\n{}\n", row.repeat(n))
+    };
+    // scripts/measure-obsidian.mjs の `find` と同じ文章と言葉。
+    for (name, text, word) in [
+        ("1,000 行の文章", line.repeat(1000), "太字"),
+        ("10,000 行の文章", line.repeat(10000), "太字"),
+        ("100 行の表", rows(100), "品目"),
+        ("1,000 行の表", rows(1000), "品目"),
+    ] {
+        for word in ["目印七", word] {
+            find_and_replace(name, &format!("{text}目印七\n"), word);
+        }
+    }
+}
+
+fn find_and_replace(name: &str, text: &str, word: &str) {
+    let timed = |ui: &mut Ui, act: &mut dyn FnMut(&mut Ui)| {
+        let t = std::time::Instant::now();
+        act(ui);
+        ui.rt.frame(0.001);
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        // 次に押すまでに、前の動きは終わっている。
+        ui.wait(0.4);
+        ms
+    };
+    let median = |mut ms: Vec<f64>| {
+        ms.sort_by(f64::total_cmp);
+        ms[ms.len() / 2]
+    };
+    let command = Mods { cmd: true, ..Mods::default() };
+    let (mut base, mut find, mut next, mut one, mut all) = (vec![], vec![], vec![], vec![], vec![]);
+    let count = text.matches(word).count();
+    for _ in 0..3 {
+        let mut ui = Ui::with(text);
+        ui.rt.state.edit.set_selection(0, 0);
+        ui.wait(0.2);
+        base.extend((0..5).map(|_| timed(&mut ui, &mut |ui| ui.key(Key::Right))));
+        ui.command('f');
+        ui.wait(0.2);
+        find.push(timed(&mut ui, &mut |ui| {
+            ui.rt.ime(Ime::Commit(word.into()));
+        }));
+        next.extend((0..5).map(|_| timed(&mut ui, &mut |ui| ui.key(Key::Enter))));
+        ui.open_replace();
+        ui.typed("新");
+        ui.wait(0.2);
+        if count > 1 {
+            ui.key(Key::Enter);
+            let left = ui.text().matches(word).count();
+            one.push(timed(&mut ui, &mut |ui| ui.key(Key::Enter)));
+            assert_eq!(ui.text().matches(word).count(), left - 1);
+        }
+        all.push(timed(&mut ui, &mut |ui| ui.chord(Key::Enter, command)));
+        assert_eq!((ui.text().matches(word).count(), ui.text().matches('新').count()), (0, count), "{word}");
+    }
+    let one = if one.is_empty() { "-".into() } else { format!("{:.1}", median(one)) };
+    println!(
+        "{name}、{count} か所: 右へ {:.1} ms、探す {:.1} ms、次へ {:.1} ms、1 つ置換 {one} ms、すべて置換 {:.1} ms",
+        median(base),
+        median(find),
+        median(next),
+        median(all)
+    );
 }
 
 // ---- 貼り付け、コピー、リンク ----
@@ -2005,6 +2092,23 @@ fn rows_change_from_the_handle() {
         ui.command('z');
         assert_eq!(ui.text(), src, "{row} {id} を 1 回で取り消す");
     }
+}
+
+#[test]
+fn table_rows_still_work_after_the_text_above_grows() {
+    let src = "上\n\n| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n下";
+    let mut ui = Ui::with(src);
+    ui.rt.state.step_out(0);
+    ui.wait(0.1);
+    // 行は作り直されず、位置だけがずれる。
+    ui.typed("長い文");
+    ui.click("cell-0-2-1");
+    assert_eq!(ui.cell(), Some((2, 1)));
+    ui.typed("!");
+    assert_eq!(ui.text(), format!("長い文{}", src.replace("| 4 |", "| 4! |")));
+    ui.click("row-grip-0-1");
+    ui.key(Key::Backspace);
+    assert_eq!(ui.text(), "長い文上\n\n| a | b |\n|---|---|\n| 3 | 4! |\n\n下");
 }
 
 #[test]

@@ -40,7 +40,7 @@ pub struct Lead {
     pub glyph: Option<Glyph>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Hash)]
 pub enum Align {
     Left,
     Center,
