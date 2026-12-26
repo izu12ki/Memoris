@@ -7,8 +7,8 @@ use crate::markdown::{self, Align, Cell, Style, Table, TableEdit};
 use crate::store;
 use rune::tok;
 use rune::{
-    ClipboardContent, Color, Drag, El, FieldMenuContext, InputCause, Key, KeyEvent, Phase, PointerPress,
-    PopupItem, PopupMenu, Span, TextEdit, TextStyle, Tx, col, el, memo, rich, row, text_input,
+    ClipboardContent, Color, Cursor, Drag, El, FieldMenuContext, InputCause, Key, KeyEvent, Live, Phase,
+    PointerPress, PopupItem, PopupMenu, Span, TextEdit, TextStyle, Tx, col, el, memo, rich, row, text_input,
 };
 use std::ops::Range;
 
@@ -20,8 +20,9 @@ pub struct Tables {
     seen: String,
     /// 選んだ列か行と、その表の始まり。
     picked: Option<(usize, Line)>,
-    /// 動かしている列。表の始まり、元の場所、今の行き先。
-    drag: Option<(usize, usize, usize)>,
+    drag: Option<Moving>,
+    /// 行をつかんだ表の、画面での位置。0 番目は表全体、ほかはその行のすぐ上の罫線。
+    edges: Vec<Live<[f32; 4]>>,
     /// マウスの下のセル（表の番号、行、列）と、その中の位置。
     hover: Option<((usize, usize, usize), usize)>,
     /// キャレットが動く前の位置と向き。動いた後に、表に入ったかを確かめる。
@@ -55,6 +56,28 @@ enum Line {
     Row(usize),
 }
 
+/// ドラッグで動かしている列か行。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Moving {
+    table: usize,
+    from: Line,
+    /// 放したときに入る場所。
+    to: usize,
+    /// つまみを元の場所からずらす長さ。
+    by: f32,
+}
+
+impl Moving {
+    /// 差し込む境目。放しても変わらなければ None。
+    fn gap(self) -> Option<Line> {
+        let gap = |from: usize| (self.to != from).then_some(self.to + usize::from(self.to > from));
+        match self.from {
+            Line::Column(from) => gap(from).map(Line::Column),
+            Line::Row(from) => gap(from).map(Line::Row),
+        }
+    }
+}
+
 /// 文を隠して、罫線や絵で見せているところ。`row` は表の最後の行。画像なら None。
 struct Block {
     start: usize,
@@ -78,6 +101,7 @@ impl Default for Tables {
             seen: String::new(),
             picked: None,
             drag: None,
+            edges: vec![],
             hover: None,
             moved: None,
             by_mouse: None,
@@ -522,23 +546,63 @@ impl State {
     }
 
     fn drag_column(&mut self, table: usize, col: usize, columns: usize, drag: &Drag) {
-        let to = ((col as f32 * drag.w + drag.x) / drag.w).floor().clamp(0.0, columns as f32 - 1.0) as usize;
-        match drag.phase {
-            Phase::Down => self.pick_column(table, col),
-            Phase::Move if drag.dx.abs() > 4.0 || self.tables.drag.is_some() => {
-                self.tables.drag = Some((table, col, to));
-            }
-            Phase::Move => {}
-            Phase::Up => {
-                if self.tables.drag.take().is_some() && !drag.cancelled && to != col {
-                    self.change_table(
-                        Cell { table, row: 0, col: to },
-                        TableEdit::MoveColumn { from: col, to },
-                    );
-                    self.tables.picked = Some((table, Line::Column(to)));
-                }
-            }
+        if drag.phase == Phase::Down {
+            return self.pick_column(table, col);
         }
+        // 列の幅はどれも同じで、間に 1 の罫線がある。
+        let step = drag.w + 1.0;
+        let last = columns.saturating_sub(1) as f32;
+        let to = (col as f32 + drag.x / step).floor().clamp(0.0, last) as usize;
+        let by = (drag.x - drag.start_x).clamp(-(col as f32) * step, (last - col as f32) * step);
+        self.drag_line(Moving { table, from: Line::Column(col), to, by }, drag.dx, drag);
+    }
+
+    fn drag_row(&mut self, (n, row): (usize, usize), drag: &Drag) {
+        if drag.phase == Phase::Down {
+            let Some((cell, _)) = self.cell_in((n, row, 0)) else { return };
+            let rows = self.styled().tables.get(n).map_or(0, |t| t.rows.len());
+            self.tables.edges = (0..rows).map(|_| Live::new([0.0; 4])).collect();
+            return self.pick_row(cell.table, row);
+        }
+        // 見出しは動かせない。
+        let Some((table, Line::Row(_))) = self.tables.picked.filter(|_| row > 0) else { return };
+        let edges: Vec<_> = self.tables.edges.iter().map(Live::get).collect();
+        let (Some(all), Some(first)) = (edges.first(), edges.get(1)) else { return };
+        // まだ描いていなければ、位置がわからない。
+        if all[3] == 0.0 {
+            return;
+        }
+        let y = drag.window_point()[1];
+        let to = edges[1..].iter().filter(|e| e[1] <= y).count().max(1);
+        let top = y - drag.y;
+        let (up, down) = (first[1] + 1.0 - top, all[1] + all[3] - top - drag.h);
+        let by = (drag.y - drag.start_y).clamp(up.min(0.0), down.max(0.0));
+        self.drag_line(Moving { table, from: Line::Row(row), to, by }, drag.dy, drag);
+    }
+
+    /// `far` は、つかんでから動いた長さ。少しだけなら、押しただけとみなす。
+    fn drag_line(&mut self, moving: Moving, far: f32, drag: &Drag) {
+        if drag.phase == Phase::Move {
+            if far.abs() > 4.0 || self.tables.drag.is_some() {
+                self.tables.drag = Some(moving);
+            }
+            return;
+        }
+        if self.tables.drag.take().is_none() || drag.cancelled || moving.gap().is_none() {
+            return;
+        }
+        let Moving { table, from, to, .. } = moving;
+        let picked = match from {
+            Line::Column(from) => {
+                self.change_table(Cell { table, row: 0, col: to }, TableEdit::MoveColumn { from, to });
+                Line::Column(to)
+            }
+            Line::Row(from) => {
+                self.change_table(Cell { table, row: to, col: 0 }, TableEdit::MoveRow { from, to });
+                Line::Row(to)
+            }
+        };
+        self.tables.picked = Some((table, picked));
     }
 
     fn paste_in_cell(&mut self, content: &ClipboardContent) -> bool {
@@ -675,11 +739,11 @@ pub(super) fn grid(
     let (from, to) = s.edit.range();
     let selected = s.tables.cell.is_none() && from < to && from <= start && table.range.end <= to;
     let picked = s.tables.picked.filter(|p| p.0 == start);
-    let target = s.tables.drag.filter(|d| d.0 == start).map(|d| d.2);
+    let moving = s.tables.drag.filter(|d| d.table == start);
     let last = table.range.end == s.edit.text.len();
     let version = (
         (&s.edit.text[table.range.clone()], start, last),
-        (selected, picked, target, found),
+        (selected, picked, moving.map(|m| (m.from, m.to, m.by.to_bits())), found),
         (body, dark, s.accent(dark)),
     );
     memo(format!("table-{n}"), version, build)
@@ -707,7 +771,10 @@ fn draw_grid(
     let columns = table.aligns.len();
     let picked = s.tables.picked.filter(|p| p.0 == start).map(|p| p.1);
     let column = |x| picked == Some(Line::Column(x));
-    let target = s.tables.drag.filter(|d| d.0 == start).map(|d| d.2);
+    let moving = s.tables.drag.filter(|d| d.table == start);
+    let gap = moving.and_then(Moving::gap);
+    // 行をつかんでいる間は、行の境目の位置を書き留める。
+    let edges = if matches!(picked, Some(Line::Row(_))) { &s.tables.edges[..] } else { &[] };
     let (from, to) = s.edit.range();
     let selected = s.tables.cell.is_none() && from < to && from <= start && table.range.end <= to;
 
@@ -716,15 +783,26 @@ fn draw_grid(
         if x > 0 {
             grips = grips.child(el().w(1.0));
         }
-        grips = grips.child(grip(start, x, columns, n, column(x) || target == Some(x), (t, accent)));
+        let by = moving.filter(|m| m.from == Line::Column(x)).map(|m| m.by);
+        grips = grips.child(grip(start, x, columns, n, (column(x), by), (t, accent)));
     }
     let mut rows = col().w_full().border(1.0, line).radius(6.0);
     if selected {
         rows = rows.fill(accent.alpha(0.18));
     }
+    if let Some(edge) = edges.first() {
+        rows = rows.drawn_rect_into(edge);
+    }
     for (y, cells) in table.rows.iter().enumerate() {
         if y > 0 {
-            rows = rows.child(el().w_full().h(1.0).fill(line));
+            let mut rule = col().w_full().h(1.0).fill(line);
+            if let Some(edge) = edges.get(y) {
+                rule = rule.drawn_rect_into(edge);
+            }
+            if gap == Some(Line::Row(y)) {
+                rule = rule.child(drop_line(accent).pin(Some(0.0), Some(-1.0), Some(0.0), Some(-1.0)));
+            }
+            rows = rows.child(rule);
         }
         let (Some(first), Some(end)) = (cells.first(), cells.last()) else { continue };
         let range = first.start..end.end;
@@ -740,9 +818,22 @@ fn draw_grid(
             build()
         } else {
             let picked = picked.filter(|p| matches!(p, Line::Column(_)) || *p == Line::Row(y));
-            let version = (source, &cells, &table.aligns, picked, target, &found, (body, dark, accent));
+            let by = moving.filter(|m| m.from == Line::Row(y)).map(|m| m.by.to_bits());
+            let version = (source, &cells, &table.aligns, picked, by, &found, (body, dark, accent));
             memo(format!("row-{n}-{y}"), version, build)
         });
+    }
+    match gap {
+        Some(Line::Column(x)) => {
+            // 列の間の罫線の上に、表の上から下まで引く。
+            let at = x as f32 / columns as f32;
+            let line = drop_line(accent).w(3.0).offset(if x == 0 { -1.0 } else { -2.0 }, 0.0);
+            rows = rows.child(line.pin_frac(Some(at), Some(0.0), None, Some(0.0)));
+        }
+        Some(Line::Row(y)) if y == table.rows.len() => {
+            rows = rows.child(drop_line(accent).h(3.0).pin(Some(0.0), None, Some(0.0), Some(-1.0)));
+        }
+        _ => {}
     }
     let last = table.range.end == text.len();
     col()
@@ -776,11 +867,11 @@ fn draw_row(
     let (t, accent) = (tok::theme(dark), s.accent(dark));
     let start = table.range.start;
     let picked = s.tables.picked.filter(|p| p.0 == start).map(|p| p.1);
-    let target = s.tables.drag.filter(|d| d.0 == start).map(|d| d.2);
+    let moving = s.tables.drag.filter(|d| d.table == start && d.from == Line::Row(y));
     let lit = picked == Some(Line::Row(y));
     // つまみは、表の左の余白に出す。そこにマウスを移しても消えないよう、行と同じ組にする。
     let group = format!("row-{n}-{y}");
-    let grip = row_grip(y, n, lit, (t, accent));
+    let grip = row_grip(y, n, (lit, moving.map(|m| m.by)), (t, accent));
     let gutter = row().w(GUTTER).grow(1.0).offset(-GUTTER, 0.0).child(grip);
     let gutter = gutter.hover_group_shared(group.as_str());
     // `memo` の名前と同じキー。編集中だけ `memo` を通らなくても、同じ行のままにする。
@@ -818,9 +909,7 @@ fn draw_row(
             // 入力欄との入れ替わりを、フェードさせない。大きな表では、消える途中の要素があると描画も遅い。
             .instant_changes()
             .child(content.w_full().align(align));
-        if target == Some(x) {
-            area = area.fill(accent.alpha(0.2));
-        } else if picked == Some(Line::Column(x)) || lit {
+        if picked == Some(Line::Column(x)) || lit {
             area = area.fill(accent.alpha(0.1));
         }
         // 選んだ列や行は、1 つの色で見せる。
@@ -862,60 +951,79 @@ impl State {
     }
 }
 
+/// 放すと入るところの線。
+fn drop_line(accent: Color) -> El {
+    el().key("drop-line").fill(accent).raise().instant_changes()
+}
+
+/// つまみの点と色。`by` は、つかんで動かしている間のずれ。
+///
+/// 押されたところは動かさず、見た目だけをマウスに合わせてずらす。
+fn grip_face(dots: El, lit: bool, by: Option<(f32, f32)>, accent: Color) -> El {
+    let mut face = row().w_full().h_full().center().child(dots).instant_changes();
+    if lit {
+        face = face.fill(accent).radius(4.0);
+    }
+    match by {
+        Some((x, y)) => face.key("moving-grip").offset(x, y).raise(),
+        None => face,
+    }
+}
+
 /// 列の上のつまみ。押すと列を選び、つかんで動かすと入れ替わる。
-fn grip(table: usize, x: usize, columns: usize, n: usize, lit: bool, (t, accent): (tok::Theme, Color)) -> El {
+fn grip(
+    table: usize,
+    x: usize,
+    columns: usize,
+    n: usize,
+    (lit, by): (bool, Option<f32>),
+    (t, accent): (tok::Theme, Color),
+) -> El {
     let color = if lit { Color::WHITE } else { t.text_secondary };
     let mut dots = row().gap(2.0);
     for _ in 0..3 {
         let dot = || el().size(2.0, 2.0).radius(1.0).fill(color);
         dots = dots.child(col().gap(2.0).child(dot()).child(dot()));
     }
-    let mut grip = row()
+    let grip = row()
         .key(format!("grip-{n}-{x}"))
         .grow(1.0)
         .flex_basis(0.0)
         .h_full()
-        .center()
-        .child(dots)
+        .child(grip_face(dots, lit, by.map(|by| (by, 0.0)), accent))
+        .cursor(if by.is_some() { Cursor::Grabbing } else { Cursor::Grab })
         .on_drag(move |s: &mut State, drag, _| s.drag_column(table, x, columns, drag))
         .on_secondary_press(move |s: &mut State, press: PointerPress, tx: &mut Tx| {
             s.pick_column(table, x);
             let cell = Cell { table, row: 0, col: x };
             s.open_table_menu(s.table_menu(PopupMenu::new(), cell), cell, press, tx);
         });
-    if lit {
-        grip = grip.fill(accent).radius(4.0);
-    } else {
-        grip = grip.group_opacity(0.0, 1.0);
-    }
-    grip
+    if lit { grip } else { grip.group_opacity(0.0, 1.0) }
 }
 
-/// 行の左のつまみ。押すと行を選ぶ。
-fn row_grip(y: usize, n: usize, lit: bool, (t, accent): (tok::Theme, Color)) -> El {
+/// 行の左のつまみ。押すと行を選び、つかんで動かすと入れ替わる。見出しは動かせない。
+fn row_grip(y: usize, n: usize, (lit, by): (bool, Option<f32>), (t, accent): (tok::Theme, Color)) -> El {
     let color = if lit { Color::WHITE } else { t.text_secondary };
     let mut dots = col().gap(2.0);
     for _ in 0..3 {
         let dot = || el().size(2.0, 2.0).radius(1.0).fill(color);
         dots = dots.child(row().gap(2.0).child(dot()).child(dot()));
     }
-    let grip = row()
+    let mut grip = row()
         .key(format!("row-grip-{n}-{y}"))
         .w(GRIP)
         .self_stretch()
-        .center()
-        .child(dots)
-        .on_press(move |s: &mut State| {
-            if let Some((cell, _)) = s.cell_in((n, y, 0)) {
-                s.pick_row(cell.table, y);
-            }
-        })
+        .child(grip_face(dots, lit, by.map(|by| (0.0, by)), accent))
+        .on_drag(move |s: &mut State, drag, _| s.drag_row((n, y), drag))
         .on_secondary_press(move |s: &mut State, press: PointerPress, tx: &mut Tx| {
             let Some((cell, _)) = s.cell_in((n, y, 0)) else { return };
             s.pick_row(cell.table, y);
             s.open_table_menu(s.row_menu(cell), cell, press, tx);
         });
-    if lit { grip.fill(accent).radius(4.0) } else { grip.group_opacity(0.0, 1.0) }
+    if y > 0 {
+        grip = grip.cursor(if by.is_some() { Cursor::Grabbing } else { Cursor::Grab });
+    }
+    if lit { grip } else { grip.group_opacity(0.0, 1.0) }
 }
 
 /// 編集中のセル。記号も見せる。
