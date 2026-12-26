@@ -2,7 +2,7 @@
 
 macOS・Linux・Windows 向けの、小さくて速い Markdown のメモ帳です。[English](README.md)
 
-**[ダウンロード](https://izu12ki.github.io/Memoris/)** | [できることを画面で見る](https://izu12ki.github.io/Memoris/features.html)
+**[ダウンロード](https://izu12ki.github.io/Memoris/)** | [機能紹介](https://izu12ki.github.io/Memoris/features.html)
 
 ![メモを開いた画面](docs/screenshot.png)
 
