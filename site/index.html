@@ -97,12 +97,15 @@ td{font-variant-numeric:tabular-nums;white-space:nowrap}
   <h2 class="line"><span class="mark" aria-hidden="true">## </span><span lang="ja">待機中のメモリは 32 MB</span><span lang="en">32 MB of memory while idle</span></h2>
   <table>
     <tr><th></th><th>Memoris</th><th>Obsidian</th></tr>
-    <tr><th><span lang="ja">待機中のメモリ</span><span lang="en">Memory while idle</span></th><td><span lang="ja">31〜32 MB</span><span lang="en">31–32 MB</span></td><td><span lang="ja">191〜194 MB</span><span lang="en">191–194 MB</span></td></tr>
-    <tr><th><span lang="ja">待機中の CPU</span><span lang="en">CPU while idle</span></th><td><span lang="ja">0〜0.01 秒</span><span lang="en">0–0.01 s</span></td><td><span lang="ja">0.34〜0.42 秒</span><span lang="en">0.34–0.42 s</span></td></tr>
-    <tr><th><span lang="ja">入力中の CPU</span><span lang="en">CPU while typing</span></th><td><span lang="ja">0.69〜0.81 秒</span><span lang="en">0.69–0.81 s</span></td><td><span lang="ja">1.50〜1.71 秒</span><span lang="en">1.50–1.71 s</span></td></tr>
-    <tr><th><span lang="ja">検索（2 回目から）</span><span lang="en">Search, after the first</span></th><td><span lang="ja">3〜4 ms</span><span lang="en">3–4 ms</span></td><td><span lang="ja">8〜10 ms</span><span lang="en">8–10 ms</span></td></tr>
+    <tr><th><span lang="ja">待機中: メモリ</span><span lang="en">Idle: memory</span></th><td><span lang="ja">31〜32 MB</span><span lang="en">31–32 MB</span></td><td><span lang="ja">191〜194 MB</span><span lang="en">191–194 MB</span></td></tr>
+    <tr><th><span lang="ja">待機中: 10 秒間の CPU 時間</span><span lang="en">Idle: CPU time over 10 s</span></th><td><span lang="ja">0〜0.01 秒</span><span lang="en">0–0.01 s</span></td><td><span lang="ja">0.34〜0.42 秒</span><span lang="en">0.34–0.42 s</span></td></tr>
+    <tr><th><span lang="ja">入力中: メモリ</span><span lang="en">Typing: memory</span></th><td><span lang="ja">36〜39 MB</span><span lang="en">36–39 MB</span></td><td><span lang="ja">221〜224 MB</span><span lang="en">221–224 MB</span></td></tr>
+    <tr><th><span lang="ja">1 秒に 5 文字の入力: 10 秒間の CPU 時間</span><span lang="en">Typing 5 characters a second: CPU time over 10 s</span></th><td><span lang="ja">0.69〜0.81 秒</span><span lang="en">0.69–0.81 s</span></td><td><span lang="ja">1.50〜1.71 秒</span><span lang="en">1.50–1.71 s</span></td></tr>
+    <tr><th><span lang="ja">検索: メモリ（前 → 11 回検索したあと）</span><span lang="en">Searching: memory before → after 11 searches</span></th><td><span lang="ja">35〜38 → <wbr>37〜38 MB</span><span lang="en">35–38 → <wbr>37–38 MB</span></td><td><span lang="ja">223〜235 → <wbr>255〜264 MB</span><span lang="en">223–235 → <wbr>255–264 MB</span></td></tr>
+    <tr><th><span lang="ja">起動直後の検索: CPU 時間</span><span lang="en">First search after launch: CPU time</span></th><td><span lang="ja">0.15〜0.19 秒</span><span lang="en">0.15–0.19 s</span></td><td><span lang="ja">0.03 秒</span><span lang="en">0.03 s</span></td></tr>
+    <tr><th><span lang="ja">続く 10 回の検索: CPU 時間</span><span lang="en">Next 10 searches: CPU time</span></th><td><span lang="ja">0.19〜0.28 秒</span><span lang="en">0.19–0.28 s</span></td><td><span lang="ja">0.30〜0.39 秒</span><span lang="en">0.30–0.39 s</span></td></tr>
   </table>
-  <p class="how"><span lang="ja">M2 の Mac で、同じ 1,000 件のメモを使って計測。CPU は 10 秒間に使った時間。Obsidian 1.16.2、標準のプラグインだけ。</span><span lang="en">Measured on an M2 Mac with the same 1,000 notes. CPU is the time used over 10 seconds. Obsidian 1.16.2, core plugins only.</span></p>
+  <p class="how"><span lang="ja">メモリと CPU は、メモが 1,000 件あるフォルダで測りました。M2 の Mac、Obsidian 1.16.2、標準のプラグインだけ。</span><span lang="en">Memory and CPU were measured with 1,000 notes in the folder. M2 Mac, Obsidian 1.16.2, core plugins only.</span></p>
   <h2 class="line"><span class="mark" aria-hidden="true">## </span><span lang="ja">シンプル</span><span lang="en">Simple</span></h2>
   <p class="line"><span lang="ja">Obsidian のように、書きながら Markdown の見た目が整います。グラフ表示やプラグインはありません。</span><span lang="en">Like Obsidian, it formats Markdown as you type. There is no graph view and there are no plugins.</span></p>
   <p class="more"><a href="features.html"><span lang="ja">できることを画面で見る</span><span lang="en">See what you can do</span></a></p>
