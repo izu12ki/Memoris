@@ -2163,20 +2163,98 @@ fn row_handles_sit_left_of_the_table() {
     assert!((grip[1] - cell[1]).abs() < 1.0 && (grip[3] - cell[3]).abs() < 1.0, "{grip:?} {cell:?}");
 }
 
+impl Ui {
+    fn center(&self, key: &str) -> (f32, f32) {
+        let r = self.rect(key);
+        (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+    }
+    fn grab(&mut self, key: &str) {
+        let (x, y) = self.center(key);
+        self.rt.pointer_move(x, y);
+        self.rt.pointer_down(x, y);
+        self.rt.frame(0.0);
+    }
+    fn drag_to(&mut self, (x, y): (f32, f32)) {
+        self.rt.pointer_move(x, y);
+        self.rt.frame(0.0);
+    }
+    fn release(&mut self, (x, y): (f32, f32)) {
+        self.rt.pointer_up(x, y);
+        self.rt.frame(0.0);
+    }
+}
+
 #[test]
 fn columns_are_dragged() {
     let mut ui = Ui::with(TABLE);
-    let (from, to) = (ui.rect("grip-0-0"), ui.rect("grip-0-1"));
-    let at = |r: [f32; 4]| (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-    ui.rt.pointer_move(at(from).0, at(from).1);
-    ui.rt.pointer_down(at(from).0, at(from).1);
-    ui.rt.frame(0.0);
-    ui.rt.pointer_move(at(to).0, at(to).1 + 50.0);
-    ui.rt.frame(0.0);
+    let (from, to) = (ui.center("grip-0-0"), ui.center("grip-0-1"));
+    ui.grab("grip-0-0");
+    assert!(!ui.has("moving-grip") && !ui.has("drop-line"));
+    ui.drag_to((from.0 + 20.0, from.1));
+    assert!((ui.center("moving-grip").0 - from.0 - 20.0).abs() < 1.0, "つまみがついてくる");
+    assert!(!ui.has("drop-line"), "放しても変わらないところでは、線を出さない");
+    let to = (to.0, to.1 + 50.0);
+    ui.drag_to(to);
+    let (line, cell) = (ui.rect("drop-line"), ui.rect("cell-0-1-1"));
+    assert!((line[0] + line[2] / 2.0 - cell[0] - cell[2]).abs() < 2.0, "{line:?} {cell:?}");
+    assert!(line[3] > cell[3] * 1.5, "線は表の高さいっぱい");
     assert_eq!(ui.text(), TABLE, "放すまでは変えない");
-    ui.rt.pointer_up(at(to).0, at(to).1 + 50.0);
-    ui.rt.frame(0.0);
+    ui.release(to);
     assert_eq!(ui.text(), "上\n\n| b | a |\n|---|---|\n| 2 | 1 |\n\n下");
+    assert!(!ui.has("moving-grip") && !ui.has("drop-line"));
+}
+
+#[test]
+fn rows_are_dragged() {
+    // 高さの違う行があっても、マウスの下の行に入る。
+    let (one, two, three) = ("| 1 | x<br>y<br>z |", "| 2 | b |", "| 3 | c |");
+    let note = |rows: [&str; 3]| format!("上\n\n| a | b |\n|---|---|\n{}\n\n下", rows.join("\n"));
+    let src = note([one, two, three]);
+    for (from, over, want, edge) in [
+        (1, 3, [two, three, one], 1.0),
+        (1, 2, [two, one, three], 1.0),
+        (3, 1, [three, one, two], 0.0),
+        (3, 2, [one, three, two], 0.0),
+        // 見出しの上には動かせない。
+        (3, 0, [three, one, two], 0.0),
+    ] {
+        let mut ui = Ui::with(&src);
+        // 別の行をつかんだ後でも、同じように動く。
+        ui.click("row-grip-0-2");
+        ui.click("row-grip-0-1");
+        let to = ui.center(&format!("row-grip-0-{over}"));
+        ui.grab(&format!("row-grip-0-{from}"));
+        ui.drag_to(to);
+        let (line, row) = (ui.rect("drop-line"), ui.rect(&format!("cell-0-{}-0", over.max(1))));
+        let at = row[1] + row[3] * edge;
+        assert!((line[1] + line[3] / 2.0 - at).abs() < 2.0, "{from} {over}: {line:?} {row:?}");
+        assert!(ui.has("moving-grip"));
+        assert_eq!(ui.text(), src, "放すまでは変えない");
+        ui.release(to);
+        assert_eq!(ui.text(), note(want), "{from} {over}");
+        assert!(!ui.has("moving-grip") && !ui.has("drop-line"));
+        ui.command('z');
+        assert_eq!(ui.text(), src, "1 回で取り消す");
+    }
+}
+
+#[test]
+fn a_row_stays_when_the_drag_is_given_up() {
+    let src = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n下";
+    let mut ui = Ui::with(src);
+    let (head, two) = (ui.center("row-grip-0-0"), ui.center("row-grip-0-2"));
+    ui.grab("row-grip-0-0");
+    ui.drag_to(two);
+    assert!(!ui.has("moving-grip") && !ui.has("drop-line"), "見出しは動かせない");
+    ui.release(two);
+    assert_eq!(ui.text(), src);
+    ui.grab("row-grip-0-2");
+    ui.drag_to(head);
+    assert!(ui.has("drop-line"));
+    ui.key(Key::Escape);
+    assert!(!ui.has("moving-grip") && !ui.has("drop-line"));
+    ui.release(head);
+    assert_eq!(ui.text(), src, "Escape でやめる");
 }
 
 #[test]
