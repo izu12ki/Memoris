@@ -155,8 +155,23 @@ impl State {
         let within = &mut self.within;
         within.seen.clone_from(&self.edit.text);
         within.found = store::matches(&within.seen, &within.asked);
-        let (from, to) = self.edit.range();
-        within.current = within.found.iter().position(|r| *r == (from..to));
+        self.within.current = self.selected_match();
+    }
+
+    /// 今選んでいるところが、見つかったもののどれか。`found` の番号。
+    fn selected_match(&self) -> Option<usize> {
+        let (text, found) = (&self.edit.text, &self.within.found);
+        let Some(cell) = self.tables.cell else {
+            let (from, to) = self.edit.range();
+            return found.iter().position(|r| *r == (from..to));
+        };
+        // セルの中では、選んでいるところはセルの入力欄にある。
+        let source = markdown::cell_source(text, cell)?;
+        let (from, to) = self.tables.edit.range();
+        let at = |at, caret| markdown::cell_at(text, at) == Some((cell, caret));
+        let first = found.partition_point(|r| r.start < source.start);
+        let mut inside = found[first..].iter().take_while(|r| r.end <= source.end);
+        inside.position(|r| at(r.start, from) && at(r.end, to)).map(|n| first + n)
     }
 
     /// 言葉か本文が変わっていれば探す。変換中の言葉は、確定するまで待つ。
