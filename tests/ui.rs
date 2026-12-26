@@ -373,7 +373,7 @@ fn tab_indents_and_keeps_focus() {
 fn clicking_a_checkbox_toggles_it() {
     let mut ui = Ui::with("- [ ] 買い物\n\n下の行");
     let r = ui.rect("editor");
-    ui.click_at(r[0] + 8.0, r[1] + 13.0);
+    ui.click_at(r[0] + 22.0, r[1] + 13.0);
     assert_eq!(ui.text(), "- [x] 買い物\n\n下の行");
     ui.wait(0.4);
     assert_eq!(ui.on_disk(), "- [x] 買い物\n\n下の行");
@@ -407,7 +407,7 @@ fn command_enter_toggles_the_task_on_the_caret_line() {
 fn a_nested_task_is_clicked_where_it_is_drawn() {
     let mut ui = Ui::with("- a\n    - [ ] b\n\nc");
     let r = ui.rect("editor");
-    ui.click_at(r[0] + 48.0, r[1] + 40.0);
+    ui.click_at(r[0] + 62.0, r[1] + 40.0);
     assert_eq!(ui.text(), "- a\n    - [x] b\n\nc");
 }
 
@@ -1863,6 +1863,32 @@ fn clicking_below_the_last_table_leaves_it() {
 }
 
 #[test]
+fn clicking_the_space_below_the_text_goes_to_its_end() {
+    let table = "| a |\n|---|\n| 1 |";
+    for (src, after) in [
+        ("一行".to_owned(), "一行x".to_owned()),
+        (table.to_owned(), format!("{table}\n\nx")),
+        (format!("{table}\n"), format!("{table}\nx")),
+        // 画面より長いメモは、最後まで送ってから押す。
+        (format!("{}{table}", "行\n\n".repeat(60)), format!("{}{table}\n\nx", "行\n\n".repeat(60))),
+    ] {
+        let mut ui = Ui::with(&src);
+        ui.wait(1.0);
+        ui.rt.state.step_out(0);
+        ui.rt.frame(0.0);
+        let page = ui.rect("page");
+        ui.rt.wheel(page[0] + 100.0, page[1] + 100.0, -1e5);
+        ui.wait(1.0);
+        let below = ui.rect("below");
+        assert!(below[1] + 5.0 < page[1] + page[3], "見えている {below:?} {page:?}");
+        ui.click_at(below[0] + 100.0, page[1] + page[3] - 5.0);
+        assert_eq!((ui.cell(), ui.focused().as_deref()), (None, Some("editor")));
+        ui.typed("x");
+        assert_eq!(ui.text(), after);
+    }
+}
+
+#[test]
 fn pasting_a_table_puts_the_caret_below_it() {
     let table = "## 題\n\n| a | b |\n|---|---|\n| 1 | 2 |";
     // 貼る前の本文とキャレット、続けて書いた後の本文。
@@ -1955,6 +1981,56 @@ fn backspace_deletes_only_a_picked_column() {
     ui.key(Key::Escape);
     ui.key(Key::Backspace);
     assert_eq!(ui.text(), TABLE.replace("| b |", "|  |"));
+}
+
+#[test]
+fn rows_change_from_the_handle() {
+    let src = "上\n\n| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n下";
+    let (head, one, three) = ("| a | b |\n|---|---|", "| 1 | 2 |", "| 3 | 4 |");
+    let blank = "|   |   |";
+    for (row, id, rows, next) in [
+        (1, "above", vec![blank, one, three], 1),
+        (1, "below", vec![one, blank, three], 2),
+        (0, "below", vec![blank, one, three], 1),
+        (2, "up", vec![three, one], 1),
+        (1, "down", vec![three, one], 2),
+        (1, "duplicate", vec![one, one, three], 2),
+        (1, "delete", vec![three], 1),
+        (2, "delete", vec![one], 1),
+    ] {
+        let mut ui = Ui::with(src);
+        ui.menu(&format!("row-grip-0-{row}"), &format!("table-row-{id}"));
+        assert_eq!(ui.text(), format!("上\n\n{head}\n{}\n\n下", rows.join("\n")), "{row} {id}");
+        assert_eq!(ui.cell(), Some((next, 0)), "{row} {id}");
+        ui.command('z');
+        assert_eq!(ui.text(), src, "{row} {id} を 1 回で取り消す");
+    }
+}
+
+#[test]
+fn backspace_deletes_only_a_picked_row() {
+    let mut ui = Ui::with(TABLE);
+    ui.click("row-grip-0-1");
+    assert_eq!(ui.cell(), Some((1, 0)));
+    ui.key(Key::Escape);
+    ui.key(Key::Backspace);
+    assert_eq!(ui.text(), TABLE.replace("| 1 |", "|  |"), "選ぶのをやめた後は、文字を消す");
+    let mut ui = Ui::with(TABLE);
+    ui.click("row-grip-0-1");
+    ui.key(Key::Backspace);
+    assert_eq!(ui.text(), "上\n\n| a | b |\n|---|---|\n\n下");
+    // 見出しは消せない。
+    ui.click("row-grip-0-0");
+    ui.key(Key::Backspace);
+    assert_eq!(ui.text(), "上\n\n| a | b |\n|---|---|\n\n下");
+}
+
+#[test]
+fn row_handles_sit_left_of_the_table() {
+    let ui = Ui::with(TABLE);
+    let (grip, cell) = (ui.rect("row-grip-0-1"), ui.rect("cell-0-1-0"));
+    assert!(grip[0] + grip[2] <= cell[0] && grip[0] > ui.rect("page")[0], "{grip:?} {cell:?}");
+    assert!((grip[1] - cell[1]).abs() < 1.0 && (grip[3] - cell[3]).abs() < 1.0, "{grip:?} {cell:?}");
 }
 
 #[test]

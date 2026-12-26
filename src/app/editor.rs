@@ -2,7 +2,7 @@
 use super::images::picture;
 use super::settings::FLOAT;
 use super::state::State;
-use super::table::{Move, grid, last_table};
+use super::table::{GUTTER, Move, grid, last_table};
 use crate::markdown::{self, Edit, Glyph, Lead, Pairs, Style};
 use rune::text::content_widths;
 use rune::tok;
@@ -137,6 +137,7 @@ pub fn editor(s: &State, dark: bool) -> El {
         .label(s.words().body)
         .w_full()
         .min_h(400.0)
+        .pl(GUTTER)
         .color(t.text)
         .return_inserts_newline(true)
         // Rune は、装飾を足すたびに全体を並べ直す。位置の対応を何度も作らせないよう、
