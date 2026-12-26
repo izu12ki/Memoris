@@ -587,13 +587,13 @@ impl State {
     }
 }
 
-/// 表の最後の行の終わり。
 /// 本文が表で終わっていれば、その表の始まり。
 pub(super) fn last_table(text: &str) -> Option<usize> {
     let styled = markdown::style(text, usize::MAX..usize::MAX);
     styled.tables.last().filter(|t| t.range.end == text.len()).map(|t| t.range.start)
 }
 
+/// 表の最後の行の終わり。
 fn table_end(text: &str, table: usize) -> Option<usize> {
     let styled = markdown::style(text, usize::MAX..usize::MAX);
     styled.tables.iter().find(|t| t.range.start == table).map(|t| t.range.end)
