@@ -37,11 +37,18 @@ Both apps were measured on the same M2 Mac, one after the other, with the same n
 | Memory while idle | 29–30 MB | 193–194 MB |
 | CPU while idle, over 10 s | 0–0.01 s | 0.19–0.20 s |
 | One keystroke in a 1,000-line note (median) | 1.6–1.8 ms | 5.0–5.6 ms |
-| First search of 1,000 notes, 6 MB in all | 21–22 ms | – |
-| Searches after that (median) | 3 ms | 12 ms |
 | App size | 28 MB | 529 MB |
 
-The first search reads every note. After that, Memoris skips notes that cannot match, and forgets what it learned when it quits. Notes changed in the last few seconds are always read again. Obsidian was searched after its index was ready, so it has no figure for the first search. Obsidian's memory and CPU are the total of all its processes, and its app holds code for both Intel and Apple silicon. A keystroke is timed up to the layout, not to the screen: Memoris in a test without a window, Obsidian inside its own window. To measure again, use `scripts/measure.sh` and `scripts/measure-obsidian.mjs`; the typing and search figures for Memoris come from `cargo test --release -- --ignored --nocapture`.
+| Searching all notes | Memoris | Obsidian |
+|---|---|---|
+| 1,000 notes (6 MB): first search, 1 s after launch | 22 ms | 341–497 ms |
+| 1,000 notes: first search, 11 s after launch | 22 ms | 13–14 ms |
+| 1,000 notes: searches after that (median) | 3–4 ms | 8–10 ms |
+| 10,000 notes (60 MB): first search, 1 s after launch | 220–226 ms | 4.0–4.5 s |
+| 10,000 notes: first search, 11 s after launch | 220–226 ms | 75–76 ms |
+| 10,000 notes: searches after that (median) | 40–45 ms | 33–75 ms |
+
+In Memoris, the first search reads every note, however long ago the app started. After that, it skips notes that cannot match, and forgets what it learned when it quits. Notes changed in the last few seconds are always read again. Obsidian had built its index in an earlier launch. The searches look for a word that is in one note, and leave out the short wait after a key press. Obsidian's memory and CPU are the total of all its processes, and its app holds code for both Intel and Apple silicon. A keystroke is timed up to the layout, not to the screen. Keystrokes and searches were timed in Memoris in a test without a window, and in Obsidian inside its own window. To measure again, use `scripts/measure.sh` and `scripts/measure-obsidian.mjs`; the typing and search figures for Memoris come from `cargo test --release -- --ignored --nocapture`.
 
 ## Install or update
 
