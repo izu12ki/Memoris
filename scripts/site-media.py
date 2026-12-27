@@ -85,7 +85,7 @@ def search(ja):
 def daily(ja):
     a, t = typed(1.5, "朝は散歩。午後に旅の予約をする。" if ja else "Walk in the morning. Book the trip after lunch.",
                  0.08 if ja else 0.05)
-    return [key(0.8, "d", cmd=True), *a], t + 1.5
+    return [key(0.8, "d", cmd=True, shift=True), *a], t + 1.5
 
 
 # 名前: 最初に開くメモ、サイドバー、台本

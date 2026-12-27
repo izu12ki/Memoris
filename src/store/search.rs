@@ -4,7 +4,7 @@
 //! 語がありえないメモを次から開かない。見つかった行は、いつも今のファイルから出す。
 use super::digest::Digest;
 use super::document::decode;
-use super::notes::title_of;
+use super::notes::{title, title_of};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read as _;
@@ -219,6 +219,14 @@ fn read(note: &Note, words: &[String], bytes: &mut Vec<u8>, folded: &mut String)
         });
     }
     looked
+}
+
+/// フォルダの中のメモのパスと題名。新しく変更されたものから順に返す。
+pub fn list_notes(folder: &Path) -> Vec<(PathBuf, String)> {
+    let mut notes = vec![];
+    collect(folder, &|| false, &mut notes);
+    notes.sort_unstable_by(|a, b| (b.stamp.modified, &b.path).cmp(&(a.stamp.modified, &a.path)));
+    notes.into_iter().map(|n| (title(&n.path), n.path)).map(|(title, path)| (path, title)).collect()
 }
 
 /// フォルダの中の `.md` を集める。隠しフォルダとリンクされたフォルダは見ない。

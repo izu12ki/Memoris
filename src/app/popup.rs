@@ -1,7 +1,8 @@
-//! 本文の上に開くもの。絵文字の一覧と、キーの一覧。
+//! 本文の上に開くもの。絵文字の一覧、キーの一覧、メモを探す一覧。
 use super::emoji::{self, Picker};
 use super::keys::Command;
 use super::state::State;
+use super::switcher::{self, Switcher};
 use super::within;
 use rune::tok::{self, type_};
 use rune::{Align, Color, El, Icon, Key, KeyEvent, ScrollSpec, Side, Tx, col, el, icon, row, text};
@@ -30,6 +31,7 @@ enum Field {
 pub(super) enum Kind {
     Emoji(Box<Picker>),
     Shortcuts,
+    Switcher(Box<Switcher>),
 }
 
 impl Popup {
@@ -37,6 +39,7 @@ impl Popup {
         match &self.kind {
             Kind::Emoji(picker) => emoji::view(s, picker, window, dark),
             Kind::Shortcuts => shortcuts(s, window, dark),
+            Kind::Switcher(switcher) => switcher::view(s, switcher, window, dark),
         }
     }
 }
@@ -64,7 +67,7 @@ impl State {
         }
     }
 
-    fn open_popup(&mut self, kind: Kind) {
+    pub(super) fn open_popup(&mut self, kind: Kind) {
         self.close_popup();
         let from = if self.find.query.focused {
             Some(Field::Search)
@@ -104,14 +107,19 @@ impl State {
     /// 開いている間のキー。ほかのショートカットは、閉じてから動かす。
     pub(super) fn popup_key(&mut self, ev: &KeyEvent, command: Option<Command>, tx: &mut Tx) -> bool {
         let Some(popup) = &self.popup else { return false };
-        if let Kind::Emoji(picker) = &popup.kind
-            && picker.query.is_composing()
-        {
+        let query = match &popup.kind {
+            Kind::Emoji(picker) => Some(&picker.query),
+            Kind::Switcher(switcher) => Some(&switcher.query),
+            Kind::Shortcuts => None,
+        };
+        if query.is_some_and(rune::TextEdit::is_composing) {
             return false;
         }
         match command {
             // 同じキーなら、閉じるだけになる。
-            Some(command @ (Command::Emoji | Command::Shortcuts)) => command.run(self, tx),
+            Some(command @ (Command::Emoji | Command::Shortcuts | Command::GoToNote)) => {
+                command.run(self, tx)
+            }
             Some(command) => {
                 self.close_popup();
                 command.run(self, tx);

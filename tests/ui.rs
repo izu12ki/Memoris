@@ -126,9 +126,9 @@ impl Ui {
         self.rt.ime(Ime::Preedit(s.into(), Some((s.len(), s.len())), vec![]));
         self.rt.frame(0.0);
     }
-    /// ⌘O で開く。
+    /// ⇧⌘O で開く。
     fn open(&mut self, path: &Path) {
-        self.command('o');
+        self.shift_command('o');
         self.answer_dialog(path);
     }
     fn answer_dialog(&mut self, path: &Path) {
@@ -264,7 +264,7 @@ fn opens_a_file_outside_the_folder() {
     let mut ui = Ui::with("a");
     let outside = ui.dir.path().join("外.md");
     fs::write(&outside, "外の文").unwrap();
-    ui.command('o');
+    ui.shift_command('o');
     ui.answer_dialog(&outside);
     assert_eq!(ui.text(), "外の文");
     assert_eq!(ui.rt.state.recent.entries()[0], outside);
@@ -275,7 +275,7 @@ fn non_utf8_is_refused_and_the_current_note_stays() {
     let mut ui = Ui::with("a");
     let bad = ui.notes().join("sjis.md");
     fs::write(&bad, [0x93, 0xfa]).unwrap();
-    ui.command('o');
+    ui.shift_command('o');
     ui.answer_dialog(&bad);
     assert!(matches!(ui.rt.state.notice, Some(Notice::NotUtf8)));
     assert_eq!((ui.open_file(), ui.text()), (ui.note().as_path(), "a"));
@@ -3160,4 +3160,91 @@ fn floating_is_switched_by_key_and_right_click_and_remembered() {
         ui.rt.frame(0.0);
         assert_eq!((ui.rt.state.config.float_on_top, ui.saved().float_on_top), (on, on), "{key}");
     }
+}
+
+// ---- メモを探して開く ----
+
+impl Ui {
+    fn go_to(&mut self, query: &str) {
+        self.command('o');
+        if !query.is_empty() {
+            self.typed(query);
+        }
+        self.wait_until("一覧", |ui| !ui.rt.state.is_listing());
+        self.rt.frame(0.0);
+    }
+}
+
+#[test]
+fn command_o_finds_notes_by_title_folder_and_name() {
+    let mut ui = Ui::with("# 最初");
+    fs::create_dir(ui.notes().join("仕事")).unwrap();
+    let work = ui.notes().join("仕事/2026-12-24.md");
+    fs::write(&work, "# 議事録 Alpha\n本文").unwrap();
+    for query in ["alpha", "仕事", "2026-12-24", "議事　仕事"] {
+        ui.open(&ui.note());
+        ui.go_to(query);
+        assert!(ui.shown().contains("議事録 Alpha"), "{query}");
+        ui.key(Key::Enter);
+        assert_eq!(ui.open_file(), work, "{query}");
+        assert!(!ui.has("switcher-card"));
+        assert_eq!(ui.focused().as_deref(), Some("editor"));
+    }
+    // 言葉がなければ、前のメモに戻れる。
+    ui.go_to("");
+    ui.key(Key::Enter);
+    assert_eq!(ui.open_file(), ui.note());
+    // 本文だけにある語では見つけない。
+    ui.go_to("本文");
+    assert!(ui.has("switcher-0") && !ui.has("switcher-1"), "作る行だけになる");
+    ui.key(Key::Escape);
+    assert!(!ui.has("switcher-card"));
+    assert_eq!(ui.focused().as_deref(), Some("editor"));
+}
+
+#[test]
+fn a_name_that_does_not_exist_makes_a_note() {
+    let mut ui = Ui::with("# 買い物");
+    ui.go_to("買い");
+    assert!(ui.shown().contains("新しく作る"));
+    ui.key(Key::Down);
+    ui.key(Key::Enter);
+    assert_eq!(ui.text(), "# 買い\n");
+    assert_eq!(fs::read_to_string(ui.open_file()).unwrap(), "# 買い\n", "すぐにファイルにする");
+    ui.typed("卵");
+    assert_eq!(ui.text(), "# 買い\n卵");
+
+    ui.go_to("買い物");
+    assert!(!ui.shown().contains("新しく作る"), "同じ題名があれば、作る行は出さない");
+    ui.chord(Key::Enter, Mods { shift: true, ..Mods::default() });
+    assert_eq!(ui.text(), "# 買い物\n", "Shift+Enter なら作る");
+    assert_ne!(ui.open_file(), ui.note());
+}
+
+#[test]
+fn enter_before_the_list_arrives_does_not_make_a_duplicate() {
+    let mut ui = Ui::with("a");
+    let b = ui.notes().join("b.md");
+    fs::write(&b, "# 遠い").unwrap();
+    ui.command('o');
+    ui.typed("遠い");
+    ui.key(Key::Enter);
+    ui.wait_until("一覧", |ui| !ui.rt.state.is_listing());
+    ui.rt.frame(0.0);
+    assert_eq!(ui.open_file(), b);
+    assert_eq!(fs::read_dir(ui.notes()).unwrap().count(), 2);
+}
+
+#[test]
+fn a_composed_name_waits_for_the_commit() {
+    let mut ui = Ui::with("a");
+    ui.command('o');
+    ui.composing("にほん");
+    ui.key(Key::Enter);
+    assert!(ui.has("switcher-card"), "変換の Enter では作らない");
+    ui.command('o');
+    ui.typed("日本");
+    ui.command('o');
+    assert!(!ui.has("switcher-card"), "もう一度で閉じる");
+    assert_eq!(ui.text(), "a");
 }

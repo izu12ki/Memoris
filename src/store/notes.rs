@@ -11,11 +11,19 @@ pub const HEADING: &str = "# ";
 
 /// 時刻を名前にし、`title` を見出しにしたメモ。何か書かれるまでファイルは作らない。
 pub fn new_note(folder: &Path, now: DateTime, title: &str) -> Document {
-    let path = free_path(folder, &now.strftime("%Y-%m-%d %H%M%S").to_string(), None);
     let text = format!("{HEADING}{title}");
-    let mut doc = Document::unsaved(path, text.clone());
+    let mut doc = Document::unsaved(path_at(folder, now), text.clone());
     doc.starter = text;
     doc
+}
+
+/// 題名を決めて作るメモ。続けて本文を書けるように、改行まで入れておく。
+pub fn named_note(folder: &Path, now: DateTime, title: &str) -> Document {
+    Document::unsaved(path_at(folder, now), format!("{HEADING}{title}\n"))
+}
+
+fn path_at(folder: &Path, now: DateTime) -> PathBuf {
+    free_path(folder, &now.strftime("%Y-%m-%d %H%M%S").to_string(), None)
 }
 
 /// `name` に、`taken` の題名と重ならない最小の番号を付ける。

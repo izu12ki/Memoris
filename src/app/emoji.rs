@@ -189,7 +189,7 @@ fn cells(rows: &mut Vec<Row>, all: Range<usize>) {
 }
 
 /// 大文字と小文字、ひらがなとカタカナを区別せずに探す。`scripts/emoji.py` の fold と同じ。
-fn fold(s: &str) -> String {
+pub(super) fn fold(s: &str) -> String {
     let katakana = |c| match c {
         'ぁ'..='ゖ' => char::from_u32(c as u32 + 0x60).unwrap_or(c),
         // 日本語入力のままでも、空白で区切れるようにする。

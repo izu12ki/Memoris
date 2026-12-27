@@ -111,7 +111,7 @@ pub fn sidebar(s: &State, inset: f32, dark: bool) -> El {
     } else {
         body.child(command("today", w.today, TODAY_KEY, Command::Today))
             .child(command("new", w.new_note, &format!("{COMMAND}N"), Command::New))
-            .child(command("open", w.open, &format!("{COMMAND}O"), Command::Open))
+            .child(command("open", w.open, &format!("{COMMAND}O"), Command::GoToNote))
             .child(lists(s, dark))
             .child(folder_button(s, dark))
             .children(update_button(s, dark))

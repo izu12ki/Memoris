@@ -10,6 +10,7 @@ mod popup;
 pub mod settings;
 mod sidebar;
 mod state;
+mod switcher;
 mod table;
 mod update;
 mod view;

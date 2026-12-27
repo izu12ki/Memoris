@@ -28,7 +28,12 @@ pub struct Words {
     pub new_note: &'static str,
     /// 新しいメモの見出し。後ろに番号を付ける。
     pub untitled: &'static str,
+    /// メモを探して開く。
     pub open: &'static str,
+    /// ファイルを選んで開く。
+    pub open_other: &'static str,
+    pub go_to_note: &'static str,
+    pub create_note: &'static str,
     pub recent: &'static str,
     pub pinned: &'static str,
     pub pin: &'static str,
@@ -53,7 +58,7 @@ pub struct Words {
     pub emoji_groups: [&'static str; 9],
     pub shortcuts: &'static str,
     /// キーと動き。README の表と同じ。
-    pub shortcut_list: [(&'static str, &'static str); 27],
+    pub shortcut_list: [(&'static str, &'static str); 28],
     pub menu_file: &'static str,
     pub search: &'static str,
     /// 開いているメモの中の検索。
@@ -309,7 +314,7 @@ mod tests {
                 // 「クリック」と「表の中」だけは訳す。
                 let symbol = |s: &str| s.chars().next();
                 assert!(
-                    *keys == want || ([14, 23].contains(&n) && symbol(keys) == symbol(want)),
+                    *keys == want || ([15, 24].contains(&n) && symbol(keys) == symbol(want)),
                     "{lang:?} {keys}"
                 );
             }
