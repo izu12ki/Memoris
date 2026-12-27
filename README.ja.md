@@ -87,7 +87,7 @@ curl -fsSL https://raw.githubusercontent.com/izu12ki/Memoris/main/scripts/instal
 
 ## キー
 
-ほとんどのキーは Obsidian の初期設定と同じなので、Obsidian を使っている人はそのまま使えます。主な違いは ⌘E、⌘G、⌘/ です。
+ほとんどのキーは Obsidian と同じです。ただし、⌘E（絵文字）、⌘G（次を検索）、⌘/（キーの一覧）、⇧⌘T（手前に表示）などは違います。
 
 Linux と Windows では ⌘ を Ctrl に、⌥⌘F を Ctrl+H に読み替えてください。手前に表示する機能（⇧⌘T）は、Wayland では効きません。
 
