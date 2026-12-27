@@ -36,7 +36,7 @@
   "image_text": "Cole uma imagem e ela aparece na nota. O arquivo é salvo na mesma pasta. GIFs também são reproduzidos. Pressione ⌘E para escolher um emoji.",
   "find_text": "Pressione ⌘F para buscar e ⌘G para ir à próxima ocorrência. ⌥⌘F abre a substituição, e ⌘Enter substitui todas. Basta desfazer uma vez para tudo voltar.",
   "search_text": "Pressione ⇧⌘F para buscar em todas as notas da pasta. Clique em um resultado para ir até a linha.",
-  "daily_text": "Pressione ⌘D para abrir a nota de hoje. Se ela ainda não existir, o Memoris a cria. Fixe as notas que você mais usa no topo da barra lateral.",
+  "daily_text": "Pressione ⇧⌘D para abrir a nota de hoje. Se ela ainda não existir, o Memoris a cria. Fixe as notas que você mais usa no topo da barra lateral.",
   "float_text": "Pressione ⇧⌘T para manter a janela na frente enquanto usa outro app, por exemplo ao fazer anotações sobre uma página. Pressione de novo para parar. Não disponível no Wayland (Linux).",
   "look_text": "Pressione ⌘, para escolher claro ou escuro, a cor de destaque, as fontes e o tamanho do texto.",
   "to_download": "Ir para o download",

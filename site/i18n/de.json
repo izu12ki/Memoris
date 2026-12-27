@@ -36,7 +36,7 @@
   "image_text": "Ein eingesetztes Bild erscheint direkt in der Notiz. Die Datei wird im selben Ordner gesichert. Auch GIFs werden abgespielt. ⌘E öffnet die Emoji-Auswahl.",
   "find_text": "⌘F sucht, ⌘G springt zum nächsten Treffer. ⌥⌘F öffnet das Ersetzen, ⌘Enter ersetzt alle Treffer. Einmal widerrufen stellt alles wieder her.",
   "search_text": "⇧⌘F durchsucht alle Notizen im Ordner. Ein Klick auf einen Treffer führt zu dieser Zeile.",
-  "daily_text": "⌘D öffnet die Notiz für heute. Gibt es noch keine, legt Memoris sie an. Häufig benutzte Notizen lassen sich oben in der Seitenleiste anheften.",
+  "daily_text": "⇧⌘D öffnet die Notiz für heute. Gibt es noch keine, legt Memoris sie an. Häufig benutzte Notizen lassen sich oben in der Seitenleiste anheften.",
   "float_text": "Mit ⇧⌘T bleibt das Fenster vorn, während eine andere App benutzt wird, etwa für Notizen zu einer Webseite. Nochmals drücken beendet das. Unter Wayland (Linux) nicht verfügbar.",
   "look_text": "⌘, öffnet die Einstellungen für helles oder dunkles Farbschema, Akzentfarbe, Schriften und Schriftgröße.",
   "to_download": "Zum Download",

@@ -36,7 +36,7 @@
   "image_text": "Collez une image et elle s’affiche dans la note. Le fichier est enregistré dans le même dossier. Les GIF sont animés aussi. Appuyez sur ⌘E pour choisir un emoji.",
   "find_text": "⌘F pour rechercher, ⌘G pour le résultat suivant. ⌥⌘F ouvre le remplacement et ⌘Enter remplace tout. Une seule annulation rétablit l’ensemble.",
   "search_text": "Appuyez sur ⇧⌘F pour rechercher dans toutes les notes de votre dossier. Cliquez sur un résultat pour aller à cette ligne.",
-  "daily_text": "Appuyez sur ⌘D pour ouvrir la note du jour. Si elle n’existe pas encore, Memoris la crée. Épinglez vos notes les plus utiles en haut de la barre latérale.",
+  "daily_text": "Appuyez sur ⇧⌘D pour ouvrir la note du jour. Si elle n’existe pas encore, Memoris la crée. Épinglez vos notes les plus utiles en haut de la barre latérale.",
   "float_text": "Appuyez sur ⇧⌘T pour garder la fenêtre devant pendant que vous utilisez une autre app, par exemple pour prendre des notes sur une page. Appuyez de nouveau pour arrêter. Indisponible sous Wayland (Linux).",
   "look_text": "Appuyez sur ⌘, pour choisir le thème clair ou sombre, la couleur d’accentuation, les polices et la taille du texte.",
   "to_download": "Aller au téléchargement",

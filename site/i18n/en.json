@@ -36,7 +36,7 @@
   "image_text": "Paste an image and it shows in the note. The file is saved in the same folder. GIFs play too. Press ⌘E to pick an emoji.",
   "find_text": "Press ⌘F to find and ⌘G for the next match. ⌥⌘F opens replace, and ⌘Enter replaces every match. One undo brings them all back.",
   "search_text": "Press ⇧⌘F to search all the notes in your folder. Click a result to go to that line.",
-  "daily_text": "Press ⌘D to open the note for today. If there isn’t one yet, Memoris makes it. Pin the notes you use often to the top of the sidebar.",
+  "daily_text": "Press ⇧⌘D to open the note for today. If there isn’t one yet, Memoris makes it. Pin the notes you use often to the top of the sidebar.",
   "float_text": "Press ⇧⌘T to keep the window in front while you use another app, such as when taking notes from a page. Press it again to stop. Not available on Wayland (Linux).",
   "look_text": "Press ⌘, to choose light or dark, the accent color, fonts and text size.",
   "to_download": "Go to download",
