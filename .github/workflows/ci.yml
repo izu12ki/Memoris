@@ -25,6 +25,9 @@ jobs:
       - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev
+      # サイトの文言に、抜けや余りがないかを見る。
+      - if: runner.os == 'Linux'
+        run: python3 scripts/site.py
       - run: rustup toolchain install   # rust-toolchain.toml の版を入れる
       - uses: Swatinem/rust-cache@v2
         with:
