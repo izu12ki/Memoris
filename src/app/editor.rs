@@ -4,6 +4,7 @@ use super::settings::FLOAT;
 use super::state::State;
 use super::table::{GUTTER, Move, grid, last_table};
 use crate::markdown::{self, Edit, Glyph, Lead, Pairs, Style};
+use crate::store;
 use rune::text::content_widths;
 use rune::tok;
 use rune::{
@@ -346,6 +347,11 @@ impl State {
         if !self.takes_key(ev) || self.edit.secondary_carets().next().is_some() {
             return false;
         }
+        // 見出しを変えずに本文へ進む。選んだままだと、改行が見出しを消す。
+        if ev.key == Key::Enter && self.starter_selected() {
+            let end = self.edit.text.len();
+            self.edit.set_selection(end, end);
+        }
         let selection = self.selection();
         let edit = match ev.key {
             Key::Enter if !ev.mods.shift => markdown::enter(&self.edit.text, selection),
@@ -447,6 +453,21 @@ impl State {
         a.min(b)..a.max(b)
     }
 
+    /// 新しいメモの見出しが、作ったときのまま選ばれているか。
+    fn starter_selected(&self) -> bool {
+        let text = &self.edit.text;
+        self.doc.as_ref().and_then(store::Document::starter) == Some(text)
+            && self.selection() == (store::HEADING.len()..text.len())
+    }
+
+    /// 新しいメモに文章を貼るときは、1 行目が見出しにならないよう、見出しの行ごと置き換える。
+    fn make_way_for(&mut self, text: &str) {
+        let text = text.trim();
+        if self.starter_selected() && (text.contains('\n') || text.starts_with('#')) {
+            self.edit.set_selection(0, self.edit.text.len());
+        }
+    }
+
     /// 書式つきなら Markdown に直し、画像なら保存して埋め込む。
     fn paste(&mut self, content: &ClipboardContent) -> bool {
         if let Some(embeds) = self.paste_image(content) {
@@ -460,6 +481,7 @@ impl State {
         if table.is_some() && self.selection().end == self.edit.text.len() {
             text.push_str("\n\n");
         }
+        self.make_way_for(&text);
         let from = self.selection().start;
         let pasted = self.insert(&text);
         if let Some(cell) = self.tables.cell
@@ -490,6 +512,7 @@ impl State {
             } else if s.tables.cell.is_some() {
                 s.insert_in_cell(content.text());
             } else if s.doc.is_some() {
+                s.make_way_for(content.text());
                 s.insert(content.text());
             }
         });

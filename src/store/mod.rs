@@ -13,5 +13,5 @@ pub use document::{DiskState, Document, OpenError, SaveOutcome, link_target};
 pub use images::{
     ImageIndex, copy_image, find_image, image_size, index_images, is_image, nearest_image, save_image,
 };
-pub use notes::{Pins, Recent, daily_note, name, new_note, title};
+pub use notes::{HEADING, Pins, Recent, daily_note, name, new_note, title, untitled};
 pub use search::{Found, Hit, Searcher, matches};

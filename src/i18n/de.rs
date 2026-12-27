@@ -3,6 +3,7 @@ use super::Words;
 pub(super) const WORDS: Words = Words {
     today: "Heutige Notiz",
     new_note: "Neue Notiz",
+    untitled: "Unbenannt",
     open: "Öffnen…",
     recent: "Zuletzt geöffnet",
     pinned: "Angeheftet",

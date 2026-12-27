@@ -14,6 +14,8 @@ pub struct Document {
     pub text: String,
     /// 競合の控えのファイル名に入れる言葉。
     pub conflict_label: &'static str,
+    /// 新しいメモに初めから入れておく本文。ここから変わるまで、ファイルを作らない。
+    pub(super) starter: String,
     crlf: bool,
     bom: bool,
     /// 最後に見たディスクの中身。まだファイルがなければ None。
@@ -52,7 +54,15 @@ impl Document {
 
     /// まだファイルがないメモ。書かれて初めて `save` で作る。
     pub fn unsaved(path: PathBuf, text: String) -> Document {
-        Document { path, text, conflict_label: "競合", crlf: false, bom: false, disk: None }
+        Document {
+            path,
+            starter: String::new(),
+            text,
+            conflict_label: "競合",
+            crlf: false,
+            bom: false,
+            disk: None,
+        }
     }
 
     /// 手元に変更があるときだけ書く。外でも変わっていたら、両方を残す。
@@ -93,7 +103,15 @@ impl Document {
     }
 
     pub fn is_dirty(&self) -> bool {
-        self.encode() != self.disk.as_deref().unwrap_or_default()
+        match &self.disk {
+            Some(disk) => self.encode() != *disk,
+            None => self.text != self.starter && !self.encode().is_empty(),
+        }
+    }
+
+    /// まだファイルになっていない新しいメモに、初めから入れておいた本文。
+    pub fn starter(&self) -> Option<&str> {
+        (self.disk.is_none() && !self.starter.is_empty()).then_some(&self.starter)
     }
 
     /// 外で消されたファイルを、次の `save` で作り直す。
