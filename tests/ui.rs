@@ -3242,7 +3242,8 @@ fn a_name_that_does_not_exist_makes_a_note() {
     assert_eq!(ui.text(), "# 買い\n卵");
 
     ui.go_to("買い物");
-    assert!(!ui.shown().contains("新しく作る"), "同じ題名があれば、作る行は出さない");
+    // 文字で探すと、前に閉じた一覧の、消えていく途中の行も見つかる。
+    assert!(ui.has("switcher-0") && !ui.has("switcher-1"), "同じ題名があれば、作る行は出さない");
     ui.chord(Key::Enter, Mods { shift: true, ..Mods::default() });
     assert_eq!(ui.text(), "# 買い物\n", "Shift+Enter なら作る");
     assert_ne!(ui.open_file(), ui.note());
