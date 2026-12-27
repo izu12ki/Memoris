@@ -11,7 +11,7 @@ pub(super) const WORDS: Words = Words {
     pin_failed: "Impossible de modifier l’épinglage",
     copy_path: "Copier le chemin",
     reveal: if cfg!(target_os = "macos") { "Afficher dans le Finder" } else { "Afficher dans le dossier" },
-    choose_folder: "Changer le dossier des notes…",
+    choose_folder: "Changer de dossier…",
     settings: "Réglages…",
     copy_rich: "Copier avec la mise en forme",
     paste_plain: "Coller en texte brut",
