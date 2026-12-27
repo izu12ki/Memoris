@@ -7,6 +7,7 @@ use rune::{Key, KeyEvent, MenuItem, Tx};
 pub enum Command {
     Today,
     New,
+    GoToNote,
     Open,
     ChooseFolder,
     Settings,
@@ -34,14 +35,14 @@ pub enum Command {
 impl Command {
     fn of(ev: &KeyEvent) -> Option<Command> {
         use Command::{
-            Bold, CopyRich, DeleteLines, Emoji, Find, FindNext, FindPrevious, FloatOnTop, Indent, Italic,
-            Link, New, Open, Outdent, PastePlain, Replace, Save, Search, Settings, Shortcuts, Task, Today,
-            ToggleSidebar,
+            Bold, CopyRich, DeleteLines, Emoji, Find, FindNext, FindPrevious, FloatOnTop, GoToNote, Indent,
+            Italic, Link, New, Open, Outdent, PastePlain, Replace, Save, Search, Settings, Shortcuts, Task,
+            Today, ToggleSidebar,
         };
         let plain = [
             ('d', DeleteLines),
             ('n', New),
-            ('o', Open),
+            ('o', GoToNote),
             (',', Settings),
             ('b', Bold),
             ('i', Italic),
@@ -65,6 +66,7 @@ impl Command {
             ('g', FindPrevious),
             ('t', FloatOnTop),
             ('d', Today),
+            ('o', Open),
             ('k', DeleteLines),
         ];
         // macOS の ⌘H はアプリを隠すキーなので、置換は ⌥⌘F にする。
@@ -89,6 +91,7 @@ impl Command {
         match self {
             Command::Today => s.open_today(now.date()),
             Command::New => s.new_note(now),
+            Command::GoToNote => s.toggle_switcher(tx),
             Command::Open => s.ask_for_file(tx),
             Command::ChooseFolder => s.ask_for_folder(tx),
             Command::Settings => s.open_settings(tx),
@@ -162,7 +165,8 @@ pub fn menus(lang: Lang, floating: bool) -> Vec<MenuItem<State>> {
     vec![
         item(w.menu_file, w.today, "mod+shift+d", |s, tx| Command::Today.run(s, tx)),
         item(w.menu_file, w.new_note, "mod+n", |s, tx| Command::New.run(s, tx)),
-        item(w.menu_file, w.open, "mod+o", |s, tx| Command::Open.run(s, tx)),
+        item(w.menu_file, w.open, "mod+o", |s, tx| Command::GoToNote.run(s, tx)),
+        item(w.menu_file, w.open_other, "mod+shift+o", |s, tx| Command::Open.run(s, tx)),
         item(w.menu_file, w.choose_folder, "", |s, tx| Command::ChooseFolder.run(s, tx)),
         item(w.menu_file, w.settings, "mod+,", |s, tx| Command::Settings.run(s, tx)),
         item(w.menu_view, w.find, "mod+f", |s, tx| Command::Find.run(s, tx)),

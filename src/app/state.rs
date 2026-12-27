@@ -11,7 +11,7 @@ use super::within::Within;
 use crate::i18n::{Lang, Words};
 use crate::store::{self, Autosave, Config, DiskState, Document, OpenError, Pins, Recent, SaveOutcome};
 use jiff::civil::{Date, DateTime};
-use rune::{AppHandle, FileDialogOptions, TextEdit, Tx, Waker, WindowHandle};
+use rune::{AppHandle, FileDialogOptions, Latest, TextEdit, Tx, Waker, WindowHandle};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{fs, io};
@@ -75,6 +75,8 @@ pub struct State {
     /// 本文の上に開いている、絵文字かキーの一覧。
     pub(super) popup: Option<Popup>,
     pub(super) images: Images,
+    /// メモを探す一覧のための、フォルダの中のメモ。
+    pub(super) listing: Latest<Vec<(PathBuf, String)>>,
     /// 選ばずに写した行。貼るときは、行の途中に割り込ませない。
     pub(super) copied_line: Option<String>,
     watch: Option<Watch>,
@@ -142,6 +144,7 @@ impl State {
             tables: Tables::default(),
             popup: None,
             images: Images::default(),
+            listing: Latest::default(),
             copied_line: None,
             watch: None,
             config_dir,
@@ -192,6 +195,13 @@ impl State {
             let taken = s.titles.iter().chain(&s.pinned).map(|(_, title)| title.as_str());
             Ok(store::new_note(&folder, now, &store::untitled(s.words().untitled, taken)))
         });
+    }
+
+    /// 題名を決めて作る。名前を付けたので、本文を書く前からファイルにする。
+    pub(super) fn new_named_note(&mut self, now: DateTime, title: &str) {
+        let Some(folder) = self.config.folder.clone() else { return };
+        self.switch(|_| Ok(store::named_note(&folder, now, title)));
+        self.save();
     }
 
     /// 今のメモを保存してから切り替える。保存できなければ、内容を失わないよう切り替えない。
@@ -264,6 +274,7 @@ impl State {
     pub fn start_watching(&mut self, wake: Waker) {
         self.find.set_waker(wake.clone());
         self.images.set_waker(wake.clone());
+        self.listing.set_waker(wake.clone());
         self.updates.set_waker(wake.clone());
         self.check_on_launch();
         self.watch = Some(Watch::new(move || wake()));
@@ -437,6 +448,8 @@ impl State {
         self.look(false);
         redraw |= self.look_for_emoji(tx);
         redraw |= self.take_found(tx);
+        redraw |= self.look_for_note(tx);
+        redraw |= self.take_listing(tx);
         redraw |= self.look_within(tx);
         let rests = self.caret_blinks().then_some(self.caret_rests);
         let revisions = (self.edit.content_revision(), self.tables.edit.content_revision());
@@ -631,7 +644,7 @@ impl State {
 
     pub fn ask_for_file(&mut self, tx: &mut Tx) {
         let options = FileDialogOptions {
-            title: self.words().open.trim_end_matches('…').to_owned(),
+            title: self.words().open_other.trim_end_matches('…').to_owned(),
             directory: self.config.folder.clone(),
             filters: vec![("Markdown".into(), vec!["md".into(), "markdown".into(), "txt".into()])],
             ..Default::default()

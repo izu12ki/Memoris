@@ -93,7 +93,8 @@ On Linux and Windows, use Ctrl in place of ⌘, and Ctrl+H for ⌥⌘F. Keeping 
 |---|---|
 | ⇧⌘D | Today's note |
 | ⌘N | New note |
-| ⌘O | Open a file |
+| ⌘O | Find and open a note, or create it |
+| ⇧⌘O | Open a file |
 | ⌘F | Find in this note (Esc to close) |
 | ⌘G / ⇧⌘G | Next / previous match |
 | ⌥⌘F | Replace in this note (⌘Enter to replace all) |
