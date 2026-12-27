@@ -125,7 +125,7 @@ On Linux and Windows, use Ctrl in place of ⌘, and Ctrl+H for ⌥⌘F. Keeping 
 
 Click a checkbox to check it. Bullets and checkboxes turn back into `-` and `[ ]` when the caret touches them; code fences do while the caret is inside. Notes are saved 0.3 seconds after you stop typing.
 
-A new note starts with the heading `# Untitled 1`, already selected, so you can type the title right away. A title can contain any character. Pasting several lines replaces the heading with what you pasted. If you write nothing, no file is created.
+A new note starts with the heading `# Untitled 1`, already selected, so you can type the title right away. Press Enter or Tab to move on to the text. A title can contain any character. Pasting several lines replaces the heading with what you pasted. If you write nothing, no file is created.
 
 Click a table cell to edit it in place. Right-click it to sort, add or delete rows and columns, or to move, duplicate or align a column. Drag the handle above a column to move it, or click the handle and press Backspace to delete the column. The handle to the left of a row works the same way, except that the header row stays first. While you drag, a line shows where the row or column will go. Right-click a row handle to add, move, duplicate or delete rows.
 
