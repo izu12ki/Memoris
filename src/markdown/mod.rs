@@ -7,7 +7,8 @@ mod table;
 
 pub use convert::{paste_text, to_html};
 pub use edit::{
-    Edit, delete_lines, enter, indent, indent_lines, link, toggle_task, toggle_tasks, whole_line, wrap,
+    Edit, cycle_tasks, delete_lines, enter, indent, indent_lines, link, toggle_task, toggle_tasks,
+    whole_line, wrap,
 };
 pub use pair::{Pairs, erase, fence, typed};
 pub use style::{

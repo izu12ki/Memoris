@@ -438,23 +438,20 @@ fn clicking_a_checkbox_toggles_it() {
 }
 
 #[test]
-fn command_enter_toggles_the_task_on_the_caret_line() {
+fn command_enter_cycles_the_line() {
     let enter = Mods { cmd: true, ..Mods::default() };
-    let mut ui = Ui::with("- [ ] a\n- [ ] 買い物");
-    ui.chord(Key::Enter, enter);
-    assert_eq!(ui.text(), "- [ ] a\n- [x] 買い物");
-    ui.typed("!");
-    assert_eq!(ui.text(), "- [ ] a\n- [x] 買い物!", "キャレットは動かない");
-    ui.chord(Key::Enter, enter);
-    assert_eq!(ui.text(), "- [ ] a\n- [ ] 買い物!");
+    let mut ui = Ui::with("- [ ] a\n買い物");
+    for want in ["- 買い物", "- [ ] 買い物", "- [x] 買い物", "- 買い物"] {
+        ui.chord(Key::Enter, enter);
+        assert_eq!(ui.text(), format!("- [ ] a\n{want}"));
+    }
     ui.command('z');
-    assert_eq!(ui.text(), "- [ ] a\n- [x] 買い物!");
+    assert_eq!(ui.text(), "- [ ] a\n- [x] 買い物", "1 回ずつ戻る");
+    ui.typed("!");
+    assert_eq!(ui.text(), "- [ ] a\n- [x] 買い物!", "キャレットは文字についていく");
     ui.command('a');
     ui.chord(Key::Enter, enter);
     assert_eq!(ui.text(), "- [x] a\n- [x] 買い物!");
-    let mut ui = Ui::with("普通の行");
-    ui.chord(Key::Enter, enter);
-    assert_eq!(ui.text(), "- [ ] 普通の行");
 }
 
 #[test]

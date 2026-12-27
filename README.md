@@ -107,7 +107,8 @@ On Linux and Windows, use Ctrl in place of ⌘, and Ctrl+H for ⌥⌘F. Keeping 
 | ⇧⌘C | Copy with formatting, for mail and chat (the whole note if nothing is selected) |
 | ⌘-click | Open a link |
 | ⌥Enter | Open the link at the caret |
-| ⌘L / ⌘Enter | Make the line a task; press again to check or uncheck it |
+| ⌘L | Make the line a task; press again to check or uncheck it |
+| ⌘Enter | Step the line through bullet, checkbox and checked, then back to bullet |
 | ⌘K | Make a link |
 | ⌘] / ⌘[ | Indent / outdent the line |
 | ⌘D / ⇧⌘K | Delete the line |

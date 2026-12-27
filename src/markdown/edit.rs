@@ -142,6 +142,15 @@ pub fn toggle_task(src: &str, at: usize) -> Option<Edit> {
 /// 選んだ行のチェックをまとめて切り替える。四角のない行があれば足し、空きがあればすべてに付け、なければ外す。
 /// 囲みコードと表の行は変えない。
 pub fn toggle_tasks(src: &str, sel: Range<usize>) -> Option<Edit> {
+    change_tasks(src, sel, false)
+}
+
+/// 文章、箇条書き、空きの四角、済みの四角、箇条書きの順に進める。複数の行は、いちばん手前のものにそろえて進める。
+pub fn cycle_tasks(src: &str, sel: Range<usize>) -> Option<Edit> {
+    change_tasks(src, sel, true)
+}
+
+fn change_tasks(src: &str, sel: Range<usize>, cycle: bool) -> Option<Edit> {
     let picked = picked_lines(src, &sel);
     let mut rows: Vec<(usize, &str, Prefix)> = lines(src)
         .skip_while(|(l, _)| l.end < picked.start)
@@ -153,20 +162,21 @@ pub fn toggle_tasks(src: &str, sel: Range<usize>) -> Option<Edit> {
     if rows.len() > 1 {
         rows.retain(|(_, line, p)| !line[p.quote..].trim().is_empty());
     }
+    let any = |test: &dyn Fn(&str, &Prefix) -> bool| rows.iter().any(|(_, line, p)| test(line, p));
+    let bullets = cycle && any(&|_, p| p.bullet.is_none());
+    let boxes = !bullets && any(&|_, p| p.task.is_none());
+    let empty = any(&|line, p| p.task.is_some_and(|at| line[at..].starts_with("[ ]")));
     let mut edits: Vec<(Range<usize>, &str)> = vec![];
-    if rows.iter().any(|(.., p)| p.task.is_none()) {
-        for (start, line, p) in rows.iter().filter(|(.., p)| p.task.is_none()) {
-            let indent = line[p.quote..].len() - line[p.quote..].trim_start_matches([' ', '\t']).len();
-            let (at, add) = match p.bullet {
-                Some(_) => (start + p.content, "[ ] "),
-                None => (start + p.quote + indent, "- [ ] "),
-            };
-            edits.push((at..at, add));
-        }
-    } else {
-        let inside: Vec<usize> = rows.iter().filter_map(|(start, _, p)| Some(start + p.task? + 1)).collect();
-        let mark = if inside.iter().any(|n| src[*n..].starts_with(' ')) { "x" } else { " " };
-        edits.extend(inside.into_iter().map(|n| (n..n + 1, mark)));
+    for (start, line, p) in &rows {
+        let indent = line[p.quote..].len() - line[p.quote..].trim_start_matches([' ', '\t']).len();
+        let (range, add) = match (&p.bullet, p.task) {
+            (None, _) => (p.quote + indent..p.quote + indent, if bullets { "- " } else { "- [ ] " }),
+            (Some(_), None) if boxes => (p.content..p.content, "[ ] "),
+            (Some(_), Some(at)) if bullets || (cycle && !boxes && !empty) => (at..at + 4, ""),
+            (Some(_), Some(at)) if !boxes => (at + 1..at + 2, if empty { "x" } else { " " }),
+            _ => continue,
+        };
+        edits.push((start + range.start..start + range.end, add));
     }
     let range = edits.first()?.0.start..edits.last()?.0.end;
     let mut insert = String::new();
@@ -176,12 +186,15 @@ pub fn toggle_tasks(src: &str, sel: Range<usize>) -> Option<Edit> {
         insert += add;
         at = r.end;
     }
-    let grown = |upto: usize, itself: bool| -> usize {
-        let before = edits.iter().filter(|(r, _)| r.start < upto || (itself && r.start == upto));
-        before.map(|(r, add)| add.len() - r.len()).sum()
-    };
     // 行頭からの選択は、行頭のままにする。
-    let select = sel.start + grown(sel.start, sel.is_empty())..sel.end + grown(sel.end, sel.is_empty());
+    let moved = |to: usize| {
+        edits.iter().rev().fold(to, |to, (r, add)| match to {
+            _ if to < r.start || (to == r.start && !sel.is_empty()) => to,
+            _ if to >= r.end => to - r.len() + add.len(),
+            _ => r.start + add.len().min(to - r.start),
+        })
+    };
+    let select = moved(sel.start)..moved(sel.end);
     Some(Edit { range, insert, select })
 }
 
@@ -303,6 +316,28 @@ mod tests {
     fn indents_a_whole_line_from_its_middle() {
         let (src, sel) = parse("あ\nい|う");
         assert_eq!(show(&src, &indent_lines(&src, sel, false, "  ", 2)), "あ\n  い|う");
+    }
+
+    #[test]
+    fn cycles_through_bullets_and_tasks() {
+        for (from, to) in [
+            ("牛|乳", "- 牛|乳"),
+            ("- 牛|乳", "- [ ] 牛|乳"),
+            ("- [ ] 牛|乳", "- [x] 牛|乳"),
+            ("- [x] 牛|乳", "- 牛|乳"),
+            ("- [|x] 牛乳", "- |牛乳"),
+            ("  1. [X] a|", "  1. a|"),
+            ("> a|", "> - a|"),
+            ("|", "- |"),
+            ("|a\n\n- [x] b\n- c|", "|- a\n\n- b\n- c|"),
+            ("|- a\n- [x] b|", "|- [ ] a\n- [x] b|"),
+            ("|- [ ] a\n- [x] b|", "|- [x] a\n- [x] b|"),
+            ("|- [x] a\n- [x] b|", "|- a\n- b|"),
+        ] {
+            let (src, sel) = parse(from);
+            assert_eq!(cycle_tasks(&src, sel).map(|e| show(&src, &e)).as_deref(), Some(to), "{from}");
+        }
+        assert_eq!(cycle_tasks("```\na\n```", 4..4), None);
     }
 
     #[test]
