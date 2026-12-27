@@ -225,6 +225,33 @@ fn a_new_note_starts_with_its_title_selected() {
 }
 
 #[test]
+fn tab_moves_from_the_title_to_the_body() {
+    let mut ui = Ui::with("a");
+    ui.command('n');
+    ui.key(Key::Tab);
+    ui.typed("本文");
+    assert_eq!(ui.text(), "# 無題 1\n本文", "題名を選んだままでも、消さない");
+    ui.command('n');
+    ui.typed("議事録");
+    ui.key(Key::Tab);
+    ui.typed("本文");
+    assert_eq!(ui.text(), "# 議事録\n本文");
+
+    // もう本文があれば、その始まりに移る。
+    let src = "---\ntags: a\n---\n# 題\n\n本文\n# 次";
+    let mut ui = Ui::with(src);
+    let title = src.find("題").unwrap();
+    ui.rt.state.edit.set_selection(title, title);
+    ui.key(Key::Tab);
+    assert_eq!((ui.text(), ui.rt.state.edit.focus), (src, src.find("本文").unwrap()));
+
+    // 題名でない見出しでは、これまでどおり字下げする。
+    ui.rt.state.edit.set_selection(src.len(), src.len());
+    ui.key(Key::Tab);
+    assert_eq!(ui.text(), format!("{src}\t"));
+}
+
+#[test]
 fn the_untitled_heading_follows_the_language() {
     let Ui { rt, dir } = Ui::with("a");
     drop(rt);

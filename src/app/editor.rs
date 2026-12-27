@@ -354,6 +354,9 @@ impl State {
             let end = self.edit.text.len();
             self.edit.set_selection(end, end);
         }
+        if ev.key == Key::Tab && !ev.mods.shift && self.leave_title() {
+            return true;
+        }
         let selection = self.selection();
         let edit = match ev.key {
             Key::Enter if !ev.mods.shift => markdown::enter(&self.edit.text, selection),
@@ -545,6 +548,28 @@ impl State {
         let text = &self.edit.text;
         self.doc.as_ref().and_then(store::Document::starter) == Some(text)
             && self.selection() == (store::HEADING.len()..text.len())
+    }
+
+    /// 題名の行にいれば、本文の始まりに移る。本文がなければ、次の行を作る。
+    fn leave_title(&mut self) -> bool {
+        let (text, sel) = (&self.edit.text, self.selection());
+        let start = text[..sel.start].rfind('\n').map_or(0, |n| n + 1);
+        let end = text[sel.start..].find('\n').map_or(text.len(), |n| sel.start + n);
+        let in_title = sel.end <= end
+            && text[start..end].trim_start().starts_with("# ")
+            && markdown::body_start(&text[..end]) == Some(end);
+        if !in_title {
+            return false;
+        }
+        if end == text.len() {
+            self.edit.set_selection(end, end);
+            return self.insert("\n");
+        }
+        let body = markdown::body_start(text).unwrap_or(end + 1);
+        self.edit.set_selection(body, body);
+        self.enter_table_at_caret();
+        self.stirred();
+        true
     }
 
     /// 新しいメモに文章を貼るときは、1 行目が見出しにならないよう、見出しの行ごと置き換える。
