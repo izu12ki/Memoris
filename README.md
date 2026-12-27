@@ -91,7 +91,7 @@ On Linux and Windows, use Ctrl in place of ⌘, and Ctrl+H for ⌥⌘F. Keeping 
 
 | Key | Action |
 |---|---|
-| ⌘D | Today's note |
+| ⇧⌘D | Today's note |
 | ⌘N | New note |
 | ⌘O | Open a file |
 | ⌘F | Find in this note (Esc to close) |
@@ -106,9 +106,15 @@ On Linux and Windows, use Ctrl in place of ⌘, and Ctrl+H for ⌥⌘F. Keeping 
 | ⇧⌘V | Paste as plain text |
 | ⇧⌘C | Copy with formatting, for mail and chat (the whole note if nothing is selected) |
 | ⌘-click | Open a link |
-| ⌘Enter | Check or uncheck the task on this line, or every selected task |
+| ⌥Enter | Open the link at the caret |
+| ⌘L / ⌘Enter | Make the line a task; press again to check or uncheck it |
+| ⌘K | Make a link |
+| ⌘] / ⌘[ | Indent / outdent the line |
+| ⌘D / ⇧⌘K | Delete the line |
+| ⌘C / ⌘X | Copy / cut the whole line when nothing is selected |
 | Tab / ⇧Tab | Indent / outdent. In a table, next / previous cell |
 | Enter (in a table) | Cell below. On the last row, add a row |
+| ⌘S | Save now (notes are also saved as you type) |
 | ⌘, | Open settings |
 | ⌘/ | Show or hide this list of keys |
 

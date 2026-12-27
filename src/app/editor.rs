@@ -163,7 +163,7 @@ pub fn editor(s: &State, dark: bool) -> El {
         // キャレットの行が変わったら、記号の表示を変えるために描き直す。
         .on_input_selection(|s: &mut State, _| s.selection_moved())
         .caret_blink(s.caret_blinks())
-        .on_input_key(|s: &mut State, ev, _: &mut Tx| s.edit_key(ev))
+        .on_input_key(|s: &mut State, ev, tx: &mut Tx| s.edit_key(ev, tx))
         .on_input_press(|s: &mut State, press, tx: &mut Tx| s.press(press, tx))
         .on_input_paste(|s: &mut State, content, _: &mut Tx| s.paste(content))
         .field_menu(
@@ -303,8 +303,11 @@ impl State {
             && matches!(ev.key, Key::Escape | Key::Enter | Key::Tab)
     }
 
-    fn edit_key(&mut self, ev: &KeyEvent) -> bool {
+    fn edit_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         self.key_pressed();
+        if ev.key == Key::Enter && ev.mods == (Mods { alt: true, ..Mods::default() }) && self.open_link(tx) {
+            return true;
+        }
         if !self.edit.is_composing() {
             // 前の動きがまだなら、先に位置を直す。
             self.follow_caret();
@@ -330,15 +333,14 @@ impl State {
             if self.edit.is_composing() {
                 return false;
             }
-            if let Some(e) = markdown::toggle_tasks(&self.edit.text, self.selection()) {
-                let (anchor, focus) = (self.edit.anchor, self.edit.focus);
-                self.apply(e);
-                self.edit.set_selection(anchor, focus);
-            }
+            self.toggle_tasks();
             return true;
         }
         if ev.is_command('a') && !ev.mods.shift && !ev.mods.alt && !self.edit.is_composing() {
             return self.select_body();
+        }
+        if (ev.is_command('c') || ev.is_command('x')) && !ev.mods.shift && !ev.mods.alt {
+            return self.copy_line(ev.is_command('x'), tx);
         }
         if let Some(e) = self.paired(&self.edit, ev, true) {
             self.apply(e);
@@ -356,13 +358,94 @@ impl State {
         let edit = match ev.key {
             Key::Enter if !ev.mods.shift => markdown::enter(&self.edit.text, selection),
             Key::Tab => {
-                let width = usize::from(self.config.indent_width);
-                let unit = if self.config.indent_with_tabs { "\t".to_owned() } else { " ".repeat(width) };
+                let (unit, width) = self.indent_unit();
                 Some(markdown::indent(&self.edit.text, selection, ev.mods.shift, &unit, width))
             }
             _ => None,
         };
         edit.map(|e| self.apply(e)).is_some()
+    }
+
+    fn indent_unit(&self) -> (String, usize) {
+        let width = usize::from(self.config.indent_width);
+        (if self.config.indent_with_tabs { "\t".to_owned() } else { " ".repeat(width) }, width)
+    }
+
+    /// 本文の行を変えるキーを使えるか。検索の欄や表の中、変換中は使わない。
+    fn edits_lines(&mut self) -> bool {
+        self.doc.is_some()
+            && self.field().is_none()
+            && self.tables.cell.is_none()
+            && !self.is_composing()
+            && self.edit.secondary_carets().next().is_none()
+    }
+
+    /// 行をチェックにし、もう一度で済みにする。
+    pub fn toggle_tasks(&mut self) {
+        if !self.edits_lines() {
+            return;
+        }
+        // 新しいメモでは、見出しでなく、その下から書き始める。
+        if self.starter_selected() {
+            let end = self.edit.text.len();
+            self.edit.set_selection(end, end);
+            self.insert("\n");
+        }
+        if let Some(e) = markdown::toggle_tasks(&self.edit.text, self.selection()) {
+            self.apply(e);
+        }
+    }
+
+    pub fn delete_lines(&mut self) {
+        if self.edits_lines() {
+            self.apply(markdown::delete_lines(&self.edit.text, self.selection()));
+            self.enter_table_at_caret();
+        }
+    }
+
+    pub fn indent_lines(&mut self, out: bool) {
+        if self.edits_lines() {
+            let (unit, width) = self.indent_unit();
+            self.apply(markdown::indent_lines(&self.edit.text, self.selection(), out, &unit, width));
+        }
+    }
+
+    pub fn make_link(&mut self) {
+        if self.is_composing() || self.field().is_some() {
+            return;
+        }
+        if self.tables.cell.is_some() {
+            let (from, to) = self.tables.edit.range();
+            let e = markdown::link(&self.tables.edit.text, from..to);
+            replace(&mut self.tables.edit, e);
+            self.sync_cell();
+        } else if self.doc.is_some() {
+            self.apply(markdown::link(&self.edit.text, self.selection()));
+        }
+    }
+
+    /// 何も選んでいなければ、行ごと写す。`cut` なら消す。選んでいれば false を返し、入力欄に任せる。
+    fn copy_line(&mut self, cut: bool, tx: &mut Tx) -> bool {
+        if !self.edits_lines() || !self.selection().is_empty() || self.edit.text.is_empty() {
+            return false;
+        }
+        let (_, line) = markdown::whole_line(&self.edit.text, self.edit.focus);
+        tx.copy(line.clone());
+        self.copied_line = Some(line);
+        if cut {
+            self.delete_lines();
+        }
+        true
+    }
+
+    /// キャレットのあるリンクを開く。リンクがなければ false。
+    fn open_link(&self, tx: &mut Tx) -> bool {
+        let edit = if self.tables.cell.is_some() { &self.tables.edit } else { &self.edit };
+        let at = edit.focus;
+        // リンクのすぐ後ろにいるときも開く。
+        let before = edit.text[..at].char_indices().next_back().map(|(n, _)| n);
+        let url = [Some(at), before].into_iter().flatten().find_map(|at| markdown::link_at(&edit.text, at));
+        url.is_some_and(|url| tx.open_url(url).is_ok())
     }
 
     /// 括弧や記号の対に合わせた編集。None なら、そのまま入力する。`blocks` なら囲みコードも作る。
@@ -472,6 +555,12 @@ impl State {
     fn paste(&mut self, content: &ClipboardContent) -> bool {
         if let Some(embeds) = self.paste_image(content) {
             self.insert(&embeds);
+            return true;
+        }
+        if self.selection().is_empty() && self.copied_line.as_deref() == Some(content.text()) {
+            let (line, _) = markdown::whole_line(&self.edit.text, self.edit.focus);
+            let (insert, caret) = (content.text().to_owned(), self.edit.focus + content.text().len());
+            self.apply(Edit { range: line..line, insert, select: caret..caret });
             return true;
         }
         let in_code = markdown::in_code_block(&self.edit.text, self.selection().start);

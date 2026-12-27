@@ -75,6 +75,8 @@ pub struct State {
     /// 本文の上に開いている、絵文字かキーの一覧。
     pub(super) popup: Option<Popup>,
     pub(super) images: Images,
+    /// 選ばずに写した行。貼るときは、行の途中に割り込ませない。
+    pub(super) copied_line: Option<String>,
     watch: Option<Watch>,
     config_dir: PathBuf,
     /// OS の優先順の言語。
@@ -140,6 +142,7 @@ impl State {
             tables: Tables::default(),
             popup: None,
             images: Images::default(),
+            copied_line: None,
             watch: None,
             config_dir,
             languages: languages.to_owned(),
