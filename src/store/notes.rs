@@ -6,10 +6,21 @@ use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 const MOST_RECENT: usize = 20;
+/// 新しいメモの見出しの記号。
+pub const HEADING: &str = "# ";
 
-/// 時刻を名前にした空のメモ。何か書かれるまでファイルは作らない。
-pub fn new_note(folder: &Path, now: DateTime) -> Document {
-    Document::unsaved(free_path(folder, &now.strftime("%Y-%m-%d %H%M%S").to_string(), None), String::new())
+/// 時刻を名前にし、`title` を見出しにしたメモ。何か書かれるまでファイルは作らない。
+pub fn new_note(folder: &Path, now: DateTime, title: &str) -> Document {
+    let path = free_path(folder, &now.strftime("%Y-%m-%d %H%M%S").to_string(), None);
+    let text = format!("{HEADING}{title}");
+    let mut doc = Document::unsaved(path, text.clone());
+    doc.starter = text;
+    doc
+}
+
+/// `name` に、`taken` の題名と重ならない最小の番号を付ける。
+pub fn untitled<'a>(name: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+    (1..).map(|n| format!("{name} {n}")).find(|title| taken.clone().all(|t| t != title)).unwrap()
 }
 
 /// その日のノート。なければ日付の見出しを入れて作る。
@@ -146,12 +157,24 @@ mod tests {
     fn new_note_is_named_by_time_and_not_created() {
         let dir = tempfile::tempdir().unwrap();
         let now = day(22).at(15, 30, 45, 0);
-        let doc = new_note(dir.path(), now);
+        let doc = new_note(dir.path(), now, "無題 1");
         assert_eq!(doc.path, dir.path().join("2026-12-22 153045.md"));
-        assert_eq!(doc.text, "");
+        assert_eq!(doc.text, "# 無題 1");
+        assert!(!doc.is_dirty(), "見出しだけでは保存しない");
         assert!(!doc.path.exists());
         fs::write(&doc.path, "").unwrap();
-        assert_eq!(new_note(dir.path(), now).path, dir.path().join("2026-12-22 153045-2.md"));
+        assert_eq!(new_note(dir.path(), now, "無題 1").path, dir.path().join("2026-12-22 153045-2.md"));
+    }
+
+    #[test]
+    fn untitled_takes_the_smallest_free_number() {
+        for (taken, want) in [
+            (&[][..], "無題 1"),
+            (&["無題 1", "無題 3", "議事録"], "無題 2"),
+            (&["無題", "無題 10", "Untitled 1"], "無題 1"),
+        ] {
+            assert_eq!(untitled("無題", taken.iter().copied()), want);
+        }
     }
 
     #[test]

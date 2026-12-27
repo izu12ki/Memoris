@@ -26,6 +26,8 @@ pub enum Lang {
 pub struct Words {
     pub today: &'static str,
     pub new_note: &'static str,
+    /// 新しいメモの見出し。後ろに番号を付ける。
+    pub untitled: &'static str,
     pub open: &'static str,
     pub recent: &'static str,
     pub pinned: &'static str,

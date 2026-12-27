@@ -177,12 +177,12 @@ fn today_and_new_have_shortcuts() {
     assert_eq!(ui.open_file(), ui.notes().join("daily").join(format!("{today}.md")));
     assert_eq!(ui.text(), format!("# {today}\n\n"));
     ui.command('n');
-    assert_eq!(ui.text(), "");
+    assert_eq!(ui.text(), "# 無題 1");
     assert_eq!(ui.open_file().parent().unwrap(), ui.notes());
     ui.click("today");
     assert!(ui.open_file().starts_with(ui.notes().join("daily")));
     ui.click("new");
-    assert_eq!(ui.text(), "");
+    assert_eq!(ui.text(), "# 無題 1");
 }
 
 #[test]
@@ -199,12 +199,64 @@ fn an_untouched_new_note_leaves_no_file() {
 fn a_written_new_note_is_saved_when_leaving_it() {
     let mut ui = Ui::with("a");
     ui.command('n');
-    ui.typed("## 下書き");
+    ui.typed("下書き");
     let path = ui.open_file().to_owned();
     ui.click("recent-0");
-    assert_eq!(fs::read_to_string(&path).unwrap(), "## 下書き");
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# 下書き");
     assert_eq!(ui.rt.state.recent.entries(), [ui.note(), path]);
-    assert!(ui.shown().contains("下書き") && !ui.shown().contains("## 下書き"));
+    assert!(ui.shown().contains("下書き") && !ui.shown().contains("# 下書き"));
+}
+
+#[test]
+fn a_new_note_starts_with_its_title_selected() {
+    let mut ui = Ui::with("a");
+    ui.command('n');
+    ui.typed("議事録");
+    assert_eq!(ui.text(), "# 議事録");
+
+    ui.command('n');
+    ui.key(Key::Enter);
+    ui.typed("本文");
+    assert_eq!(ui.text(), "# 無題 1\n本文", "Enter では見出しを消さない");
+    ui.command('n');
+    assert_eq!(ui.text(), "# 無題 2");
+    ui.command('n');
+    assert_eq!(ui.text(), "# 無題 2", "触らなかった番号は、また使う");
+}
+
+#[test]
+fn the_untitled_heading_follows_the_language() {
+    let Ui { rt, dir } = Ui::with("a");
+    drop(rt);
+    let mut ui = Ui::start(dir, "en-US");
+    ui.command('n');
+    assert_eq!(ui.text(), "# Untitled 1");
+}
+
+#[test]
+fn pasting_into_a_new_note_keeps_long_text_out_of_the_title() {
+    let table = "| a | b |\n| --- | --- |\n| 1 | 2 |";
+    for (pasted, want) in [
+        ("買い物 #1 [急ぎ]", "# 買い物 #1 [急ぎ]".to_owned()),
+        ("一行目\n二行目", "一行目\n二行目".to_owned()),
+        ("# 題", "# 題".to_owned()),
+        (table, format!("{table}\n\n")),
+    ] {
+        let mut ui = Ui::with("a");
+        ui.command('n');
+        ui.rt.paste_content(ClipboardContent::new(pasted));
+        ui.rt.frame(0.0);
+        assert_eq!(ui.text(), want);
+        ui.command('z');
+        assert_eq!(ui.text(), "# 無題 1", "1 回で戻る");
+    }
+    // 見出しを打った後は、ふつうに貼る。
+    let mut ui = Ui::with("a");
+    ui.command('n');
+    ui.typed("題");
+    ui.rt.paste_content(ClipboardContent::new("一\n二"));
+    ui.rt.frame(0.0);
+    assert_eq!(ui.text(), "# 題一\n二");
 }
 
 #[test]
@@ -834,7 +886,7 @@ fn a_conflict_found_while_leaving_is_still_reported() {
     ui.typed("+手元");
     fs::write(ui.note(), "外").unwrap();
     ui.click("new");
-    assert_eq!(ui.text(), "");
+    assert_eq!(ui.text(), "# 無題 1");
     assert!(matches!(ui.rt.state.notice, Some(Notice::Conflict(_))), "{:?}", ui.rt.state.notice);
 }
 

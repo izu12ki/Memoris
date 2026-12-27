@@ -184,7 +184,11 @@ impl State {
 
     pub fn new_note(&mut self, now: DateTime) {
         let Some(folder) = self.config.folder.clone() else { return };
-        self.switch(|_| Ok(store::new_note(&folder, now)));
+        self.switch(|s| {
+            // すべてのファイルは読まず、一覧の題名とだけ比べる。
+            let taken = s.titles.iter().chain(&s.pinned).map(|(_, title)| title.as_str());
+            Ok(store::new_note(&folder, now, &store::untitled(s.words().untitled, taken)))
+        });
     }
 
     /// 今のメモを保存してから切り替える。保存できなければ、内容を失わないよう切り替えない。
@@ -238,7 +242,9 @@ impl State {
         self.tables = Tables::default();
         self.images.forget();
         self.edit = TextEdit::new(doc.text.clone());
-        self.edit.set_selection(doc.text.len(), doc.text.len());
+        // 新しいメモは、そのまま題名を打てるように、見出しの文字を選んでおく。
+        let from = if doc.starter().is_some() { store::HEADING.len() } else { doc.text.len() };
+        self.edit.set_selection(from, doc.text.len());
         self.focus_editor();
         let exists = doc.path.is_file();
         self.doc = Some(doc);
