@@ -6,7 +6,9 @@ mod style;
 mod table;
 
 pub use convert::{paste_text, to_html};
-pub use edit::{Edit, enter, indent, toggle_task, toggle_tasks, wrap};
+pub use edit::{
+    Edit, delete_lines, enter, indent, indent_lines, link, toggle_task, toggle_tasks, whole_line, wrap,
+};
 pub use pair::{Pairs, erase, fence, typed};
 pub use style::{
     Align, Embed, Glyph, Lead, Style, Styled, Table, body_start, in_code_block, link_at, settings_end, style,

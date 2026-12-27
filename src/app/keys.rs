@@ -23,16 +23,23 @@ pub enum Command {
     Replace,
     Emoji,
     Shortcuts,
+    Task,
+    Link,
+    Indent,
+    Outdent,
+    DeleteLines,
+    Save,
 }
 
 impl Command {
     fn of(ev: &KeyEvent) -> Option<Command> {
         use Command::{
-            Bold, CopyRich, Emoji, Find, FindNext, FindPrevious, FloatOnTop, Italic, New, Open, PastePlain,
-            Replace, Search, Settings, Shortcuts, Today, ToggleSidebar,
+            Bold, CopyRich, DeleteLines, Emoji, Find, FindNext, FindPrevious, FloatOnTop, Indent, Italic,
+            Link, New, Open, Outdent, PastePlain, Replace, Save, Search, Settings, Shortcuts, Task, Today,
+            ToggleSidebar,
         };
         let plain = [
-            ('d', Today),
+            ('d', DeleteLines),
             ('n', New),
             ('o', Open),
             (',', Settings),
@@ -42,12 +49,24 @@ impl Command {
             ('f', Find),
             ('g', FindNext),
             ('/', Shortcuts),
+            ('l', Task),
+            ('k', Link),
+            (']', Indent),
+            ('[', Outdent),
+            ('s', Save),
             ('\\', ToggleSidebar),
             // 日本語配列では、同じ場所のキーが ¥ になる。
             ('¥', ToggleSidebar),
         ];
-        let shifted =
-            [('c', CopyRich), ('v', PastePlain), ('f', Search), ('g', FindPrevious), ('t', FloatOnTop)];
+        let shifted = [
+            ('c', CopyRich),
+            ('v', PastePlain),
+            ('f', Search),
+            ('g', FindPrevious),
+            ('t', FloatOnTop),
+            ('d', Today),
+            ('k', DeleteLines),
+        ];
         // macOS の ⌘H はアプリを隠すキーなので、置換は ⌥⌘F にする。
         let replaces = if cfg!(target_os = "macos") {
             ev.is_command('f') && ev.mods.alt && !ev.mods.shift
@@ -86,6 +105,14 @@ impl Command {
             Command::FindPrevious => s.step_match(false, tx),
             Command::Emoji => s.toggle_emoji(tx),
             Command::Shortcuts => s.toggle_shortcuts(),
+            Command::Task => s.toggle_tasks(),
+            Command::Link => s.make_link(),
+            Command::Indent => s.indent_lines(false),
+            Command::Outdent => s.indent_lines(true),
+            Command::DeleteLines => s.delete_lines(),
+            // 変換中の文字は、確定してから自動で保存される。
+            Command::Save if s.is_composing() => {}
+            Command::Save => s.flush(),
         }
     }
 }
@@ -133,7 +160,7 @@ pub fn menus(lang: Lang, floating: bool) -> Vec<MenuItem<State>> {
         }
     };
     vec![
-        item(w.menu_file, w.today, "mod+d", |s, tx| Command::Today.run(s, tx)),
+        item(w.menu_file, w.today, "mod+shift+d", |s, tx| Command::Today.run(s, tx)),
         item(w.menu_file, w.new_note, "mod+n", |s, tx| Command::New.run(s, tx)),
         item(w.menu_file, w.open, "mod+o", |s, tx| Command::Open.run(s, tx)),
         item(w.menu_file, w.choose_folder, "", |s, tx| Command::ChooseFolder.run(s, tx)),
@@ -147,6 +174,9 @@ pub fn menus(lang: Lang, floating: bool) -> Vec<MenuItem<State>> {
         item(w.menu_view, w.shortcuts, "mod+/", |s, tx| Command::Shortcuts.run(s, tx)),
         item(w.menu_format, w.bold, "mod+b", |s, tx| Command::Bold.run(s, tx)),
         item(w.menu_format, w.italic, "mod+i", |s, tx| Command::Italic.run(s, tx)),
+        item(w.menu_format, w.link, "mod+k", |s, tx| Command::Link.run(s, tx)),
+        item(w.menu_format, w.task, "mod+l", |s, tx| Command::Task.run(s, tx)),
+        item(w.menu_format, w.delete_line, "mod+d", |s, tx| Command::DeleteLines.run(s, tx)),
         item(w.menu_format, w.copy_rich, "mod+shift+c", |s, tx| Command::CopyRich.run(s, tx)),
         item(w.menu_format, w.paste_plain, "mod+shift+v", |s, tx| Command::PastePlain.run(s, tx)),
         item(w.menu_format, w.emoji, "mod+e", |s, tx| Command::Emoji.run(s, tx)),

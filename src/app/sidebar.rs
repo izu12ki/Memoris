@@ -12,6 +12,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 const COMMAND: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+const TODAY_KEY: &str = if cfg!(target_os = "macos") { "⇧⌘D" } else { "Ctrl+Shift+D" };
 const SEARCH_KEY: &str = if cfg!(target_os = "macos") { "⇧⌘F" } else { "Ctrl+Shift+F" };
 
 /// 上端の帯の高さ。
@@ -99,8 +100,7 @@ pub fn bar(s: &State, toggle: Option<f32>, dark: bool) -> El {
 pub fn sidebar(s: &State, inset: f32, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
     let command = |key: &str, label: &str, shortcut: &str, command: Command| {
-        let label =
-            if shortcut.is_empty() { label.to_owned() } else { format!("{label}  {COMMAND}{shortcut}") };
+        let label = if shortcut.is_empty() { label.to_owned() } else { format!("{label}  {shortcut}") };
         button(key, &label, false, dark)
             .w_full()
             .on_press(move |s: &mut State, tx: &mut Tx| command.run(s, tx))
@@ -109,9 +109,9 @@ pub fn sidebar(s: &State, inset: f32, dark: bool) -> El {
     body = if s.find.is_on() {
         body.child(hits(s, dark))
     } else {
-        body.child(command("today", w.today, "D", Command::Today))
-            .child(command("new", w.new_note, "N", Command::New))
-            .child(command("open", w.open, "O", Command::Open))
+        body.child(command("today", w.today, TODAY_KEY, Command::Today))
+            .child(command("new", w.new_note, &format!("{COMMAND}N"), Command::New))
+            .child(command("open", w.open, &format!("{COMMAND}O"), Command::Open))
             .child(lists(s, dark))
             .child(folder_button(s, dark))
             .children(update_button(s, dark))

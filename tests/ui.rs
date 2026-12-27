@@ -172,7 +172,7 @@ fn missing_folder_offers_to_choose_again() {
 #[test]
 fn today_and_new_have_shortcuts() {
     let mut ui = Ui::with("a");
-    ui.command('d');
+    ui.shift_command('d');
     let today = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
     assert_eq!(ui.open_file(), ui.notes().join("daily").join(format!("{today}.md")));
     assert_eq!(ui.text(), format!("# {today}\n\n"));
@@ -454,7 +454,92 @@ fn command_enter_toggles_the_task_on_the_caret_line() {
     assert_eq!(ui.text(), "- [x] a\n- [x] 買い物!");
     let mut ui = Ui::with("普通の行");
     ui.chord(Key::Enter, enter);
-    assert_eq!(ui.text(), "普通の行");
+    assert_eq!(ui.text(), "- [ ] 普通の行");
+}
+
+#[test]
+fn command_l_makes_a_task_then_checks_it() {
+    let mut ui = Ui::with("牛乳");
+    for want in ["- [ ] 牛乳", "- [x] 牛乳", "- [ ] 牛乳"] {
+        ui.command('l');
+        assert_eq!(ui.text(), want);
+    }
+    ui.typed("!");
+    assert_eq!(ui.text(), "- [ ] 牛乳!", "キャレットは文字についていく");
+
+    ui.command('n');
+    ui.command('l');
+    ui.typed("卵");
+    assert_eq!(ui.text(), "# 無題 1\n- [ ] 卵", "新しいメモでは、見出しの下に作る");
+}
+
+#[test]
+fn lines_are_deleted_indented_and_linked() {
+    let mut ui = Ui::with("あい\nうえ\nおか");
+    ui.command('d');
+    assert_eq!(ui.text(), "あい\nうえ");
+    ui.command(']');
+    assert_eq!(ui.text(), "あい\n\tうえ");
+    ui.command('[');
+    assert_eq!(ui.text(), "あい\nうえ");
+    ui.shift_command('k');
+    assert_eq!(ui.text(), "あい");
+    ui.command('z');
+    assert_eq!(ui.text(), "あい\nうえ");
+    ui.command('k');
+    ui.typed("x");
+    assert_eq!(ui.text(), "あい\nうえ[x]()");
+}
+
+#[test]
+fn line_keys_leave_tables_and_search_fields_alone() {
+    let mut ui = Ui::with(TABLE);
+    ui.click("cell-0-1-0");
+    for c in ['l', 'd', ']', '['] {
+        ui.command(c);
+        assert_eq!(ui.text(), TABLE, "{c}");
+    }
+    let mut ui = Ui::with("a");
+    ui.command('f');
+    for c in ['l', 'd', ']', 'k'] {
+        ui.command(c);
+        assert_eq!(ui.text(), "a", "{c}");
+    }
+    assert!(ui.rt.state.within.open);
+}
+
+#[test]
+fn copying_without_a_selection_takes_the_line() {
+    let mut ui = Ui::with("あ\nい");
+    let clipboard = rune::clipboard::memory();
+    ui.rt.use_clipboard(&clipboard);
+    ui.command('c');
+    assert_eq!(clipboard.content().unwrap().text(), "い\n");
+    ui.rt.paste_content(clipboard.content().unwrap());
+    ui.rt.frame(0.0);
+    assert_eq!(ui.text(), "あ\nい\nい", "行の途中に割り込まない");
+    ui.command('x');
+    assert_eq!(ui.text(), "あ\nい");
+    ui.command('a');
+    ui.command('c');
+    assert_eq!(clipboard.content().unwrap().text(), "あ\nい", "選んでいれば、その文字だけ");
+}
+
+#[test]
+fn option_enter_opens_the_link_at_the_caret() {
+    let mut ui = Ui::with("字 https://x.jp/a");
+    let alt = Mods { alt: true, ..Mods::default() };
+    ui.chord(Key::Enter, alt);
+    assert_eq!(ui.rt.take_url_requests(), ["https://x.jp/a"]);
+    assert_eq!(ui.text(), "字 https://x.jp/a");
+}
+
+#[test]
+fn command_s_saves_at_once() {
+    let mut ui = Ui::with("a");
+    ui.typed("b");
+    ui.command('s');
+    assert_eq!(ui.on_disk(), "ab");
 }
 
 #[test]

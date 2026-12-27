@@ -1,5 +1,5 @@
 //! Enter、Tab、太字、チェックの編集。1 つの置き換えとして返し、取り消しも 1 回で戻る。
-use super::style::{Kind, line_at, lines, prefix, task_box_at};
+use super::style::{Kind, Prefix, line_at, lines, prefix, task_box_at};
 use std::ops::Range;
 
 /// `range` を `insert` に置き換え、`select` を選ぶ。`select` は置き換えた後の位置。
@@ -56,15 +56,18 @@ pub fn enter(src: &str, sel: Range<usize>) -> Option<Edit> {
 }
 
 /// 選んだ行の先頭に `unit`（タブか空白）を足す。`out` なら 1 段減らす。`width` は 1 段の空白の数。
+/// 箇条書きでない行で何も選んでいなければ、キャレットの場所に足す。
 pub fn indent(src: &str, sel: Range<usize>, out: bool, unit: &str, width: usize) -> Edit {
-    let start = src[..sel.start].rfind('\n').map_or(0, |n| n + 1);
-    // 次の行の頭まで選んでいるだけなら、その行は含めない。
-    let last = if sel.end > sel.start && src[..sel.end].ends_with('\n') { sel.end - 1 } else { sel.end };
-    let end = src[last..].find('\n').map_or(src.len(), |n| last + n);
-    if sel.is_empty() && !out && prefix(&src[start..end]).bullet.is_none() {
+    if sel.is_empty() && !out && prefix(&src[picked_lines(src, &sel)]).bullet.is_none() {
         let caret = sel.start + unit.len();
         return Edit { range: sel, insert: unit.into(), select: caret..caret };
     }
+    indent_lines(src, sel, out, unit, width)
+}
+
+/// どんな行でも、行頭で字下げする。
+pub fn indent_lines(src: &str, sel: Range<usize>, out: bool, unit: &str, width: usize) -> Edit {
+    let Range { start, end } = picked_lines(src, &sel);
     let mut insert = String::new();
     let mut first = 0;
     let mut at = start;
@@ -136,24 +139,101 @@ pub fn toggle_task(src: &str, at: usize) -> Option<Edit> {
     Some(Edit { range: inside..inside + 1, insert: insert.into(), select: at..at })
 }
 
-/// 選んだ行のチェックをまとめて切り替える。1 つでも空きがあれば、すべてに付ける。
+/// 選んだ行のチェックをまとめて切り替える。四角のない行があれば足し、空きがあればすべてに付け、なければ外す。
+/// 囲みコードと表の行は変えない。
 pub fn toggle_tasks(src: &str, sel: Range<usize>) -> Option<Edit> {
-    let start = src[..sel.start].rfind('\n').map_or(0, |n| n + 1);
-    // 次の行の頭まで選んでいるだけなら、その行は含めない。
-    let last = if sel.end > sel.start && src[..sel.end].ends_with('\n') { sel.end - 1 } else { sel.end };
-    let inside: Vec<usize> = lines(src)
-        .skip_while(|(l, _)| l.end < start)
-        .take_while(|(l, _)| l.start <= last)
+    let picked = picked_lines(src, &sel);
+    let mut rows: Vec<(usize, &str, Prefix)> = lines(src)
+        .skip_while(|(l, _)| l.end < picked.start)
+        .take_while(|(l, _)| l.start <= picked.end)
         .filter(|(_, k)| *k == Kind::Text)
-        .filter_map(|(l, _)| Some(l.start + prefix(&src[l]).task? + 1))
+        .map(|(l, _)| (l.start, &src[l.clone()], prefix(&src[l])))
         .collect();
-    let (first, end) = (*inside.first()?, inside.last()? + 1);
-    let mark = if inside.iter().any(|n| src[*n..].starts_with(' ')) { "x" } else { " " };
-    let mut insert = src[first..end].to_owned();
-    for n in inside {
-        insert.replace_range(n - first..n - first + 1, mark);
+    // 1 行だけなら、空の行からも書き始められるようにする。
+    if rows.len() > 1 {
+        rows.retain(|(_, line, p)| !line[p.quote..].trim().is_empty());
     }
-    Some(Edit { range: first..end, insert, select: sel })
+    let mut edits: Vec<(Range<usize>, &str)> = vec![];
+    if rows.iter().any(|(.., p)| p.task.is_none()) {
+        for (start, line, p) in rows.iter().filter(|(.., p)| p.task.is_none()) {
+            let indent = line[p.quote..].len() - line[p.quote..].trim_start_matches([' ', '\t']).len();
+            let (at, add) = match p.bullet {
+                Some(_) => (start + p.content, "[ ] "),
+                None => (start + p.quote + indent, "- [ ] "),
+            };
+            edits.push((at..at, add));
+        }
+    } else {
+        let inside: Vec<usize> = rows.iter().filter_map(|(start, _, p)| Some(start + p.task? + 1)).collect();
+        let mark = if inside.iter().any(|n| src[*n..].starts_with(' ')) { "x" } else { " " };
+        edits.extend(inside.into_iter().map(|n| (n..n + 1, mark)));
+    }
+    let range = edits.first()?.0.start..edits.last()?.0.end;
+    let mut insert = String::new();
+    let mut at = range.start;
+    for (r, add) in &edits {
+        insert += &src[at..r.start];
+        insert += add;
+        at = r.end;
+    }
+    let grown = |upto: usize, itself: bool| -> usize {
+        let before = edits.iter().filter(|(r, _)| r.start < upto || (itself && r.start == upto));
+        before.map(|(r, add)| add.len() - r.len()).sum()
+    };
+    // 行頭からの選択は、行頭のままにする。
+    let select = sel.start + grown(sel.start, sel.is_empty())..sel.end + grown(sel.end, sel.is_empty());
+    Some(Edit { range, insert, select })
+}
+
+/// 選んだ行の範囲。最後の改行は含まない。次の行の頭まで選んでいるだけなら、その行は含めない。
+fn picked_lines(src: &str, sel: &Range<usize>) -> Range<usize> {
+    let start = src[..sel.start].rfind('\n').map_or(0, |n| n + 1);
+    let last = if sel.end > sel.start && src[..sel.end].ends_with('\n') { sel.end - 1 } else { sel.end };
+    start..src[last..].find('\n').map_or(src.len(), |n| last + n)
+}
+
+/// キャレットのある行。最後が改行で終わっていなくても、改行を付けて返す。
+pub fn whole_line(src: &str, at: usize) -> (usize, String) {
+    let line = picked_lines(src, &(at..at));
+    (line.start, format!("{}\n", &src[line]))
+}
+
+/// 選んだ行を消す。キャレットは、次の行の同じ桁に置く。
+pub fn delete_lines(src: &str, sel: Range<usize>) -> Edit {
+    let picked = picked_lines(src, &sel);
+    let column = src[picked.start..sel.start].chars().count();
+    let (range, line) = if picked.end < src.len() {
+        (picked.start..picked.end + 1, picked.end + 1)
+    } else {
+        // 最後の行なら、前の行の改行ごと消して、前の行に移る。
+        let above = src[..picked.start].strip_suffix('\n').unwrap_or_default();
+        let above = above.strip_suffix('\r').unwrap_or(above);
+        (above.len()..src.len(), above.rfind('\n').map_or(0, |n| n + 1))
+    };
+    let rest = if picked.end < src.len() { &src[line..] } else { &src[line..range.start] };
+    let rest = rest.split(['\r', '\n']).next().unwrap_or_default();
+    let caret = rest.char_indices().nth(column).map_or(rest.len(), |(n, _)| n);
+    let caret = if picked.end < src.len() { range.start + caret } else { line + caret };
+    Edit { range, insert: String::new(), select: caret..caret }
+}
+
+/// リンクにする。選んだものが文字なら行き先を、行き先なら文字を、続けて打てるようにする。
+pub fn link(src: &str, sel: Range<usize>) -> Edit {
+    let picked = &src[sel.clone()];
+    let from = sel.start + picked.len() - picked.trim_start().len();
+    let picked = picked.trim();
+    let range = if picked.is_empty() { sel } else { from..from + picked.len() };
+    let is_url = ["http://", "https://", "mailto:"].iter().any(|s| picked.starts_with(s))
+        && !picked.contains(char::is_whitespace);
+    let (insert, caret) = if is_url {
+        (format!("[]({picked})"), 1)
+    } else if picked.is_empty() {
+        ("[]()".to_owned(), 1)
+    } else {
+        (format!("[{picked}]()"), picked.len() + 3)
+    };
+    let caret = range.start + caret;
+    Edit { range, insert, select: caret..caret }
 }
 
 #[cfg(test)]
@@ -189,15 +269,58 @@ mod tests {
     }
 
     #[test]
+    fn deletes_lines_and_keeps_the_column() {
+        for (from, to) in [
+            ("あい|う\nかきく\nさ", "かき|く\nさ"),
+            ("あいう|\nか", "か|"),
+            ("a\nb|", "a|"),
+            ("a\r\nbc|", "a|"),
+            ("a|\r\nb\r\n", "b|\r\n"),
+            ("a|", "|"),
+            ("|", "|"),
+            ("a\n|", "|a"),
+            ("a\nb|b\nc\n|d", "a\nd|"),
+        ] {
+            let (src, sel) = parse(from);
+            assert_eq!(show(&src, &delete_lines(&src, sel)), to, "{from:?}");
+        }
+    }
+
+    #[test]
+    fn makes_a_link_and_waits_for_the_missing_part() {
+        for (from, to) in [
+            ("a|", "a[|]()"),
+            ("|文字|", "[文字](|)"),
+            ("|文字 |b", "[文字](|) b"),
+            ("|https://x.jp|", "[|](https://x.jp)"),
+        ] {
+            let (src, sel) = parse(from);
+            assert_eq!(show(&src, &link(&src, sel)), to, "{from:?}");
+        }
+    }
+
+    #[test]
+    fn indents_a_whole_line_from_its_middle() {
+        let (src, sel) = parse("あ\nい|う");
+        assert_eq!(show(&src, &indent_lines(&src, sel, false, "  ", 2)), "あ\n  い|う");
+    }
+
+    #[test]
     fn toggles_every_selected_task() {
         for (from, to) in [
             ("- [ ] a|", Some("- [x] a|")),
             ("|- [x] a", Some("|- [ ] a")),
             ("1. [ ] あ|", Some("1. [x] あ|")),
-            ("|- [ ] a\n字\n  - [x] b|\n- [ ] c", Some("|- [x] a\n字\n  - [x] b|\n- [ ] c")),
+            ("|- [ ] a\n  - [x] b|\n- [ ] c", Some("|- [x] a\n  - [x] b|\n- [ ] c")),
+            ("|- [x] a\n\n  字\n- b|", Some("|- [x] a\n\n  - [ ] 字\n- [ ] b|")),
             ("|- [x] a\n|- [x] b", Some("|- [ ] a\n|- [x] b")),
-            ("- a|", None),
-            ("- [ ] a\n|", None),
+            ("- a|", Some("- [ ] a|")),
+            ("1. a|", Some("1. [ ] a|")),
+            ("牛|乳", Some("- [ ] 牛|乳")),
+            ("|牛乳", Some("- [ ] |牛乳")),
+            ("> 引用|", Some("> - [ ] 引用|")),
+            ("- [ ] a\n|", Some("- [ ] a\n- [ ] |")),
+            ("|", Some("- [ ] |")),
             ("```\n- [ ] a|\n```", None),
         ] {
             let (src, sel) = parse(from);
