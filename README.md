@@ -87,6 +87,8 @@ Or download the file for your system from the [latest release](https://github.co
 
 ## Keys
 
+Most shortcuts match Obsidian's defaults, so they should feel familiar if you already use it. The main exceptions are ⌘E, ⌘G and ⌘/.
+
 On Linux and Windows, use Ctrl in place of ⌘, and Ctrl+H for ⌥⌘F. Keeping the window above other apps (⇧⌘T) does not work on Wayland.
 
 | Key | Action |
