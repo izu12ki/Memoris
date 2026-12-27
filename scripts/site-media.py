@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""機能の紹介ページ（site/features.html）の動画と画像を作り直す。窓は出さない。
+"""機能の紹介ページ（site/features.html）の動画と画像と、README の画像を作り直す。窓は出さない。
 
-使い方: scripts/site-media.py [名前…]   名前は write、paste など。書かなければ全部。
+使い方: scripts/site-media.py [名前…]   名前は write、paste、readme など。書かなければ全部。
 ffmpeg、cwebp、rsvg-convert が要る。
 """
 import base64, json, os, pathlib, subprocess, sys, tempfile
@@ -27,6 +27,16 @@ NOTES = {
         "books.md": "# Books to read\n\n- Walking the gardens of Kyoto\n- A history of small tools\n",
         "ideas.md": "# Ideas\n\nMake a photo book from the Kyoto pictures.\n",
     },
+}
+
+# README の画像（docs/screenshot.png）のメモ。並びは「最近」の順。
+README = {
+    "prompt.md": "# Draft a prompt\n\nSummarize the meeting notes in **three points**, and list `decisions` separately. Background is in [this document](https://example.com).\n\n- [x] Collect the notes\n- [ ] Ask for a polite tone\n- [ ] Send it to the team\n\n> Keep it short. Leave names as they are.\n\n```json\n{ \"format\": \"bullets\", \"max\": 3 }\n```\n",
+    "2026-12-22.md": "# 2026-12-22\n",
+    "thanks.md": "# Thank-you note\n",
+    "release.md": "# Release checklist\n",
+    "topics.md": "# Meeting topics\n",
+    "ideas.md": "# Ideas\n",
 }
 
 
@@ -167,6 +177,24 @@ def run(cfg, *args):
         raise SystemExit(f"{args}: {done.stderr[-1500:]}")
 
 
+def readme():
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        notes, cfg, plain = tmp / "Notes", tmp / "cfg", tmp / "plain.png"
+        notes.mkdir(), cfg.mkdir()
+        for name, text in README.items():
+            (notes / name).write_text(text)
+        (cfg / "config.toml").write_text(
+            f'folder = "{notes}"\nlanguage = "en"\ncheck_updates = false\nspellcheck = false\nappearance = "light"\n')
+        pinned = ["topics.md", "ideas.md"]
+        (cfg / "recent.txt").write_text("".join(f"{notes / n}\n" for n in README if n not in pinned))
+        (cfg / "pinned.txt").write_text("".join(f"{notes / n}\n" for n in pinned))
+        run(cfg, "--snap", plain, "--at", 2, "--size", "900x560")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", plain, "-i", lights(tmp), "-filter_complex", "overlay=0:0",
+                        "-frames:v", "1", ROOT / "docs/screenshot.png"], check=True)
+    return "readme"
+
+
 def make(job):
     name, lang = job
     with tempfile.TemporaryDirectory() as tmp:
@@ -207,7 +235,10 @@ def make(job):
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     subprocess.run(["cargo", "build", "-q", "--locked", "--example", "shot", "--features", "rune/keys-overlay"], cwd=ROOT, check=True)
-    names = sys.argv[1:] or [*CLIPS, *STILLS]
+    names = sys.argv[1:] or [*CLIPS, *STILLS, "readme"]
+    if "readme" in names:
+        names.remove("readme")
+        print(readme())
     with ThreadPoolExecutor(3) as pool:
         for done in pool.map(make, [(n, lang) for n in names for lang in ("ja", "en")]):
             print(done)
