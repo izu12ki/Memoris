@@ -26,7 +26,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check
 ```
 
-Text shown on screen goes in [src/i18n.rs](src/i18n.rs), in both English and Japanese. If you can't write one of them, say so in the pull request.
+Text shown on screen goes in [src/i18n/](src/i18n), one file per language. Write the ones you can, put the English text in the others, and say so in the pull request. Corrections to existing translations are welcome too.
 
 ## Performance
 
