@@ -129,7 +129,7 @@ Point at a note in the sidebar and click the pin to pin or unpin it. Right-click
 ```toml
 folder = "~/Documents/memo"  # where notes are
 daily = "daily"              # daily notes, inside that folder (only in this file)
-language = "en"              # "en" or "ja"; follows the system if left out
+language = "en"              # en, ja, zh-Hans, zh-Hant, ko, es, fr, de or pt-BR; follows the system if left out
 check_updates = true         # look for a new version at launch
 appearance = "system"        # "system", "light" or "dark"
 accent = "blue"              # blue, purple, pink, orange, green or graphite
@@ -176,7 +176,9 @@ cargo build --release --locked &&
 
 ### Add a language
 
-Add it to `Lang` and `Words` in [src/i18n.rs](src/i18n.rs). A missing string is a compile error.
+Copy [src/i18n/en.rs](src/i18n/en.rs), translate it, and add the language to `Lang` in [src/i18n/mod.rs](src/i18n/mod.rs). A missing string is a compile error. Emoji names come from Unicode: add the language to [scripts/emoji.py](scripts/emoji.py) and run it.
+
+Every language except English and Japanese was translated by an AI and has not been checked by a native speaker. Corrections are welcome.
 
 ## Contributing
 

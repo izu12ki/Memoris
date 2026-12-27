@@ -2162,7 +2162,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ````
 
-## Unicode emoji data and CLDR annotations (assets/emoji.tsv)
+## Unicode emoji data and CLDR annotations (assets/emoji.tsv, assets/emoji/)
 
 ````text
 UNICODE LICENSE V3

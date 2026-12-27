@@ -13,6 +13,21 @@ use std::path::Path;
 
 /// `scripts/emoji.py` が作る。
 const DATA: &str = include_str!("../../assets/emoji.tsv");
+
+/// 英語と日本語以外の、名前と探すための語。行の並びは `DATA` と同じ。
+fn local_data(lang: Lang) -> Option<&'static str> {
+    Some(match lang {
+        Lang::En | Lang::Ja => return None,
+        Lang::ZhHans => include_str!("../../assets/emoji/zh_hans.tsv"),
+        Lang::ZhHant => include_str!("../../assets/emoji/zh_hant.tsv"),
+        Lang::Ko => include_str!("../../assets/emoji/ko.tsv"),
+        Lang::Es => include_str!("../../assets/emoji/es.tsv"),
+        Lang::Fr => include_str!("../../assets/emoji/fr.tsv"),
+        Lang::De => include_str!("../../assets/emoji/de.tsv"),
+        Lang::PtBr => include_str!("../../assets/emoji/pt_br.tsv"),
+    })
+}
+
 pub(super) const SEARCH: &str = "emoji-search";
 const LIST: &str = "emoji-list";
 const COLUMNS: usize = 9;
@@ -28,18 +43,21 @@ const RECENT: usize = COLUMNS * 2;
 #[derive(Clone, Copy)]
 struct Emoji {
     glyph: &'static str,
-    en: &'static str,
-    ja: &'static str,
-    /// `fold` した名前と、探すための語。`|` で区切ってある。
+    /// 画面の言語での名前。
+    name: &'static str,
+    /// `fold` した英語と日本語の、名前と探すための語。`|` で区切ってある。
     words: &'static str,
+    /// 画面の言語での同じもの。英語と日本語では空。
+    local: &'static str,
 }
 
 impl Emoji {
-    fn name(self, lang: Lang) -> &'static str {
-        match lang {
-            Lang::Ja => self.ja,
-            Lang::En => self.en,
-        }
+    fn has(self, word: &str) -> bool {
+        self.words.contains(word) || self.local.contains(word)
+    }
+
+    fn is_called(self, word: &str) -> bool {
+        self.words.split('|').chain(self.local.split('|')).any(|w| w == word)
     }
 }
 
@@ -66,9 +84,16 @@ pub(super) struct Picker {
 }
 
 impl Picker {
-    pub(super) fn open(caret: Option<[f32; 4]>, recent: &Path) -> Picker {
+    pub(super) fn open(caret: Option<[f32; 4]>, recent: &Path, lang: Lang) -> Picker {
         let mut groups = vec![vec![]];
-        groups.extend(DATA.split("\n=\n").map(|group| group.lines().filter_map(parse).collect::<Vec<_>>()));
+        let mut local = local_data(lang).map(str::lines);
+        for line in DATA.lines() {
+            let local = local.as_mut().and_then(Iterator::next);
+            if line == "=" || groups.len() == 1 {
+                groups.push(vec![]);
+            }
+            groups.last_mut().expect("最近使ったものの分がある").extend(parse(line, local, lang));
+        }
         let used = fs::read_to_string(recent).unwrap_or_default();
         let find = |glyph: &str| groups.iter().flatten().find(|e: &&Emoji| e.glyph == glyph).copied();
         groups[0] = used.lines().filter_map(find).take(RECENT).collect();
@@ -103,9 +128,9 @@ impl Picker {
         }
         // 最近使ったものは、ほかの分類にもある。
         let all = self.groups.iter().enumerate().skip(1).flat_map(|(n, g)| g.iter().map(move |e| (*e, n)));
-        self.shown.extend(all.filter(|(e, _)| words.iter().all(|w| e.words.contains(w))));
+        self.shown.extend(all.filter(|(e, _)| words.iter().all(|w| e.has(w))));
         // 語がそのまま一致するものを先に出す。
-        self.shown.sort_by_key(|(e, _)| !e.words.split('|').any(|w| w == query.trim()));
+        self.shown.sort_by_key(|(e, _)| !e.is_called(query.trim()));
         cells(&mut self.rows, 0..self.shown.len());
     }
 
@@ -148,9 +173,15 @@ fn field() -> TextEdit {
     edit
 }
 
-fn parse(line: &'static str) -> Option<Emoji> {
+/// `local` は `local_data` の同じ行。
+fn parse(line: &'static str, local: Option<&'static str>, lang: Lang) -> Option<Emoji> {
     let mut part = line.split('\t');
-    Some(Emoji { glyph: part.next()?, en: part.next()?, ja: part.next()?, words: part.next()? })
+    let (glyph, en, ja, words) = (part.next()?, part.next()?, part.next()?, part.next()?);
+    let (name, local) = match local {
+        Some(local) => local.split_once('\t')?,
+        None => (if lang == Lang::Ja { ja } else { en }, ""),
+    };
+    Some(Emoji { glyph, name, words, local })
 }
 
 fn cells(rows: &mut Vec<Row>, all: Range<usize>) {
@@ -310,7 +341,7 @@ pub(super) fn view(s: &State, picker: &Picker, window: f32, dark: bool) -> El {
     let mut status = row().w_full().h(40.0).px(PAD + 4.0).gap(10.0).center_y();
     if let Some((emoji, _)) = now {
         status = status.child(glyph(emoji, t.text)).child(
-            text(emoji.name(s.lang))
+            text(emoji.name)
                 .key("emoji-name")
                 .font(type_::LABEL)
                 .color(t.text_secondary)
@@ -357,8 +388,8 @@ fn emoji_row(s: &State, n: usize, dark: bool) -> El {
         row()
             .key(format!("emoji-{at}"))
             .role("button")
-            .label(emoji.name(s.lang))
-            .help(emoji.name(s.lang))
+            .label(emoji.name)
+            .help(emoji.name)
             .size(CELL, CELL)
             .center()
             .radius(6.0)
@@ -424,8 +455,8 @@ static TABS: [Icon; 9] = [
 mod tests {
     use super::*;
 
-    fn found(query: &str) -> Vec<&'static str> {
-        let mut picker = Picker::open(None, Path::new(""));
+    fn found(lang: Lang, query: &str) -> Vec<&'static str> {
+        let mut picker = Picker::open(None, Path::new(""), lang);
         picker.asked = query.into();
         picker.list();
         picker.shown.iter().map(|(e, _)| e.glyph).collect()
@@ -433,12 +464,20 @@ mod tests {
 
     #[test]
     fn every_line_of_the_data_is_read() {
-        let picker = Picker::open(None, Path::new(""));
-        assert_eq!(picker.groups.len(), TABS.len());
         let lines = DATA.lines().filter(|l| *l != "=").count();
-        assert_eq!(picker.shown.len(), lines);
+        for lang in Lang::ALL {
+            let picker = Picker::open(None, Path::new(""), lang);
+            assert_eq!(picker.groups.len(), TABS.len());
+            assert_eq!(picker.shown.len(), lines, "{lang:?}");
+            assert!(picker.groups[1..].iter().all(|g| g.len() > 50));
+            // 分類の区切りが同じ行にあれば、並びもそろっている。
+            if let Some(local) = local_data(lang) {
+                assert_eq!(local.lines().count(), DATA.lines().count());
+                assert!(local.lines().zip(DATA.lines()).all(|(a, b)| (a == "=") == (b == "=")), "{lang:?}");
+            }
+        }
         assert!(!DATA.contains("\u{200d}➡"), "右向きの絵文字は、macOS で空白になる");
-        assert!(lines > 1800 && picker.groups[1..].iter().all(|g| g.len() > 50));
+        assert!(lines > 1800);
     }
 
     #[test]
@@ -446,9 +485,28 @@ mod tests {
         for (query, want) in
             [("サムズアップ", "👍"), ("さむずあっぷ", "👍"), ("Thumbs　UP", "👍"), ("寿司", "🍣")]
         {
-            assert_eq!(found(query).first(), Some(&want), "{query}");
+            for lang in Lang::ALL {
+                assert_eq!(found(lang, query).first(), Some(&want), "{lang:?} {query}");
+            }
         }
-        assert_eq!(found("cat")[..1], ["😺"]);
-        assert!(found("そんなものはない").is_empty());
+        assert_eq!(found(Lang::En, "cat")[..1], ["😺"]);
+        assert!(found(Lang::Ja, "そんなものはない").is_empty());
+    }
+
+    #[test]
+    fn finds_in_the_display_language() {
+        for (lang, query, want) in [
+            (Lang::ZhHans, "寿司", "🍣"),
+            (Lang::ZhHant, "壽司", "🍣"),
+            (Lang::Ko, "초밥", "🍣"),
+            (Lang::Es, "corazón", "❤️"),
+            // アクセント記号を省いても見つかる。
+            (Lang::Es, "corazon", "❤️"),
+            (Lang::Fr, "cœur", "❤️"),
+            (Lang::De, "Herz", "❤️"),
+            (Lang::PtBr, "coracao", "❤️"),
+        ] {
+            assert!(found(lang, query).contains(&want), "{lang:?} {query}");
+        }
     }
 }

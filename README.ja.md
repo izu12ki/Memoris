@@ -129,7 +129,7 @@ Linux と Windows では ⌘ を Ctrl に、⌥⌘F を Ctrl+H に読み替え�
 ```toml
 folder = "~/Documents/memo"  # メモのフォルダ
 daily = "daily"              # デイリーノートの場所（メモのフォルダの中。変えられるのはこのファイルだけ）
-language = "ja"              # "ja" か "en"。書かなければ OS に合わせる
+language = "ja"              # en、ja、zh-Hans、zh-Hant、ko、es、fr、de、pt-BR。書かなければ OS に合わせる
 check_updates = true         # 起動時に新しい版があるか確かめる
 appearance = "system"        # "system"、"light"、"dark"
 accent = "blue"              # blue、purple、pink、orange、green、graphite
@@ -176,7 +176,9 @@ cargo build --release --locked &&
 
 ### 言語を足す
 
-[src/i18n.rs](src/i18n.rs) の `Lang` と `Words` に足します。文言が抜けているとコンパイルできません。
+[src/i18n/en.rs](src/i18n/en.rs) を写して訳し、[src/i18n/mod.rs](src/i18n/mod.rs) の `Lang` に足します。文言が抜けているとコンパイルできません。絵文字の名前は Unicode のものです。[scripts/emoji.py](scripts/emoji.py) に言語を足して実行します。
+
+英語と日本語のほかは AI が訳したもので、その言語を母語とする人の確認は受けていません。直しを歓迎します。
 
 ## 協力のお願い
 

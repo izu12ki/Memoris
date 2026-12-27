@@ -51,7 +51,7 @@ impl State {
         }
         let caret = ["editor", "cell-editor", "search", within::FIELD, within::REPLACEMENT];
         let caret = caret.into_iter().find_map(|key| tx.input_caret(key));
-        let picker = Picker::open(caret, &self.emoji_file());
+        let picker = Picker::open(caret, &self.emoji_file(), self.lang);
         self.open_popup(Kind::Emoji(Box::new(picker)));
         tx.focus(emoji::SEARCH, false);
     }
