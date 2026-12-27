@@ -39,6 +39,8 @@ pub struct State {
     pub edit: TextEdit,
     pub config: Config,
     pub recent: Recent,
+    /// 前に見ていたメモと、戻る前に見ていたメモ。どちらも最後が新しい。
+    trail: (Vec<PathBuf>, Vec<PathBuf>),
     pub pins: Pins,
     /// 画面に出すピン留め。`pins` のうち、ファイルがあるもの。
     pub pinned: Vec<(PathBuf, String)>,
@@ -121,6 +123,7 @@ impl State {
             edit,
             config,
             recent,
+            trail: Default::default(),
             pins,
             pinned: vec![],
             titles: vec![],
@@ -206,26 +209,70 @@ impl State {
 
     /// 今のメモを保存してから切り替える。保存できなければ、内容を失わないよう切り替えない。
     fn switch(&mut self, open: impl FnOnce(&State) -> Result<Document, OpenError>) {
+        let from = self.doc.as_ref().map(|d| d.path.clone());
+        if self.replace_doc(open)
+            && let Some(from) = from
+        {
+            self.trail.1.clear();
+            // 何も書かずに離れた新しいメモには、戻れない。
+            if from.is_file() {
+                self.trail.0.push(from);
+            }
+        }
+    }
+
+    /// 前に見ていたメモに戻る。`forward` なら、戻る前のメモに進む。なくなったメモは飛ばす。
+    pub fn travel(&mut self, forward: bool) {
+        let Some(from) = self.doc.as_ref().map(|d| d.path.clone()) else { return };
+        loop {
+            let (back, ahead) = &mut self.trail;
+            let Some(to) = (if forward { &mut *ahead } else { &mut *back }).pop() else { return };
+            if to == from || !to.is_file() {
+                continue;
+            }
+            if self.replace_doc(|_| Document::open(&to)) {
+                let (back, ahead) = &mut self.trail;
+                if from.is_file() {
+                    (if forward { back } else { ahead }).push(from);
+                }
+            } else {
+                // 今のメモを保存できないときなど。あとでもう一度試せるようにする。
+                let (back, ahead) = &mut self.trail;
+                (if forward { ahead } else { back }).push(to);
+            }
+            return;
+        }
+    }
+
+    /// 別のメモに替えたら true。
+    fn replace_doc(&mut self, open: impl FnOnce(&State) -> Result<Document, OpenError>) -> bool {
         self.leave();
         if self.is_dirty() {
-            return;
+            return false;
         }
         match open(self) {
             // もう開いているなら、キャレットと取り消しの履歴を残す。
             Ok(doc) if self.doc.as_ref().is_some_and(|d| d.path == doc.path && d.text == doc.text) => {
                 self.focus_editor();
+                false
             }
             Ok(doc) => {
                 // 控えを残した知らせは、読んで閉じるまで出しておく。
                 if !matches!(self.notice, Some(Notice::Conflict(_))) {
                     self.notice = None;
                 }
+                let moved = self.doc.as_ref().is_none_or(|d| d.path != doc.path);
                 self.show(doc);
+                moved
             }
-            Err(OpenError::NotUtf8) => self.notice = Some(Notice::NotUtf8),
+            Err(OpenError::NotUtf8) => {
+                self.notice = Some(Notice::NotUtf8);
+                false
+            }
             Err(OpenError::Io(e)) => {
                 self.notice = Some(Notice::OpenFailed(e.to_string()));
                 self.prune_list();
+                false
             }
         }
     }

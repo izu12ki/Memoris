@@ -202,6 +202,7 @@ fn keys(chord: &str) -> String {
         // Windows と Linux では、置換は Ctrl+H が標準。
         .replace("⌥⌘F", "Ctrl+H")
         .replace("⇧⌘", "Ctrl+Shift+")
+        .replace("⌥⌘", "Ctrl+Alt+")
         .replace('⌥', "Alt+")
         .replace('⌘', "Ctrl+")
         .replace('⇧', "Shift+")
