@@ -30,14 +30,16 @@ pub enum Command {
     Outdent,
     DeleteLines,
     Save,
+    Back,
+    Forward,
 }
 
 impl Command {
     fn of(ev: &KeyEvent) -> Option<Command> {
         use Command::{
-            Bold, CopyRich, DeleteLines, Emoji, Find, FindNext, FindPrevious, FloatOnTop, GoToNote, Indent,
-            Italic, Link, New, Open, Outdent, PastePlain, Replace, Save, Search, Settings, Shortcuts, Task,
-            Today, ToggleSidebar,
+            Back, Bold, CopyRich, DeleteLines, Emoji, Find, FindNext, FindPrevious, FloatOnTop, Forward,
+            GoToNote, Indent, Italic, Link, New, Open, Outdent, PastePlain, Replace, Save, Search, Settings,
+            Shortcuts, Task, Today, ToggleSidebar,
         };
         let plain = [
             ('d', DeleteLines),
@@ -78,6 +80,13 @@ impl Command {
         if replaces {
             return Some(Replace);
         }
+        if ev.mods.cmd && ev.mods.alt && !ev.mods.shift {
+            match ev.key {
+                Key::Left => return Some(Back),
+                Key::Right => return Some(Forward),
+                _ => {}
+            }
+        }
         let table: &[(char, Command)] = match (ev.mods.alt, ev.mods.shift) {
             (true, _) => return None,
             (_, true) => &shifted,
@@ -116,6 +125,8 @@ impl Command {
             // 変換中の文字は、確定してから自動で保存される。
             Command::Save if s.is_composing() => {}
             Command::Save => s.flush(),
+            Command::Back => s.travel(false),
+            Command::Forward => s.travel(true),
         }
     }
 }
@@ -169,6 +180,8 @@ pub fn menus(lang: Lang, floating: bool) -> Vec<MenuItem<State>> {
         item(w.menu_file, w.open_other, "mod+shift+o", |s, tx| Command::Open.run(s, tx)),
         item(w.menu_file, w.choose_folder, "", |s, tx| Command::ChooseFolder.run(s, tx)),
         item(w.menu_file, w.settings, "mod+,", |s, tx| Command::Settings.run(s, tx)),
+        item(w.menu_view, w.go_back_note, "mod+alt+left", |s, tx| Command::Back.run(s, tx)),
+        item(w.menu_view, w.go_forward, "mod+alt+right", |s, tx| Command::Forward.run(s, tx)),
         item(w.menu_view, w.find, "mod+f", |s, tx| Command::Find.run(s, tx)),
         item(w.menu_view, w.find_next, "mod+g", |s, tx| Command::FindNext.run(s, tx)),
         item(w.menu_view, w.find_previous, "mod+shift+g", |s, tx| Command::FindPrevious.run(s, tx)),

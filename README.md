@@ -95,6 +95,7 @@ On Linux and Windows, use Ctrl in place of ⌘, and Ctrl+H for ⌥⌘F. Keeping 
 | ⌘N | New note |
 | ⌘O | Find and open a note, or create it |
 | ⇧⌘O | Open a file |
+| ⌥⌘← / ⌥⌘→ | Previous / next note you viewed |
 | ⌘F | Find in this note (Esc to close) |
 | ⌘G / ⇧⌘G | Next / previous match |
 | ⌥⌘F | Replace in this note (⌘Enter to replace all) |

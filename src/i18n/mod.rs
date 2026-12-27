@@ -34,6 +34,9 @@ pub struct Words {
     pub open_other: &'static str,
     pub go_to_note: &'static str,
     pub create_note: &'static str,
+    /// 前に見ていたメモに戻る。
+    pub go_back_note: &'static str,
+    pub go_forward: &'static str,
     pub recent: &'static str,
     pub pinned: &'static str,
     pub pin: &'static str,
@@ -58,7 +61,7 @@ pub struct Words {
     pub emoji_groups: [&'static str; 9],
     pub shortcuts: &'static str,
     /// キーと動き。README の表と同じ。
-    pub shortcut_list: [(&'static str, &'static str); 28],
+    pub shortcut_list: [(&'static str, &'static str); 29],
     pub menu_file: &'static str,
     pub search: &'static str,
     /// 開いているメモの中の検索。
@@ -314,7 +317,7 @@ mod tests {
                 // 「クリック」と「表の中」だけは訳す。
                 let symbol = |s: &str| s.chars().next();
                 assert!(
-                    *keys == want || ([15, 24].contains(&n) && symbol(keys) == symbol(want)),
+                    *keys == want || ([16, 25].contains(&n) && symbol(keys) == symbol(want)),
                     "{lang:?} {keys}"
                 );
             }

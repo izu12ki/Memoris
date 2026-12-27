@@ -3248,3 +3248,41 @@ fn a_composed_name_waits_for_the_commit() {
     assert!(!ui.has("switcher-card"), "もう一度で閉じる");
     assert_eq!(ui.text(), "a");
 }
+
+#[test]
+fn back_and_forward_follow_the_notes_seen() {
+    let mut ui = Ui::with("a");
+    let [a, b, c] = ["t.md", "b.md", "c.md"].map(|n| ui.notes().join(n));
+    let go = |ui: &mut Ui, key| ui.chord(key, Mods { cmd: true, alt: true, ..Mods::default() });
+    for path in [&b, &c] {
+        fs::write(path, "字").unwrap();
+        ui.open(path);
+    }
+    ui.command('n');
+    // 何も書かなかった新しいメモには、進めない。
+    for (key, want) in [
+        (Key::Left, &c),
+        (Key::Right, &c),
+        (Key::Left, &b),
+        (Key::Left, &a),
+        (Key::Left, &a),
+        (Key::Right, &b),
+        (Key::Right, &c),
+        (Key::Right, &c),
+    ] {
+        go(&mut ui, key.clone());
+        assert_eq!(ui.open_file(), want, "{key:?}");
+    }
+    // 消えたメモは飛ばす。書きかけは保存してから移る。
+    fs::remove_file(&b).unwrap();
+    ui.typed("!");
+    go(&mut ui, Key::Left);
+    assert_eq!(ui.open_file(), a);
+    assert_eq!(fs::read_to_string(&c).unwrap(), "字!");
+    // 別のメモを開いたら、進む先はなくなる。
+    ui.command('n');
+    ui.typed("新");
+    let new = ui.open_file().to_owned();
+    go(&mut ui, Key::Right);
+    assert_eq!(ui.open_file(), new);
+}
