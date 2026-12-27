@@ -53,7 +53,11 @@ pub(super) const WORDS: Words = Words {
         ("⇧⌘C", "Mit Formatierung kopieren, für E-Mail und Chat (ohne Auswahl die ganze Notiz)"),
         ("⌘-Klick", "Link öffnen"),
         ("⌥Enter", "Link an der Schreibmarke öffnen"),
-        ("⌘L / ⌘Enter", "Zeile zur Aufgabe machen; nochmals drücken, um sie abzuhaken oder wieder zu öffnen"),
+        ("⌘L", "Zeile zur Aufgabe machen; nochmals drücken, um sie abzuhaken oder wieder zu öffnen"),
+        (
+            "⌘Enter",
+            "Zeile zwischen Aufzählung, Kästchen und abgehaktem Kästchen wechseln, dann wieder Aufzählung",
+        ),
         ("⌘K", "Link erstellen"),
         ("⌘] / ⌘[", "Zeile einrücken / ausrücken"),
         ("⌘D / ⇧⌘K", "Zeile löschen"),

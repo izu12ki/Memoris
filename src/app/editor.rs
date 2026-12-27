@@ -333,7 +333,7 @@ impl State {
             if self.edit.is_composing() {
                 return false;
             }
-            self.toggle_tasks();
+            self.change_tasks(markdown::cycle_tasks);
             return true;
         }
         if ev.is_command('a') && !ev.mods.shift && !ev.mods.alt && !self.edit.is_composing() {
@@ -382,6 +382,10 @@ impl State {
 
     /// 行をチェックにし、もう一度で済みにする。
     pub fn toggle_tasks(&mut self) {
+        self.change_tasks(markdown::toggle_tasks);
+    }
+
+    fn change_tasks(&mut self, change: fn(&str, Range<usize>) -> Option<Edit>) {
         if !self.edits_lines() {
             return;
         }
@@ -391,7 +395,7 @@ impl State {
             self.edit.set_selection(end, end);
             self.insert("\n");
         }
-        if let Some(e) = markdown::toggle_tasks(&self.edit.text, self.selection()) {
+        if let Some(e) = change(&self.edit.text, self.selection()) {
             self.apply(e);
         }
     }
