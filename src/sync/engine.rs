@@ -52,6 +52,8 @@ pub struct Report {
     /// 同期が端末から外したパス。画面は、これを作り直さない。
     pub removed: Vec<PathBuf>,
     pub conflicts: Vec<PathBuf>,
+    /// ほかの端末の内容を書いたパス。
+    pub written: Vec<PathBuf>,
     /// 名前か大きさのために、同期していないファイル。サーバーに中身がないものも入る。
     pub skipped: Vec<String>,
     /// `ManyGone` で尋ねる、なくなったファイルの `key`。`Answer::DeleteEverywhere` に入れて返す。
@@ -81,7 +83,18 @@ pub enum Stopped {
 /// 途中でやめる理由。None は、`stop` に従ったとき。
 type Halted = Option<Stopped>;
 
-/// 1 回の同期を行う。画面とは別のスレッドで呼ぶ。`stop` が true を返したら、きりのよいところでやめる。
+/// 同期の途中で、画面の側とやり取りすること。どれも、同期のスレッドで呼ぶ。
+/// `removing` と `renamed` は `WRITES` を持ったまま呼ぶので、その中でファイルを保存してはいけない。
+pub struct Hooks<'a> {
+    /// true を返したら、きりのよいところでやめる。
+    pub stop: &'a dyn Fn() -> bool,
+    /// このファイルを、これから `removed` に移す。先に伝えないと、開いているメモが消えた理由が、画面に分からない。
+    pub removing: &'a dyn Fn(&Path),
+    /// 大文字と小文字だけが違う名前に変えた。前のパスと、今のパス。
+    pub renamed: &'a dyn Fn(&Path, &Path),
+}
+
+/// 1 回の同期を行う。画面とは別のスレッドで呼ぶ。
 pub fn sync<T: Transport>(
     places: &Places,
     remote: &Remote<T>,
@@ -89,7 +102,7 @@ pub fn sync<T: Transport>(
     daily: &str,
     answer: Option<Answer>,
     now: DateTime,
-    stop: &dyn Fn() -> bool,
+    hooks: &Hooks,
 ) -> Report {
     let known = Record::load(&places.record);
     if known.as_ref().is_some_and(|record| record.folder != places.folder) {
@@ -105,7 +118,7 @@ pub fn sync<T: Transport>(
         conflict_label,
         daily: relative(daily),
         now,
-        stop,
+        hooks,
         root,
         waiting: record.waiting.iter().map(|row| (key(&row.path), row.clone())).collect(),
         record,
@@ -183,7 +196,7 @@ struct Round<'a, T: Transport> {
     /// デイリーノートのフォルダ。区切りは `/`。
     daily: String,
     now: DateTime,
-    stop: &'a dyn Fn() -> bool,
+    hooks: &'a Hooks<'a>,
     /// 調べたときのフォルダ。ディスクが外れて、同じ名前の別のフォルダになったら見分ける。
     root: fs::Metadata,
     record: Record,
@@ -244,7 +257,7 @@ impl<T: Transport> Round<'_, T> {
     }
 
     fn check_stop(&self) -> Result<(), Halted> {
-        if (self.stop)() { Err(None) } else { Ok(()) }
+        if (self.hooks.stop)() { Err(None) } else { Ok(()) }
     }
 
     /// フォルダが、調べたときのものか。外れたディスクの跡の、空のフォルダには書かない。
@@ -662,7 +675,10 @@ impl<T: Transport> Round<'_, T> {
             None => self.write_new_file(&file.row.path, body),
         };
         match written {
-            Ok(Some(path)) => self.remember(&file.key, path, &file.row, None),
+            Ok(Some(path)) => {
+                self.report.written.push(self.places.folder.join(&path));
+                self.remember(&file.key, path, &file.row, None);
+            }
             Ok(None) => self.undoubt(&file.key, |doubt| doubt.change = None),
             Err(e) => self.failed(&file.row.path, &e),
         }
@@ -842,6 +858,7 @@ impl<T: Transport> Round<'_, T> {
         }
         fs::rename(&local.file, folder.join(name))?;
         let found = name_on_disk(&folder, name)?.ok_or(ErrorKind::NotFound)?;
+        (self.hooks.renamed)(&local.file, &folder.join(&found));
         Ok(Some(join(&spelling, &rune_unicode::to_nfc(&found.to_string_lossy()))))
     }
 
@@ -869,6 +886,7 @@ impl<T: Transport> Round<'_, T> {
         let moved = self.read_unchanged(local).and_then(|found| {
             let Some((_, body)) = found else { return Ok(false) };
             let to = removed_path(&self.places.removed, &local.path, self.now)?;
+            (self.hooks.removing)(&local.file);
             put_away(&local.file, &body, &to)?;
             self.touch(&local.file);
             self.touch(&to);
@@ -1062,7 +1080,7 @@ impl Answers {
     }
 }
 
-fn stopped(failure: Failure) -> Stopped {
+pub(crate) fn stopped(failure: Failure) -> Stopped {
     match failure {
         Failure::Offline => Stopped::Offline,
         Failure::Unauthorized => Stopped::Unauthorized,
@@ -1112,7 +1130,7 @@ fn relative(folder: &str) -> String {
 mod tests {
     use super::super::fake::{FakeServer, file_path};
     use super::super::files::flushed;
-    use super::super::{Method, Offline, Request, Response};
+    use super::super::{Method, Offline, Request, Response, start_over};
     use super::*;
     use std::cell::Cell;
     use std::io::Write as _;
@@ -1177,7 +1195,7 @@ mod tests {
         }
 
         fn run<T: Transport>(&self, transport: T, answer: Option<Answer>) -> Report {
-            sync(&self.places, &Remote::new(transport), "競合", "daily", answer, NOW, &|| false)
+            sync(&self.places, &Remote::new(transport), "競合", "daily", answer, NOW, &hooks(&|| false))
         }
 
         /// `stop` が true を返すところか、`Killed` の要求で、記録を保存せずに終わる。終わったら true。
@@ -1193,7 +1211,7 @@ mod tests {
         ) -> bool {
             let stop = || if kill() { std::panic::resume_unwind(Box::new("killed")) } else { false };
             let remote = Remote::new(transport);
-            let run = || sync(&self.places, &remote, "競合", "daily", answer.clone(), NOW, &stop);
+            let run = || sync(&self.places, &remote, "競合", "daily", answer.clone(), NOW, &hooks(&stop));
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err()
         }
 
@@ -1220,6 +1238,11 @@ mod tests {
             assert_eq!(self.record().waiting, []);
             report
         }
+    }
+
+    /// 画面に伝えることは、捨てる。
+    fn hooks(stop: &dyn Fn() -> bool) -> Hooks<'_> {
+        Hooks { stop, removing: &|_| {}, renamed: &|_, _| {} }
     }
 
     fn tree(folder: &Path) -> BTreeMap<String, String> {
@@ -2467,7 +2490,7 @@ mod tests {
         assert!(!a.places.folder.exists());
 
         let places = Places { folder: moved, ..a.places };
-        let report = sync(&places, &Remote::new(NeverSends), "競合", "daily", None, NOW, &|| false);
+        let report = sync(&places, &Remote::new(NeverSends), "競合", "daily", None, NOW, &hooks(&|| false));
         assert_eq!(report.stopped, Some(Stopped::FolderChanged));
         assert_eq!(last_seq(&server), 1);
     }
@@ -2872,7 +2895,8 @@ mod tests {
                 count.get() > limit
             };
             let seq = last_seq(&server);
-            let report = sync(&b.places, &Remote::new(server.clone()), "競合", "daily", None, NOW, &stop);
+            let report =
+                sync(&b.places, &Remote::new(server.clone()), "競合", "daily", None, NOW, &hooks(&stop));
             assert_eq!(report.stopped, None);
             if limit == 0 {
                 assert_eq!(last_seq(&server), seq);
@@ -2930,7 +2954,7 @@ mod tests {
         // やめるように言われた
         a.write("a.md", "2");
         let remote = Remote::new(server.clone());
-        let report = sync(&a.places, &remote, "競合", "daily", None, NOW, &|| true);
+        let report = sync(&a.places, &remote, "競合", "daily", None, NOW, &hooks(&|| true));
         assert_eq!((report.stopped, report.work_left), (None, true));
         assert!(!a.sync(&server).work_left);
 
@@ -3466,8 +3490,9 @@ mod tests {
                     is_over
                 };
                 let remote = Remote::new(transport);
-                let run =
-                    || sync(&device.places, &remote, "競合", "daily", answer.clone(), clock.get(), &stop);
+                let run = || {
+                    sync(&device.places, &remote, "競合", "daily", answer.clone(), clock.get(), &hooks(&stop))
+                };
                 let report = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
                     Ok(report) => report,
                     Err(cause) => match cause.downcast_ref::<&str>() {
@@ -3619,5 +3644,63 @@ mod tests {
         let range = std::env::var("MEMORIS_SYNC_SEEDS").unwrap_or("1000..6000".into());
         let (from, to) = range.split_once("..").unwrap();
         agree_on_all(from.parse().unwrap()..to.parse().unwrap());
+    }
+
+    /// 画面は、消えたと気づく前に、同期が外すと知っていなければならない。
+    #[test]
+    fn says_what_it_removes_before_it_does() {
+        let (server, a, b) = pair(&[("a.md", "a"), ("b.md", "b")]);
+        a.delete("a.md");
+        a.sync_all(&server);
+        let told = Mutex::new(Vec::new());
+        let removing = |file: &Path| {
+            let is_locked = WRITES.try_lock().is_err();
+            told.lock().unwrap().push((file.to_owned(), file.exists(), is_locked));
+        };
+        let hooks = Hooks { removing: &removing, ..hooks(&|| false) };
+        let report = sync(&b.places, &Remote::new(server), "競合", "daily", None, NOW, &hooks);
+        assert_eq!(*told.lock().unwrap(), [(b.at("a.md"), true, true)]);
+        assert_eq!(report.removed, [b.at("a.md")]);
+        assert!(!b.at("a.md").exists());
+    }
+
+    /// 書き方だけが変わった名前は、ディスクの上の、今の名前まで伝える。
+    #[test]
+    fn says_which_name_it_changed_and_what_it_wrote() {
+        let (server, a, b) = pair(&[("a.md", "a"), ("b.md", "b")]);
+        fs::rename(a.at("a.md"), a.at("A.md")).unwrap();
+        a.write("b.md", "b2");
+        a.sync_all(&server);
+        let told = Mutex::new(Vec::new());
+        let renamed = |old: &Path, new: &Path| told.lock().unwrap().push((old.to_owned(), new.to_owned()));
+        let hooks = Hooks { renamed: &renamed, ..hooks(&|| false) };
+        let report = sync(&b.places, &Remote::new(server), "競合", "daily", None, NOW, &hooks);
+        assert_eq!(*told.lock().unwrap(), [(b.at("a.md"), b.at("A.md"))]);
+        assert_eq!(b.files(), map(&[("A.md", "a"), ("b.md", "b2")]));
+        assert!(report.written.contains(&b.at("b.md")), "{:?}", report.written);
+    }
+
+    /// 前のフォルダから送った削除が、つなぎ直した後に届いても、新しいフォルダのメモは消えない。
+    #[test]
+    fn a_new_folder_is_safe_from_requests_of_the_old_one() {
+        let (server, a, _) = pair(&[("a.md", "a")]);
+        a.delete("a.md");
+        let hold = server.clone();
+        a.run(just_before(&server, Method::Delete, "a.md", move || hold.hold_next(1, 0)), None);
+        assert_eq!(server.body("a.md").as_deref(), Some(&b"a"[..]), "まだ届いていない");
+
+        let new = Device::with(&[("a.md", "a"), ("c.md", "c")]);
+        let places =
+            Places { folder: new.places.folder.clone(), record: a.places.record.clone(), ..new.places };
+        let new = Device { places, ..new };
+        assert_eq!(new.sync(&server).stopped, Some(Stopped::FolderChanged));
+        start_over(&new.places.record, &new.places.folder, SystemTime::now()).unwrap();
+        new.sync_all(&server);
+        assert_eq!(new.files(), map(&[("a.md", "a"), ("c.md", "c")]));
+        server.deliver_late();
+        assert!(server.body("a.md").is_none());
+        new.sync_all(&server);
+        assert_eq!(new.files(), map(&[("a.md", "a"), ("c.md", "c")]));
+        assert_eq!(server.body("a.md").as_deref(), Some(&b"a"[..]));
     }
 }

@@ -186,6 +186,28 @@ impl Record {
     }
 }
 
+/// 別のフォルダにつなぎ直すとき、`file` の記録を、`folder` の初めての同期のものにする。
+/// 前のフォルダから送った要求は、まだ届くことがあるので、その印だけは残す。同じフォルダの記録には触らない。
+pub fn start_over(file: &Path, folder: &Path, now: SystemTime) -> io::Result<()> {
+    let Some(old) = Record::load(file).filter(|record| record.folder != folder) else { return Ok(()) };
+    let mut doubts = old.doubts;
+    doubts.retain(|_, doubt| {
+        // 手元の中身と、変えかけたファイルのことは、前のフォルダの話
+        *doubt = Doubt {
+            sent: std::mem::take(&mut doubt.sent),
+            deletion: doubt.deletion.take(),
+            ..Doubt::default()
+        };
+        doubt.follow_clock(now);
+        // 送った中身も、ここにはない。届いたら、ほかの端末の変更のように扱う
+        doubt.sent.values_mut().chain(&mut doubt.deletion).for_each(|sending| sending.is_answered = true);
+        doubt.expire(now);
+        doubt.has_requests()
+    });
+    let (files, waiting) = (BTreeMap::new(), Vec::new());
+    Record { server: old.server, folder: folder.to_owned(), since: 0, files, waiting, doubts }.save(file)
+}
+
 fn read_entry(value: &Value) -> Option<Entry> {
     let (path, _, hash) = read_file(value)?;
     let stamp = match value.get("stamp")? {
@@ -497,5 +519,50 @@ mod tests {
         let error = Record { folder, ..record() }.save(&file).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn starting_over_keeps_only_requests_that_may_still_arrive() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sync.json");
+        let now = SystemTime::now();
+        start_over(&file, Path::new("/new"), now).unwrap();
+        assert!(!file.exists(), "記録がなければ、作らない");
+
+        let sending = |minutes: u64, is_answered| Sending {
+            at: now - Duration::from_secs(minutes * 60),
+            base: 3,
+            is_answered,
+        };
+        let sent = |hash: char, one| (hash.to_string().repeat(64), one);
+        let doubt = Doubt {
+            sent: [sent('a', sending(30, false)), sent('b', sending(32, false)), sent('c', sending(1, true))]
+                .into(),
+            deletion: Some(sending(5, false)),
+            is_edited: true,
+            change: Some(Change { hash: None, before: None }),
+        };
+        let old = Doubt { sent: [sent('d', sending(40, false))].into(), is_edited: true, ..Doubt::default() };
+        let before = Record { doubts: [("a.md".into(), doubt), ("b.md".into(), old)].into(), ..record() };
+        before.save(&file).unwrap();
+        start_over(&file, &before.folder, now).unwrap();
+        assert_eq!(Record::load(&file), Some(before.clone()), "同じフォルダなら、何もしない");
+
+        start_over(&file, Path::new("/new"), now).unwrap();
+        // 新しいフォルダの中身とは関係がないので、後で届いても、手元の文章を残す側にする
+        let kept = Doubt {
+            sent: [sent('a', sending(30, true)), sent('c', sending(1, true))].into(),
+            deletion: Some(sending(5, true)),
+            ..Doubt::default()
+        };
+        let want = Record {
+            server: before.server,
+            folder: "/new".into(),
+            since: 0,
+            files: BTreeMap::new(),
+            waiting: Vec::new(),
+            doubts: [("a.md".into(), kept)].into(),
+        };
+        assert_eq!(Record::load(&file), Some(want));
     }
 }
