@@ -17,10 +17,15 @@ export function call(path: string, init: RequestInit = {}, key: string | null = 
 
 export const file = (path: string) => `/v1/files/${path.split("/").map(encodeURIComponent).join("/")}`;
 
-export async function put(path: string, body: string | Uint8Array, base: number, hash?: string): Promise<Response> {
+export async function put(
+  path: string,
+  body: string | Uint8Array | ReadableStream,
+  base: number,
+  hash?: string,
+): Promise<Response> {
   return call(file(path), {
     method: "PUT",
-    headers: { "Memoris-Base": String(base), "Memoris-Hash": hash ?? (await sha256(body)) },
+    headers: { "Memoris-Base": String(base), "Memoris-Hash": hash ?? (await sha256(body as string | Uint8Array)) },
     body,
   });
 }

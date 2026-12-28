@@ -1,8 +1,9 @@
-import { reset, runInDurableObject } from "cloudflare:test";
+import { reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
+import worker from "../src/index";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_IMAGE_BYTES, MAX_IMAGES_TOTAL_BYTES } from "../src/store";
-import { call, del, file, notes, put, sha256, sql, text } from "./helpers";
+import { call, DAY, del, file, KEY, notes, put, sha256, sql, text } from "./helpers";
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -127,5 +128,114 @@ describe("画像", () => {
     await del("a.png", 1);
     await env.IMAGES.delete(await sha256("picture"));
     expect((await call("/v1/deleted/1")).status).toBe(404);
+  });
+
+  // Content-Length を付けない（chunked の）送り方
+  const chunked = (path: string, bytes: Uint8Array, hash: string) =>
+    put(path, new ReadableStream({ start: (c) => (c.enqueue(bytes), c.close()) }), 0, hash);
+
+  const blobs = () => sql("SELECT hash, size, stored FROM blobs ORDER BY size");
+
+  // テストの都合で、届く形を決めた要求を Worker に直接渡す
+  async function direct(body: string, bucket: Cloudflare.Env["IMAGES"] = env.IMAGES) {
+    const request = new Request(`https://example.com${file("a.png")}`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${KEY}`,
+        "Content-Length": String(body.length),
+        "Memoris-Base": "0",
+        "Memoris-Hash": await sha256(body),
+      },
+      body,
+    });
+    Object.defineProperty(request, "arrayBuffer", {
+      value: () => {
+        throw new Error("the picture was buffered");
+      },
+    });
+    return worker.fetch(request, { ...env, IMAGES: bucket });
+  }
+
+  it("画像は Worker で読み込まず、ハッシュも計算せずに R2 へ流す", async () => {
+    const digest = vi.spyOn(crypto.subtle, "digest");
+    const res = await direct("picture");
+    expect(res.status).toBe(200);
+    // 認証の 2 回と、テストが Memoris-Hash を作る 1 回だけ
+    expect(digest).toHaveBeenCalledTimes(3);
+    expect(await text(await call(file("a.png")))).toBe("picture");
+  });
+
+  it("中身の違い以外の R2 の失敗は、bad-hash にしない", async () => {
+    const broken = { put: () => Promise.reject(new Error("put: We encountered an internal error. (10001)")) };
+    await expect(direct("picture", broken as unknown as R2Bucket)).rejects.toThrow("10001");
+    expect(await (await call("/v1/changes")).json()).toMatchObject({ rows: [] });
+  });
+
+  it("違う hash の画像は 400 で、行を作らず、予約は片付けで消える", async () => {
+    const res = await put("a.png", "picture", 0, await sha256("other"));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "bad-hash" });
+    expect(res.headers.get("Memoris-Usage")).not.toBeNull();
+    expect(await (await call("/v1/changes")).json()).toMatchObject({ rows: [] });
+    expect(await keys()).toEqual([]);
+
+    await sql("UPDATE blobs SET added_at = added_at - ?", 2 * DAY);
+    expect(await runDurableObjectAlarm(notes())).toBe(true);
+    expect(await blobs()).toEqual([]);
+    expect(usage(await call("/v1/status"))[1]).toBe(0);
+  });
+
+  it("ある画像の hash で違う中身を送っても、前の画像も使用量も変わらない", async () => {
+    await put("a.png", "abc", 0);
+    const hash = await sha256("abc");
+    for (const [path, base] of [["a.png", 1], ["b.png", 0]] as const) {
+      const res = await put(path, "something longer", base, hash);
+      expect(res.status).toBe(400);
+      expect(usage(res)[1]).toBe(3);
+    }
+    expect(await blobs()).toEqual([{ hash, size: 3, stored: 1 }]);
+    expect(await text(await call(file("a.png")))).toBe("abc");
+    expect((await (await call("/v1/changes")).json<{ rows: unknown[] }>()).rows).toHaveLength(1);
+  });
+
+  it("形の違う Memoris-Hash は、予約する前に 400", async () => {
+    const hash = await sha256("picture");
+    for (const bad of ["", "abc", hash.toUpperCase(), `${hash}0`, "g".repeat(64)]) {
+      const res = await put("a.png", "picture", 0, bad);
+      expect([bad, res.status]).toEqual([bad, 400]);
+      expect(await res.json()).toEqual({ error: "bad-hash" });
+    }
+    expect(await blobs()).toEqual([]);
+  });
+
+  it("chunked の画像も入り、実際の大きさで数える", async () => {
+    const res = await chunked("a.png", new TextEncoder().encode("picture"), await sha256("picture"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ size: 7 });
+    expect(usage(res)[1]).toBe(7);
+    expect((await chunked("b.png", new Uint8Array(3), await sha256("x"))).status).toBe(400);
+  });
+
+  it("chunked でも 25,000,000 バイトを超えれば 413 で、予約しない", async () => {
+    const res = await chunked("a.png", new Uint8Array(MAX_IMAGE_BYTES + 1), "0".repeat(64));
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: "too-large" });
+    expect(await blobs()).toEqual([]);
+  });
+
+  it("空の画像は、大きさ 0 で入る", async () => {
+    const res = await put("a.png", "", 0);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ size: 0 });
+    expect(await text(await call(file("a.png")))).toBe("");
+    expect((await put("b.png", "", 0, await sha256("x"))).status).toBe(400);
+  });
+
+  it("拒まれた予約の小さい大きさで、後の PUT が上限を抜けない", async () => {
+    await fill(MAX_IMAGES_TOTAL_BYTES - 3);
+    expect((await put("a.png", "a", 0, await sha256("abcdef"))).status).toBe(400);
+    const res = await put("a.png", "abcdef", 0);
+    expect(res.status).toBe(507);
+    expect(usage(res)[1]).toBeLessThanOrEqual(MAX_IMAGES_TOTAL_BYTES);
   });
 });

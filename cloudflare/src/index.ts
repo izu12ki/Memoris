@@ -1,5 +1,5 @@
 import { imageType, kindOf, normalizePath } from "./path";
-import { MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Notes, type Usage, type Written } from "./store";
+import { MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Notes, sha256, type Usage, type Written } from "./store";
 
 export { Notes };
 
@@ -32,10 +32,6 @@ const failure = (error: keyof typeof STATUS, usage: Usage | null, row?: unknown)
 
 const written = (result: Written) =>
   "error" in result ? failure(result.error, result.usage, result.row) : json(result.row, result.usage);
-
-const sha256 = (data: BufferSource) => crypto.subtle.digest("SHA-256", data);
-
-const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 // 長さの違いも漏れないように、SHA-256 どうしを一定時間で比べる
 async function authorized(header: string | null, key: string): Promise<boolean> {
@@ -122,18 +118,35 @@ export default {
     if (request.method === "DELETE") return written(await notes.remove(path, base));
 
     const max = kind === "note" ? MAX_NOTE_BYTES : MAX_IMAGE_BYTES;
+    const length = request.headers.get("Content-Length");
     // 大きすぎるものは、読む前に断る
-    if (Number(request.headers.get("Content-Length")) > max) return failure("too-large", await notes.usage());
-    const body = await request.arrayBuffer();
-    if (body.byteLength > max) return failure("too-large", await notes.usage());
-    const hash = hex(await sha256(body));
-    if (request.headers.get("Memoris-Hash") !== hash) return failure("bad-hash", await notes.usage());
-    if (kind === "note") return written(await notes.put(path, kind, hash, base, body));
+    if (Number(length) > max) return failure("too-large", await notes.usage());
+    const hash = request.headers.get("Memoris-Hash") ?? "";
+
+    if (kind === "note") {
+      const body = await request.arrayBuffer();
+      if (body.byteLength > max) return failure("too-large", await notes.usage());
+      return written(await notes.put(path, kind, hash, base, body));
+    }
+
+    if (!/^[0-9a-f]{64}$/.test(hash)) return failure("bad-hash", await notes.usage());
+    // 画像はハッシュを計算せず、そのまま R2 に流して確かめてもらう。
+    // 長さの分からない送り方（chunked）は、大きさを知るために読み込む
+    const body = length === null ? await request.arrayBuffer() : request.body;
+    const size = body instanceof ArrayBuffer ? body.byteLength : Number(length);
+    if (size > max) return failure("too-large", await notes.usage());
 
     // 上限を確かめて場所を取り、R2 に置いてから、行を書く
-    const reserved = await notes.reserve(hash, body.byteLength);
+    const reserved = await notes.reserve(hash, size);
     if (reserved.error) return failure(reserved.error, reserved.usage);
-    await env.IMAGES.put(hash, body);
-    return written(await notes.putImage(path, hash, body.byteLength, base));
+    let stored: R2Object;
+    try {
+      stored = await env.IMAGES.put(hash, body, { sha256: hash });
+    } catch (e) {
+      // 10037 は BadDigest。残った予約は片付けで消える
+      if (e instanceof Error && e.message.includes("(10037)")) return failure("bad-hash", await notes.usage());
+      throw e;
+    }
+    return written(await notes.putImage(path, hash, stored.size, base));
   },
 } satisfies ExportedHandler<Cloudflare.Env>;

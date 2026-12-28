@@ -31,7 +31,7 @@ export type Usage = string;
 
 export type Written =
   | { row: Row; usage: Usage }
-  | { error: "stale" | "name-taken" | "not-found" | "full"; row?: Row; usage: Usage };
+  | { error: "bad-hash" | "stale" | "name-taken" | "not-found" | "full"; row?: Row; usage: Usage };
 
 export type Reserved = { usage: Usage; error?: "full" };
 
@@ -57,6 +57,10 @@ const R2_DELETE_KEYS = 1000;
 const UNUSED_BLOBS = `SELECT hash FROM blobs WHERE added_at <= ?
   AND NOT EXISTS (SELECT 1 FROM files WHERE files.hash = blobs.hash AND kind = 'image' AND deleted_at IS NULL)
   AND NOT EXISTS (SELECT 1 FROM deleted WHERE deleted.hash = blobs.hash AND kind = 'image')`;
+
+export const sha256 = (data: BufferSource) => crypto.subtle.digest("SHA-256", data);
+
+const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 // 大文字と小文字だけが違うパスは、同じ場所とみなす
 const keyOf = (path: string) => path.toLowerCase();
@@ -87,8 +91,14 @@ export class Notes extends DurableObject<Cloudflare.Env> {
       );
       -- メモの本文。削除では写さず、body_id を deleted に移すだけにする
       CREATE TABLE IF NOT EXISTS bodies (id INTEGER PRIMARY KEY, body BLOB NOT NULL);
-      -- R2 に置いた（置こうとしている）画像。R2 のキーは hash
-      CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, added_at INTEGER NOT NULL);
+      -- R2 に置いた（置こうとしている）画像。R2 のキーは hash。
+      -- stored は R2 が中身を確かめたもの。それまでの size は、送る側が言った大きさ
+      CREATE TABLE IF NOT EXISTS blobs (
+        hash TEXT PRIMARY KEY,
+        size INTEGER NOT NULL,
+        stored INTEGER NOT NULL DEFAULT 0,
+        added_at INTEGER NOT NULL
+      );
       -- 消した中身。削除 1 回で 1 行。同じ名前で作り直しても残る
       CREATE TABLE IF NOT EXISTS deleted (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -167,7 +177,10 @@ export class Notes extends DurableObject<Cloudflare.Env> {
     return { file, usage: this.usage() };
   }
 
-  put(path: string, kind: "note", hash: string, base: number, body: ArrayBuffer): Written {
+  /** 大きな本文のハッシュは Worker の CPU 時間（無料プランは 10 ms）に収まらないので、ここで確かめる */
+  async put(path: string, kind: "note", hash: string, base: number, body: ArrayBuffer): Promise<Written> {
+    // この await の間はほかの要求が入る。base の確認と書き込みは、この後にまとめて行う
+    if (hex(await sha256(body)) !== hash) return { error: "bad-hash", usage: this.usage() };
     return this.write(() =>
       this.save(path, kind, hash, body.byteLength, base, () =>
         this.sql.exec<{ id: number }>("INSERT INTO bodies (body) VALUES (?) RETURNING id", body).one().id,
@@ -180,12 +193,18 @@ export class Notes extends DurableObject<Cloudflare.Env> {
     // 消している最中の R2 に書くと、後から消されることがある
     while (this.deleting) await this.deleting;
     const result = this.write<object, "full">(() => {
-      const known = this.sql.exec("SELECT 1 FROM blobs WHERE hash = ?", hash).toArray().length > 0;
-      if (!known && this.imageBytes() + size > MAX_IMAGES_TOTAL_BYTES) return { error: "full" };
+      const known = this.sql
+        .exec<{ size: number; stored: number }>("SELECT size, stored FROM blobs WHERE hash = ?", hash)
+        .toArray()[0];
+      // 確かめた大きさは変えない。確かめる前は、大きいほうで場所を取る
+      const reserved = known?.stored ? known.size : Math.max(size, known?.size ?? 0);
+      const added = reserved - (known?.size ?? 0);
+      if (added > 0 && this.imageBytes() + added > MAX_IMAGES_TOTAL_BYTES) return { error: "full" };
       this.sql.exec(
-        "INSERT INTO blobs (hash, size, added_at) VALUES (?, ?, ?) ON CONFLICT (hash) DO UPDATE SET added_at = excluded.added_at",
+        `INSERT INTO blobs (hash, size, added_at) VALUES (?, ?, ?)
+         ON CONFLICT (hash) DO UPDATE SET size = excluded.size, added_at = excluded.added_at`,
         hash,
-        size,
+        reserved,
         Date.now(),
       );
       return {};
@@ -194,12 +213,13 @@ export class Notes extends DurableObject<Cloudflare.Env> {
     return result;
   }
 
-  /** R2 に置いた後に、行を書く */
+  /** R2 に置いた後に、行を書く。size は R2 が返した大きさ */
   async putImage(path: string, hash: string, size: number, base: number): Promise<Written> {
     const result = this.write(() => {
       // 予約から 1 日を超えると、片付けられていることがある。ない中身の行は作らない
       if (this.sql.exec("SELECT 1 FROM blobs WHERE hash = ?", hash).toArray().length === 0)
         throw new Error("the reserved picture is gone");
+      this.sql.exec("UPDATE blobs SET size = ?, stored = 1 WHERE hash = ?", size, hash);
       return this.save(path, "image", hash, size, base, () => null);
     });
     // 書き換えた前の画像や、拒んだ画像が残る
