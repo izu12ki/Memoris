@@ -2,7 +2,7 @@
 //! 鍵は curl の標準入力だけに渡し、引数、環境変数、ファイルには書かない。
 use super::{Method, Offline, Request, Response, Transport};
 use std::collections::hash_map::RandomState;
-use std::fs::{self, DirBuilder};
+use std::fs;
 use std::hash::BuildHasher as _;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -12,6 +12,22 @@ use std::process::{Command, Stdio};
 const MAX_REQUESTS: usize = 32;
 const MAX_BYTES: usize = 32_000_000;
 
+/// 答えの大きさの上限。いちばん大きい画像（25,000,000 バイト）より少し大きい。
+const MAX_ANSWER: u32 = 26_000_000;
+
+/// あきらめるまでの秒数。
+#[derive(Clone, Copy)]
+struct Limits {
+    /// 中身を運ばない要求の、全体。
+    short: u32,
+    /// ファイルの中身を運ぶ要求の、全体。
+    file: u32,
+    /// ファイルの中身が、ほとんど進まないまま待つ長さ。
+    stall: u32,
+}
+
+const LIMITS: Limits = Limits { short: 120, file: 1800, stall: 60 };
+
 // 鍵を表示してしまわないよう、Debug は付けない。
 pub struct Curl {
     url: String,
@@ -19,6 +35,7 @@ pub struct Curl {
     program: PathBuf,
     /// 作業用のフォルダを作る場所。
     temp: PathBuf,
+    limits: Limits,
 }
 
 impl Curl {
@@ -28,6 +45,7 @@ impl Curl {
             key: key.to_owned(),
             program: "curl".into(),
             temp: std::env::temp_dir(),
+            limits: LIMITS,
         }
     }
 
@@ -58,7 +76,8 @@ impl Curl {
         };
         let section = |(i, request): (usize, &Request)| {
             let mut lines = format!("url = {}\n{place}", quoted(&format!("{}{}", self.url, request.target)));
-            lines += "globoff\nconnect-timeout = 15\nmax-time = 120\n";
+            lines += &format!("globoff\nconnect-timeout = 15\nmax-filesize = {MAX_ANSWER}\n");
+            lines += &self.patience(request);
             lines += &header("Authorization", &format!("Bearer {}", self.key));
             // 100-continue を待たずに、すぐ送る
             lines += &header("Expect", "");
@@ -75,6 +94,21 @@ impl Curl {
             lines + &format!("write-out = \"{i} %{{http_code}} %{{exitcode}}\\n\"\n")
         };
         requests.iter().enumerate().map(section).collect::<Vec<_>>().join("next\n")
+    }
+
+    /// ファイルの中身は、遅くても進んでいる間は待つ。
+    fn patience(&self, request: &Request) -> String {
+        let Limits { short, file, stall } = self.limits;
+        let has_contents = match request.method {
+            Method::Get => request.target.starts_with("/v1/files/"),
+            Method::Put => true,
+            Method::Delete => false,
+        };
+        if has_contents {
+            format!("max-time = {file}\nspeed-limit = 1000\nspeed-time = {stall}\n")
+        } else {
+            format!("max-time = {short}\n")
+        }
     }
 
     /// 終わった要求ごとに「番号 状態 curl の終了コード」の 1 行を返させる。順は決まらない。
@@ -120,13 +154,13 @@ impl Folder {
         // 毎回変わる鍵で作った数なので、ほかから名前を当てられない。先に同じ名前があれば、作らずに失敗する
         let name = format!("memoris-sync-{:016x}", RandomState::new().hash_one(0));
         let folder = parent.join(name);
-        let mut builder = DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt as _;
-            builder.mode(0o700);
+            fs::DirBuilder::new().mode(0o700).create(&folder)?;
         }
-        builder.create(&folder)?;
+        #[cfg(not(unix))]
+        fs::create_dir(&folder)?;
         Ok(Folder(folder))
     }
 }
@@ -213,12 +247,14 @@ fn headers(head: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Remote;
+    use super::super::fake::PAGE_ROWS;
     use super::*;
     use std::io::{BufRead as _, BufReader, Read as _};
     use std::net::{TcpListener, TcpStream};
     use std::sync::{Arc, Mutex};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const KEY: &str = "test-key-0123456789abcdef0123456789";
 
@@ -439,6 +475,146 @@ mod tests {
             assert_eq!(s.header("Memoris-Base"), Some("7"));
             assert_eq!((s.header("Expect"), s.header("Transfer-Encoding")), (None, None));
         }
+    }
+
+    /// 要求の先頭だけを読み、残りの読み書きを `rest` に任せるサーバー。
+    fn raw(rest: impl Fn(&mut BufReader<TcpStream>) + Send + Sync + 'static) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let rest = Arc::new(rest);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let rest = rest.clone();
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.unwrap());
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                        line.clear();
+                    }
+                    rest(&mut reader);
+                });
+            }
+        });
+        url
+    }
+
+    /// 16 KB を、3 秒あまりかけて返す。
+    fn trickle(reader: &mut BufReader<TcpStream>) {
+        let stream = reader.get_mut();
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16000\r\n\r\n");
+        for _ in 0..8 {
+            thread::sleep(Duration::from_millis(400));
+            let _ = stream.write_all(&[b'x'; 2000]);
+        }
+    }
+
+    fn limited(url: &str, limits: Limits) -> (Curl, tempfile::TempDir) {
+        let (curl, temp) = curl(url, KEY);
+        (Curl { limits, ..curl }, temp)
+    }
+
+    #[test]
+    fn a_slow_download_gets_through() {
+        let (curl, _temp) = limited(&raw(trickle), Limits { short: 1, file: 30, stall: 2 });
+        assert!(bodies(curl.send(&[get("/v1/files/a.png")])) == [Some(vec![b'x'; 16_000])]);
+    }
+
+    #[test]
+    fn a_slow_upload_gets_through() {
+        const SIZE: usize = 8_000_000;
+        let url = raw(|reader| {
+            let mut part = vec![0; SIZE / 8];
+            for _ in 0..8 {
+                thread::sleep(Duration::from_millis(400));
+                reader.read_exact(&mut part).unwrap();
+            }
+            reader.get_mut().write_all(&reply("200 OK", b"stored")).unwrap();
+        });
+        let (curl, _temp) = limited(&url, Limits { short: 1, file: 30, stall: 2 });
+        assert_eq!(bodies(curl.send(&[put("/v1/files/a.png", vec![0; SIZE])])), [Some(b"stored".to_vec())]);
+    }
+
+    #[test]
+    fn a_stalled_file_is_given_up() {
+        let url = raw(|reader| {
+            let _ = reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16000\r\n\r\nxx");
+            thread::sleep(Duration::from_secs(20));
+        });
+        let (curl, _temp) = limited(&url, Limits { short: 30, file: 30, stall: 1 });
+        let start = Instant::now();
+        let files = [get("/v1/files/a.png"), put("/v1/files/b.png", b"b".to_vec())];
+        assert_eq!(bodies(curl.send(&files)), [None, None]);
+        assert!(start.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn every_request_has_a_total_limit() {
+        let delete = Request { method: Method::Delete, ..get("/v1/files/a.png") };
+        let requests = [get("/v1/status"), get("/v1/changes?since=0"), delete];
+        let (curl, _temp) = limited(&raw(trickle), Limits { short: 1, file: 30, stall: 30 });
+        assert_eq!(bodies(curl.send(&requests)), [None, None, None]);
+        let (curl, _temp) = limited(&raw(trickle), Limits { short: 30, file: 1, stall: 30 });
+        assert_eq!(bodies(curl.send(&[get("/v1/files/a.png")])), [None]);
+    }
+
+    #[test]
+    fn only_files_may_take_long() {
+        let curl = Curl::new("https://example.com", KEY);
+        let long = "max-time = 1800\nspeed-limit = 1000\nspeed-time = 60\n";
+        let delete = Request { method: Method::Delete, ..get("/v1/files/a.md") };
+        for (request, is_long) in [
+            (get("/v1/files/a.md"), true),
+            (put("/v1/files/a.md", Vec::new()), true),
+            (delete, false),
+            (get("/v1/status"), false),
+            (get("/v1/changes?since=1"), false),
+        ] {
+            let config = curl.config(&[request]);
+            assert!(config.contains("connect-timeout = 15\n"));
+            assert_eq!(config.contains(long), is_long, "{config}");
+            assert_eq!(
+                config.contains("max-time = 120\n") && !config.contains("speed"),
+                !is_long,
+                "{config}"
+            );
+        }
+    }
+
+    #[test]
+    fn stops_an_answer_larger_than_anything_we_store() {
+        let (url, _) = serve(|seen| match seen.line.split(' ').nth(1).unwrap() {
+            "/largest" => reply("200 OK", &vec![0; 25_000_000]),
+            "/over" => reply("200 OK", &vec![0; 27_000_000]),
+            // 長さを先に言わない
+            _ => {
+                let size = 27_000_000;
+                let head = format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{size:x}\r\n");
+                [head.as_bytes(), &vec![0; size], b"\r\n0\r\n\r\n"].concat()
+            }
+        });
+        let (curl, _temp) = curl(&url, KEY);
+        let sizes: Vec<_> = bodies(curl.send(&["/largest", "/over", "/chunked"].map(get)))
+            .into_iter()
+            .map(|body| body.map(|b| b.len()))
+            .collect();
+        assert_eq!(sizes, [Some(25_000_000), None, None]);
+    }
+
+    #[test]
+    fn a_full_page_of_long_paths_fits() {
+        // URL に入る、いちばん長いくらいのパス
+        let rows: Vec<_> = (1..=PAGE_ROWS)
+            .map(|seq| {
+                let (path, hash) = (format!("{seq:016000}.md"), "0".repeat(64));
+                format!(
+                    r#"{{"path":"{path}","seq":{seq},"hash":"{hash}","size":1,"kind":"note","deleted":false}}"#
+                )
+            })
+            .collect();
+        let page = format!(r#"{{"rows":[{}],"next":{PAGE_ROWS},"more":false}}"#, rows.join(","));
+        let (url, _) = serve(move |_| reply("200 OK", page.as_bytes()));
+        let (curl, _temp) = curl(&url, KEY);
+        assert_eq!(Remote::new(curl).changes(0).unwrap().0.len(), PAGE_ROWS);
     }
 
     #[test]

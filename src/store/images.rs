@@ -6,9 +6,12 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
+/// 表示でき、同期もする画像の拡張子。
+pub const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+
 /// 表示できる画像か。拡張子で決める。
 pub fn is_image(path: &Path) -> bool {
-    let known = |e: &OsStr| ["png", "jpg", "jpeg", "gif", "webp"].iter().any(|k| e.eq_ignore_ascii_case(k));
+    let known = |e: &OsStr| IMAGE_EXTENSIONS.iter().any(|k| e.eq_ignore_ascii_case(k));
     path.extension().is_some_and(known)
 }
 

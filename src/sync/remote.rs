@@ -1,6 +1,7 @@
 //! サーバーへの頼みごとと、その答えの読み取り。
 //! 答えは信用しない。届いた行のパスは `row` で確かめ、使えないものは外へ出さない。
 use super::{Method, Offline, Request, Response, Transport};
+use crate::store::IMAGE_EXTENSIONS;
 use rune_json::Value;
 use rune_sha::{hex_lower, sha256};
 use std::cell::Cell;
@@ -14,10 +15,10 @@ pub enum Kind {
 impl Kind {
     /// 拡張子で分ける。同期しないファイルなら None。
     pub fn of(path: &str) -> Option<Kind> {
-        match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        let extension = path.rsplit_once('.')?.1.to_ascii_lowercase();
+        match extension.as_str() {
             "md" => Some(Kind::Note),
-            "png" | "jpg" | "jpeg" | "gif" | "webp" => Some(Kind::Image),
-            _ => None,
+            other => IMAGE_EXTENSIONS.contains(&other).then_some(Kind::Image),
         }
     }
 }
@@ -86,17 +87,18 @@ impl<T: Transport> Remote<T> {
     }
 
     /// `since` より後に変わった行と、次に渡す `since`。
-    /// ここに書いてはいけないパス（`is_safe`）の行は入れない。
+    /// フォルダの外に出るパス（`is_safe`）の行は入れない。
     pub fn changes(&self, mut since: u64) -> Result<(Vec<Row>, u64), Failure> {
         let mut rows = Vec::new();
         loop {
             let reply = self.ask(format!("/v1/changes?since={since}"))?;
             let (page, next, more) = page(&reply.body).ok_or(Failure::Unexpected(reply.status))?;
-            // 進まない答えを、いつまでも読み続けない
-            if next < since || (more && next == since) {
+            // 続きがあるなら、次の位置は最後の行の seq。進まない答えを、いつまでも読み続けない
+            let goes_on = next > since && page.last().is_some_and(|row| row.seq == next);
+            if next < since || (more && !goes_on) {
                 return Err(Failure::Unexpected(reply.status));
             }
-            rows.extend(page.into_iter().filter(|row| is_safe(&row.path, cfg!(windows))));
+            rows.extend(page.into_iter().filter(|row| is_safe(&row.path)));
             since = next;
             if !more {
                 return Ok((rows, since));
@@ -208,19 +210,28 @@ fn target(path: &str) -> Option<String> {
     Some(target)
 }
 
-/// サーバーから届いたパスを、メモのフォルダの中に書いてよいか。サーバーの `normalizePath` と同じ決まり。
-fn is_safe(path: &str, windows: bool) -> bool {
-    let part_is_safe = |part: &str| {
-        // Windows では、: はドライブや別の中身を、NUL などは機器を指す
-        let device = || {
-            let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-            let numbered = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
-            matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-                || numbered.is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
-        };
-        !part.is_empty() && !part.starts_with('.') && !(windows && (part.contains(':') || device()))
+/// サーバーから届いたパスを、メモのフォルダの中に書いてよいか。どの OS でも、サーバーの `normalizePath` と同じ決まり。
+fn is_safe(path: &str) -> bool {
+    !path.contains(|c: char| c.is_control() || c == '\\')
+        && path.split('/').all(|part| !part.is_empty() && !part.starts_with('.'))
+}
+
+/// この OS のファイルに使える名前か。`windows` には `cfg!(windows)` を渡す。
+/// Windows の決まりは、使えない文字のほかに、機器を指す名前（NUL など）と、終わりの `.` と空白（消える）がある。
+/// `:` はドライブや別の中身を指す。Remote は確かめないので、読み書きや送信の前に呼ぶ。
+pub fn has_usable_name(path: &str, windows: bool) -> bool {
+    let is_device = |part: &str| {
+        let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+        let number = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || matches!(number, Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
     };
-    !path.contains(|c: char| c.is_control() || c == '\\') && path.split('/').all(part_is_safe)
+    !windows
+        || path.split('/').all(|part| {
+            !part.contains(['<', '>', ':', '"', '|', '?', '*'])
+                && !part.ends_with(['.', ' '])
+                && !is_device(part)
+        })
 }
 
 fn json(body: &[u8]) -> Option<Value> {
@@ -253,7 +264,7 @@ pub(super) fn is_hash(text: &str) -> bool {
 }
 
 fn safe_row(value: &Value) -> Option<Row> {
-    row(value).filter(|row| is_safe(&row.path, cfg!(windows)))
+    row(value).filter(|row| is_safe(&row.path))
 }
 
 fn failure(status: u16, body: &[u8]) -> Failure {
@@ -448,6 +459,10 @@ mod tests {
             r#"{"rows":[],"next":3,"more":true}"#.into(),
             r#"{"rows":[],"next":2,"more":true}"#.into(),
             r#"{"rows":[],"next":2,"more":false}"#.into(),
+            // 続きがあるなら、次の位置は最後の行の seq
+            r#"{"rows":[],"next":9,"more":true}"#.into(),
+            format!(r#"{{"rows":[{good}],"next":9,"more":true}}"#),
+            format!(r#"{{"rows":[{good},{}],"next":4,"more":true}}"#, json_row("b.md", 5)),
         ] {
             let (remote, transport) = canned(vec![api(200, &body)]);
             assert_eq!(remote.changes(3), Err(Failure::Unexpected(200)), "{body:.80}");
@@ -490,14 +505,53 @@ mod tests {
         }
     }
 
+    /// Windows で使えない名前。ほかの OS では使える。
+    const NOT_ON_WINDOWS: [&str; 18] = [
+        "C:a.md",
+        "C:/a.md",
+        "a.md:b.md",
+        "a<b.md",
+        "a>b.md",
+        "a\"b.md",
+        "a|b.md",
+        "a?.md",
+        "a*.md",
+        "x/NUL.md",
+        "nul/a.md",
+        "con.md",
+        "com1.a.md",
+        "LPT9 .md",
+        "COM¹.md",
+        "CONIN$.md",
+        "dir./a.md",
+        "dir /a.md",
+    ];
+
     #[test]
-    fn windows_has_more_names_that_leave_the_folder() {
-        for path in ["C:a.md", "C:/a.md", "a.md:b.md", "x/NUL.md", "con.md", "com1.a.md", "LPT9 .md"] {
-            assert!(is_safe(path, false), "{path}");
-            assert!(!is_safe(path, true), "{path}");
+    fn knows_the_names_windows_cannot_use() {
+        for path in NOT_ON_WINDOWS.into_iter().chain(["a.md.", "a.md "]) {
+            assert!(has_usable_name(path, false), "{path}");
+            assert!(!has_usable_name(path, true), "{path}");
         }
-        for path in ["a.md", "daily/が メモ.md", "console.md", "com.md", "com10.md"] {
-            assert!(is_safe(path, true), "{path}");
+        for path in ["a.md", "daily/が メモ.md", "console.md", "com.md", "com10.md", "a.nul.md", " a. b.md"]
+        {
+            assert!(has_usable_name(path, true), "{path}");
+        }
+    }
+
+    /// 数えて知らせられるよう、Remote は隠さない。
+    #[test]
+    fn passes_on_names_that_only_windows_cannot_use() {
+        let rows: Vec<_> = NOT_ON_WINDOWS.iter().map(|path| json_row(path, 4)).collect();
+        let (remote, _) =
+            canned(vec![api(200, &format!(r#"{{"rows":[{}],"next":4,"more":false}}"#, rows.join(",")))]);
+        assert_eq!(remote.changes(0).unwrap().0.len(), NOT_ON_WINDOWS.len());
+    }
+
+    #[test]
+    fn syncs_the_same_pictures_the_editor_shows() {
+        for name in ["a.png", "a.JPG", "a.jpeg", "a.gif", "a.webp", "a.svg", "a.bmp", "a.md", "png"] {
+            assert_eq!(Kind::of(name) == Some(Kind::Image), crate::store::is_image(name.as_ref()), "{name}");
         }
     }
 

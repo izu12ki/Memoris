@@ -6,7 +6,7 @@ pub mod fake;
 pub mod remote;
 
 pub use curl::Curl;
-pub use remote::{Failure, Kind, Remote, Row, Upload, Usage};
+pub use remote::{Failure, Kind, Remote, Row, Upload, Usage, has_usable_name};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
