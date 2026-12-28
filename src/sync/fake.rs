@@ -4,6 +4,7 @@ use super::{Kind, Method, Offline, Request, Response, Row, Transport};
 use rune_json::{Value, json};
 use rune_sha::{hex_lower, sha256};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const MAX_NOTE_BYTES: u64 = 4_000_000;
@@ -12,12 +13,23 @@ pub const MAX_IMAGES_TOTAL_BYTES: u64 = 9_500_000_000;
 pub const PAGE_ROWS: usize = 500;
 
 /// `Clone` は同じサーバーを指す。
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct FakeServer(Arc<Mutex<State>>);
+
+impl Default for FakeServer {
+    /// 新しい、空のサーバー。ID は 1 つずつ違う。
+    fn default() -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(1);
+        let id = format!("fake-{}", COUNT.fetch_add(1, Ordering::Relaxed));
+        Self(Arc::new(Mutex::new(State { id, ..State::default() })))
+    }
+}
 
 #[derive(Default)]
 struct State {
+    id: String,
     fail: usize,
+    lose: usize,
     seq: u64,
     /// 鍵は、大文字と小文字をそろえたパス。
     files: HashMap<String, File>,
@@ -38,6 +50,11 @@ impl FakeServer {
     /// 次の `n` 件の要求を、届かなかったことにする。
     pub fn fail_next(&self, n: usize) {
         self.state().fail = n;
+    }
+
+    /// 次の `n` 件の要求を行ってから、答えだけを届かなかったことにする。
+    pub fn lose_next_reply(&self, n: usize) {
+        self.state().lose = n;
     }
 
     /// 消した印も入れた、すべての行。`seq` の順。
@@ -63,7 +80,12 @@ impl Transport for FakeServer {
                 state.fail -= 1;
                 return Err(Offline);
             }
-            Ok(state.answer(request))
+            let reply = state.answer(request);
+            if state.lose > 0 {
+                state.lose -= 1;
+                return Err(Offline);
+            }
+            Ok(reply)
         };
         requests.iter().map(&mut answer).collect()
     }
@@ -74,7 +96,7 @@ impl State {
         let (path, query) = request.target.split_once('?').unwrap_or((&request.target, ""));
         let mut headers = vec![("Memoris-Api".to_owned(), "1".to_owned())];
         let result = match (request.method, path) {
-            (Method::Get, "/v1/status") => Ok(text(&json!({ "server": "fake", "api": 1 }))),
+            (Method::Get, "/v1/status") => Ok(text(&json!({ "server": (self.id.as_str()), "api": 1 }))),
             (Method::Get, "/v1/changes") => {
                 Ok(self.changes(query.strip_prefix("since=").and_then(|n| n.parse().ok()).unwrap_or(0)))
             }
@@ -317,6 +339,37 @@ mod tests {
         assert_eq!(server.rows(), [answers[1].clone().unwrap()]);
         assert_eq!((server.body("a.md"), server.body("b.md")), (None, Some(b"b".to_vec())));
         assert!(remote.put(vec![upload("a.md", b"a")])[0].is_ok());
+    }
+
+    #[test]
+    fn a_lost_reply_still_changes_the_server() {
+        let server = FakeServer::default();
+        let remote = Remote::new(server.clone());
+        server.lose_next_reply(1);
+        let answers = remote.put(vec![upload("a.md", b"a"), upload("b.md", b"b")]);
+        assert_eq!(answers[0], Err(Failure::Offline));
+        assert_eq!(answers[1].as_ref().unwrap().seq, 2);
+        assert_eq!(server.body("a.md"), Some(b"a".to_vec()));
+        // 送り直しても、増えない
+        assert_eq!(remote.put(vec![upload("a.md", b"a")])[0].as_ref().unwrap().seq, 1);
+        server.lose_next_reply(1);
+        assert_eq!(remote.delete(&[("a.md".into(), 1)]), [Err(Failure::Offline)]);
+        assert!(server.rows()[1].deleted);
+
+        // 届かない要求は、答えを失う数に入らない
+        server.fail_next(1);
+        server.lose_next_reply(1);
+        let answers = remote.put(vec![upload("c.md", b"c"), upload("d.md", b"d"), upload("e.md", b"e")]);
+        assert_eq!(answers.iter().map(Result::is_ok).collect::<Vec<_>>(), [false, false, true]);
+        assert_eq!((server.body("c.md"), server.body("d.md")), (None, Some(b"d".to_vec())));
+    }
+
+    #[test]
+    fn every_new_server_has_its_own_id() {
+        let server = FakeServer::default();
+        let id = |server: &FakeServer| Remote::new(server.clone()).status().unwrap();
+        assert_eq!(id(&server), id(&server.clone()));
+        assert_ne!(id(&server), id(&FakeServer::default()));
     }
 
     #[test]
