@@ -218,23 +218,39 @@ fn load_in(store: &impl Store, config_dir: &Path) -> io::Result<Option<String>> 
 
 fn forget_in(store: &impl Store, config_dir: &Path) -> io::Result<()> {
     // 先に印を書く。平文の鍵はなくなり、この後どこで失敗しても鍵は使われない
-    let marked = write_file(config_dir, FORGOTTEN);
+    let marked = mark_forgotten(config_dir);
     match store.delete(&account_name(config_dir)) {
+        // 保管場所から消せたので、印が書けなかったとしても、残るものはない
         Ok(_) => {
             remove(config_dir, IN_STORE)?;
             remove_key_files(config_dir)
         }
-        Err(e) => {
-            // 印を書けなければ、せめて平文の鍵を消す
-            marked.or_else(|failed| remove_key_files(config_dir).and(Err(failed)))?;
-            // 保管場所を一度も使っていなければ、残っているものはない
-            if e == CredentialError::Unsupported && !config_dir.join(IN_STORE).exists() {
-                Ok(())
-            } else {
-                Err(error(e))
-            }
-        }
+        // 保管場所を一度も使っていないので、残るのはファイルだけ
+        Err(CredentialError::Unsupported) if !config_dir.join(IN_STORE).exists() => marked,
+        Err(e) => Err(error(e)),
     }
+}
+
+/// 消した印を書く。書けなければ、`sync-key` を空にする。`load_key` は空のファイルをエラーにする。
+fn mark_forgotten(config_dir: &Path) -> io::Result<()> {
+    // 前の印は、書き直さない。書き直しに失敗して、なくさないため
+    if fs::read_to_string(config_dir.join(FILE)).is_ok_and(|text| text.trim() == FORGOTTEN) {
+        return remove(config_dir, TEMPORARY);
+    }
+    write_file(config_dir, FORGOTTEN).inspect_err(|_| {
+        // 空にもできなければ、これ以上できることはない
+        let _ = empty_file(config_dir);
+    })
+}
+
+/// 中身を書かないので、空き容量がなくてもできる。
+fn empty_file(config_dir: &Path) -> io::Result<()> {
+    let file = config_dir.join(FILE);
+    // リンクは、先を空にせず、置き換える
+    if fs::symlink_metadata(&file).is_ok_and(|found| found.is_symlink()) {
+        fs::remove_file(&file)?;
+    }
+    private_options().create(true).truncate(true).open(file).map(drop)
 }
 
 fn error(e: CredentialError) -> io::Error {
@@ -260,6 +276,18 @@ fn remove_key_files(config_dir: &Path) -> io::Result<()> {
     remove(config_dir, FILE)
 }
 
+/// 書くためのファイルの開き方。新しく作るときは、本人だけが読めるようにする。
+fn private_options() -> fs::OpenOptions {
+    let mut options = fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options
+}
+
 /// 本人だけが読めるファイルを新しく作ってから、名前を変える。前のファイルの権限は引き継がない。
 /// Windows では権限を指定せず、設定のフォルダ（利用者ごとの場所）の権限に任せる。
 fn write_file(config_dir: &Path, text: &str) -> io::Result<()> {
@@ -267,15 +295,8 @@ fn write_file(config_dir: &Path, text: &str) -> io::Result<()> {
     // 残っていたものは消して、作り直す。`create_new` は、同じ名前のリンクをたどらない
     remove(config_dir, TEMPORARY)?;
     let tmp = config_dir.join(TEMPORARY);
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
-    let written = file.write_all(text.as_bytes()).and_then(|()| wait_for_disk(&file));
+    let mut file = private_options().create_new(true).open(&tmp)?;
+    let written = put(&mut file, text.as_bytes()).and_then(|()| wait_for_disk(&file));
     drop(file);
     let written = written.and_then(|()| fs::rename(&tmp, config_dir.join(FILE)));
     if written.is_err() {
@@ -284,11 +305,33 @@ fn write_file(config_dir: &Path, text: &str) -> io::Result<()> {
     written
 }
 
+/// テストでは、空き容量がないときのように失敗させられる。
+fn put(file: &mut fs::File, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    if tests::DISK_FULL.get() {
+        return Err(ErrorKind::StorageFull.into());
+    }
+    file.write_all(bytes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::collections::HashSet;
     use std::fs;
+
+    thread_local! {
+        /// このテストのスレッドでは、ファイルに中身を書けない。作ること、空にすること、消すことはできる。
+        pub(super) static DISK_FULL: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn on_a_full_disk<T>(full: bool, call: impl FnOnce() -> T) -> T {
+        DISK_FULL.set(full);
+        let result = call();
+        DISK_FULL.set(false);
+        result
+    }
 
     const OLD: &str = "0000000000000000000000000000000000000000000000000000000000000000";
     const NEW: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -616,6 +659,60 @@ mod tests {
         assert!(load_in(&failed, dir.path()).is_err());
     }
 
+    /// 印を書けなくても、平文の鍵は残さず、後で鍵が戻らない。
+    #[test]
+    fn a_marker_that_cannot_be_written_does_not_bring_the_key_back() {
+        let [unsupported, failed] = unusable();
+        for error in [unsupported, failed, CredentialError::Denied] {
+            // 前の手順: 一度忘れて印がある、鍵は保管場所だけ、平文のファイルにもある
+            for before in ["marker", "store", "file"] {
+                let (store, dir) = (Stand::new(), tempfile::tempdir().unwrap());
+                let file = dir.path().join("sync-key");
+                save_in(&store, dir.path(), OLD).unwrap();
+                let failing = store.failing(error.clone());
+                match before {
+                    "file" => fs::write(&file, OLD).unwrap(),
+                    "marker" => assert!(forget_in(&failing, dir.path()).is_err()),
+                    _ => {}
+                }
+                let failed = on_a_full_disk(true, || forget_in(&failing, dir.path()));
+                assert!(failed.is_err(), "{before} {error}");
+                for seen in states() {
+                    let read = load_in(&Stand { fails: seen, ..store.clone() }, dir.path());
+                    assert!(!matches!(read, Ok(Some(_))), "{before} {error}");
+                }
+                let left = fs::read_to_string(&file).unwrap();
+                assert_eq!(left, if before == "marker" { "forgotten" } else { "" }, "{before} {error}");
+                // 新しい鍵は、印や空のファイルより優先する
+                save_in(&store, dir.path(), NEW).unwrap();
+                assert_eq!(loaded(&store, dir.path()).as_deref(), Some(NEW));
+            }
+        }
+    }
+
+    /// 保管場所から消せたら、印を書けなくても、何も残らない。
+    #[test]
+    fn a_marker_is_not_needed_once_the_store_has_deleted_the_key() {
+        let (store, dir) = (Stand::new(), tempfile::tempdir().unwrap());
+        save_in(&store, dir.path(), OLD).unwrap();
+        on_a_full_disk(true, || forget_in(&store, dir.path())).unwrap();
+        assert!(store.read(&account_name(dir.path())).unwrap().is_none());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_not_emptied_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other");
+        fs::write(&other, "mine").unwrap();
+        std::os::unix::fs::symlink(&other, dir.path().join("sync-key")).unwrap();
+        let store = Stand::new().failing(CredentialError::Denied);
+        assert!(on_a_full_disk(true, || forget_in(&store, dir.path())).is_err());
+        assert_eq!(fs::read_to_string(&other).unwrap(), "mine");
+        assert_eq!(load_in(&store, dir.path()).unwrap_err().kind(), ErrorKind::InvalidData);
+    }
+
     /// 保管場所が、動く、使えない、失敗する、断る。
     fn states() -> [Option<CredentialError>; 4] {
         let [unsupported, failed] = unusable();
@@ -623,22 +720,25 @@ mod tests {
     }
 
     /// `path` の順に保存と削除をして、最後の手順の後を確かめる。返すのは、後の様子。
-    /// 手順は 8 通りで、保存か削除か（2）と、そのときの保管場所の状態（4）。
+    /// 手順は 16 通りで、保存か削除か（2）と、そのときの保管場所の状態（4）と、印や鍵を書けるか（2）。
     fn replay(dir: &Path, path: &[usize]) -> [Option<&'static str>; 3] {
         let store = Stand::new();
         let mut current = None;
         for (step, &choice) in path.iter().enumerate() {
             let state = states()[choice % 4].clone();
             let now = Stand { fails: state.clone(), ..store.clone() };
-            if choice < 4 {
+            let full = choice >= 8;
+            if choice % 8 < 4 {
                 let key = format!("{step:064x}");
-                let saved = save_in(&now, dir, &key);
-                assert_eq!(saved.is_ok(), state != Some(CredentialError::Denied), "{path:?}");
+                let saved = on_a_full_disk(full, || save_in(&now, dir, &key));
+                // 書けないときは、保管場所に書けた場合だけ成功する
+                let expected = state.is_none() || (!full && state != Some(CredentialError::Denied));
+                assert_eq!(saved.is_ok(), expected, "{path:?}");
                 if saved.is_ok() {
                     current = Some(key);
                 }
             } else {
-                let forgotten = forget_in(&now, dir);
+                let forgotten = on_a_full_disk(full, || forget_in(&now, dir));
                 current = None;
                 let left = store.read(&account_name(dir)).unwrap().is_some();
                 match state {
@@ -653,13 +753,17 @@ mod tests {
             if let Ok(Some(key)) = &read {
                 assert_eq!(Some(key), current.as_ref(), "{path:?} → {seen:?}");
             }
-            if seen.is_none() {
+            // 空のファイルは、忘れたのに印を書けなかった跡
+            if fs::read_to_string(dir.join(FILE)).is_ok_and(|text| text.is_empty()) {
+                assert!(current.is_none() && read.is_err(), "{path:?} → {seen:?}");
+            } else if seen.is_none() {
                 assert_eq!(read.unwrap(), current, "{path:?}");
             }
         }
         // 鍵の値は、今のものか、古いものかだけを区別する
         let kind = |text: String| match Some(&text) {
             _ if text == FORGOTTEN => "forgotten",
+            _ if text.is_empty() => "empty",
             key if key == current.as_ref() => "current",
             _ => "old",
         };
@@ -678,7 +782,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (mut known, mut paths, mut count) = (HashSet::new(), vec![Vec::new()], 0);
         while let Some(path) = paths.pop() {
-            for choice in 0..8 {
+            for choice in 0..16 {
                 let mut next: Vec<usize> = path.clone();
                 next.push(choice);
                 count += 1;
