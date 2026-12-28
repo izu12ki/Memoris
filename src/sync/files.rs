@@ -159,6 +159,15 @@ pub fn removed_path(removed: &Path, path: &str, now: DateTime) -> io::Result<Pat
     unreachable!()
 }
 
+/// リンクをたどった本当の場所で、`file` が `folder` の中にあるか、同じか。`file` は、まだなくてもよい。
+pub fn is_inside(file: &Path, folder: &Path) -> bool {
+    let real = |path: &Path| {
+        let found = path.ancestors().find_map(|at| Some((fs::canonicalize(at).ok()?, at)));
+        found.map_or_else(|| path.to_owned(), |(real, at)| real.join(path.strip_prefix(at).unwrap_or(at)))
+    };
+    real(file).starts_with(real(folder))
+}
+
 /// 名前に付けた日時。同期が付けた形の名前でなければ None。ファイルの更新日時は、メモを書いた時刻なので使わない。
 fn removed_at(name: &str) -> Option<DateTime> {
     let (stem, _) = name.rsplit_once('.')?;

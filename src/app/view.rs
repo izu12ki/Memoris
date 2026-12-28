@@ -24,6 +24,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(notice) = &s.notice {
         right = right.child(banner(s, notice, dark));
     }
+    if let Some(count) = s.syncing.question() {
+        right = right.child(many_gone(s, count, dark));
+    }
     let mut root = row().w_full().h_full().fill(t.bg);
     if side {
         root = root.child(sidebar(s, cx.titlebar_inset(), dark));
@@ -151,7 +154,7 @@ fn welcome(s: &State, dark: bool) -> El {
 }
 
 fn banner(s: &State, notice: &Notice, dark: bool) -> El {
-    let (t, w) = (tok::theme(dark), s.words());
+    let w = s.words();
     let with = |message: &str, detail: &str| format!("{message}（{detail}）");
     let message = match notice {
         Notice::SaveFailed(e) => with(w.save_failed, e),
@@ -166,25 +169,25 @@ fn banner(s: &State, notice: &Notice, dark: bool) -> El {
         Notice::ImageFailed(e) => with(w.image_failed, e),
         Notice::ImageNotCopied(e) => with(w.image_not_copied, e),
         Notice::RemovedElsewhere => w.removed_elsewhere.to_owned(),
-        Notice::ManyGone(count) => w.many_gone.replace("{n}", &count.to_string()),
         Notice::KeyNotForgotten(e) => with(w.key_not_forgotten, e),
+        Notice::NotDisconnected { url, key } => {
+            format!("{} {}", with(w.config_not_saved, url), with(w.key_not_forgotten, key))
+        }
     };
-    let line = row()
-        .w_full()
-        .gap(12.0)
-        .center_y()
-        .child(text(message).font(type_::LABEL).color(t.text).wrap().grow(1.0).min_w(0.0))
-        .child(button("notice-close", w.close, false, dark).on_press(State::dismiss));
-    let mut banner = col().key("notice").role("alert").w_full().px(48.0).py(8.0).gap(8.0).fill(t.press);
-    banner = banner.child(line);
-    if matches!(notice, Notice::ManyGone(_)) {
-        banner = banner.child(many_gone_answers(s, dark));
-    }
-    banner
+    let close = button("notice-close", w.close, false, dark).on_press(State::dismiss);
+    strip("notice", message, close, dark)
 }
 
-/// 消えたメモをどうするかを選ぶボタン。
-fn many_gone_answers(s: &State, dark: bool) -> El {
+/// 本文の上に出す、閉じられる 1 行。
+fn strip(key: &'static str, message: String, close: El, dark: bool) -> El {
+    let t = tok::theme(dark);
+    let message = text(message).font(type_::LABEL).color(t.text).wrap().grow(1.0).min_w(0.0);
+    let line = row().w_full().gap(12.0).center_y().child(message).child(close);
+    col().key(key).role("alert").w_full().px(48.0).py(8.0).gap(8.0).fill(t.press).child(line)
+}
+
+/// 消えたメモをどうするかの問い。ほかの知らせとは別に出すので、互いに隠さない。
+fn many_gone(s: &State, count: usize, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
     let choice = |key: &'static str, label: &str, answer: Answer| {
         button(key, label, false, dark)
@@ -194,10 +197,12 @@ fn many_gone_answers(s: &State, dark: bool) -> El {
     };
     // 尋ねたときのものだけを渡す。その後に消えたものは、もう一度尋ねる。
     let delete = Answer::DeleteEverywhere(s.syncing.gone.clone());
-    row()
+    let answers = row()
         .w_full()
         .flex_wrap()
         .gap(10.0)
         .child(choice("restore-from-server", w.restore_from_server, Answer::RestoreFromServer))
-        .child(choice("delete-everywhere", w.delete_everywhere, delete))
+        .child(choice("delete-everywhere", w.delete_everywhere, delete));
+    let close = button("many-gone-close", w.close, false, dark).on_press(State::close_question);
+    strip("many-gone", w.many_gone.replace("{n}", &count.to_string()), close, dark).child(answers)
 }

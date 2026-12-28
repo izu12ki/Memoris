@@ -5,6 +5,7 @@ use super::install;
 use super::keys::{self, Command};
 use super::sidebar::button;
 use super::state::{Notice, State};
+use super::sync::Window;
 use super::update::{REPOSITORY, Status, VERSION};
 use crate::i18n::Lang;
 use crate::store::{Config, FONT_SIZES, INDENT_WIDTHS, Scheme};
@@ -44,7 +45,9 @@ impl State {
             // 手前に出した本体の窓に隠れないようにする。
             .options(WindowOptions::default().always_on_top(self.config.float_on_top))
             .min_size((520.0, 360.0))
-            .on_key(on_key);
+            .on_key(on_key)
+            .on_focus(|s: &mut State, focused, _| s.sync_focus(Window::Settings, focused))
+            .on_close(|s: &mut State, _| s.sync_focus(Window::Settings, false));
         self.settings = Some(tx.open_shared_window(spec));
     }
 

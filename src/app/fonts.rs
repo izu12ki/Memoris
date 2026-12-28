@@ -54,6 +54,10 @@ pub struct FontPage {
 }
 
 impl FontPage {
+    pub(super) fn is_composing(&self) -> bool {
+        self.query.is_composing()
+    }
+
     fn look(&mut self) {
         let query = self.query.text.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();

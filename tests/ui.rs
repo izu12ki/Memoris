@@ -3347,6 +3347,8 @@ struct Road {
     is_waiting: bool,
     /// やめろと言われても、待ち続ける。
     is_deaf: bool,
+    /// 要求のたびに、スレッドごと終わってしまう。
+    is_deadly: bool,
     /// サーバーの代わりに、いつもこの状態で答える。
     status: Option<u16>,
     /// 通信を始めた回数。同期の 1 回と、つなぐときの 1 回ごとに増える。
@@ -3389,6 +3391,9 @@ impl Transport for Line {
                 drop(road);
                 thread::sleep(Duration::from_millis(1));
             }
+            if cloud.road().is_deadly {
+                std::panic::resume_unwind(Box::new("スレッドの終わり"));
+            }
             match cloud.road().status {
                 Some(0) => Err(Offline),
                 Some(429) => Ok(Response { status: 429, headers: vec![], body: vec![] }),
@@ -3422,6 +3427,7 @@ impl Cloud {
             shut: None,
             is_waiting: false,
             is_deaf: false,
+            is_deadly: false,
             status: None,
             rounds: 0,
             ended: 0,
@@ -4155,7 +4161,7 @@ fn all_gone(cloud: &Cloud) -> Ui {
     }
     ui.sync_now();
     assert_eq!(ui.phase(), &Phase::Stopped(Stopped::ManyGone(3)));
-    assert_eq!(ui.rt.state.notice, Some(Notice::ManyGone(3)));
+    assert_eq!(ui.rt.state.syncing.question(), Some(3));
     assert!(ui.shown().contains("3 件") && cloud.text("b.md").is_some());
     ui
 }
@@ -4164,8 +4170,6 @@ fn all_gone(cloud: &Cloud) -> Ui {
 fn many_missing_notes_are_deleted_or_restored_as_chosen() {
     let cloud = Cloud::new();
     let mut ui = all_gone(&cloud);
-    ui.rt.state.check_disk();
-    assert_eq!(ui.rt.state.notice, Some(Notice::ManyGone(3)), "開いているメモのことより大事");
     ui.wait(400.0);
     assert_eq!(cloud.server.rows().iter().filter(|row| row.deleted).count(), 0);
     ui.click("restore-from-server");
@@ -4203,7 +4207,7 @@ fn leaving_while_asked_about_missing_notes_keeps_the_open_one() {
     let mut ui = all_gone(&cloud);
     ui.command('n');
     assert_eq!(ui.on_disk(), "t");
-    assert_eq!(ui.rt.state.notice, Some(Notice::ManyGone(3)));
+    assert_eq!(ui.rt.state.syncing.question(), Some(3));
 }
 
 #[test]
@@ -4214,10 +4218,11 @@ fn the_question_about_missing_notes_fits_in_the_smallest_window() {
         let mut ui = Ui::sized(dir, language.code(), (420.0, 360.0));
         ui.rt.update(|s, _| {
             s.toggle_sidebar();
-            s.notice = Some(Notice::ManyGone(1234));
+            s.syncing.phase = Phase::Stopped(Stopped::ManyGone(1234));
+            s.ask_many_gone();
         });
         ui.rt.frame(0.0);
-        for button in ["restore-from-server", "delete-everywhere", "notice-close"] {
+        for button in ["restore-from-server", "delete-everywhere", "many-gone-close"] {
             let r = ui.rect(button);
             assert!(r[0] >= 0.0 && r[0] + r[2] <= 420.0, "{language:?} {button} {r:?}");
         }
@@ -4277,4 +4282,353 @@ fn quitting_waits_two_seconds_at_most() {
         assert_eq!(ui.on_disk(), "ab");
         cloud.road().is_deaf = false;
     }
+}
+
+/// すべてのメモが消え、送った削除がサーバーに届くまで、端末の側の様子を `now` で変えられるところ。
+fn delete_everywhere(cloud: &Cloud, ui: &mut Ui) {
+    ui.click("delete-everywhere");
+    ui.finish_round();
+    assert_eq!((ui.phase(), cloud.text("t.md")), (&Phase::Ready, None));
+}
+
+/// 開いているメモも含めて、すべての端末から消すと答えた。離れても、作り直さない。
+#[test]
+fn the_open_note_deleted_everywhere_does_not_come_back() {
+    type Leave = fn(&mut Ui);
+    let ways: [(&str, Leave); 4] = [
+        ("new", |ui| ui.command('n')),
+        ("save", |ui| ui.command('s')),
+        ("close", |ui| _ = ui.rt.request_close()),
+        ("quit", |ui| _ = ui.rt.request_quit(rune::QuitReason::User)),
+    ];
+    for (name, leave) in ways {
+        for is_early in [false, true] {
+            let cloud = Cloud::new();
+            let mut ui = all_gone(&cloud);
+            if is_early {
+                // 削除を送り終える前に離れる
+                cloud.shut(Some(Method::Delete));
+                ui.click("delete-everywhere");
+                wait_for("削除", || cloud.road().is_waiting);
+            } else {
+                delete_everywhere(&cloud, &mut ui);
+                ui.rt.state.check_disk();
+                assert_eq!((ui.text(), &ui.rt.state.notice), ("t", &None), "本文は出したまま");
+            }
+            leave(&mut ui);
+            cloud.open();
+            ui.wait(1.0);
+            assert!(!ui.note().exists(), "{name} {is_early}");
+            drop(ui.rt);
+            wait_for("通信の終わり", || cloud.is_idle());
+            assert_eq!(cloud.text("t.md"), None, "{name} {is_early}");
+        }
+    }
+
+    // 書きかけがあれば、ふつうの編集。答えた後に書いたときも同じ
+    for is_before in [true, false] {
+        let cloud = Cloud::new();
+        let mut ui = all_gone(&cloud);
+        if is_before {
+            ui.typed("!");
+        }
+        ui.click("delete-everywhere");
+        if is_before {
+            ui.rt.state.check_disk();
+            assert_eq!(ui.rt.state.notice, Some(Notice::Deleted), "書きかけのメモは、消えたままにしない");
+        } else {
+            ui.click("editor");
+            ui.typed("!");
+        }
+        ui.command('n');
+        ui.wait(4.0);
+        ui.finish_round();
+        assert_eq!((ui.on_disk().as_str(), cloud.text("t.md").as_deref()), ("t!", Some("t!")), "{is_before}");
+        assert_eq!(cloud.text("b.md"), None);
+    }
+
+    // サーバーから戻すなら、開いているメモも戻る。待たずに離れても同じ
+    for is_early in [false, true] {
+        let cloud = Cloud::new();
+        let mut ui = all_gone(&cloud);
+        ui.click("restore-from-server");
+        if is_early {
+            ui.command('n');
+        }
+        ui.finish_round();
+        ui.wait(6.0);
+        ui.finish_round();
+        assert_eq!(ui.names(), ["b.md", "c.md", "t.md"], "{is_early}");
+        assert_eq!((ui.on_disk().as_str(), &ui.rt.state.notice), ("t", &None));
+    }
+}
+
+/// 問いは、ほかの知らせに隠されず、ほかの知らせも隠さない。閉じても、また出せる。
+#[test]
+fn the_question_about_missing_notes_stays_until_it_is_answered() {
+    let cloud = Cloud::new();
+    let mut ui = all_gone(&cloud);
+    ui.rt.state.check_disk();
+    ui.rt.frame(0.0);
+    assert_eq!(ui.rt.state.notice, Some(Notice::Deleted));
+    assert!(ui.has("many-gone") && ui.has("notice"), "両方とも出る");
+    ui.click("notice-close");
+    assert!(ui.has("many-gone") && !ui.has("notice"));
+    ui.rt.state.notice = Some(Notice::PinFailed("x".into()));
+    ui.command('n');
+    assert!(ui.has("delete-everywhere"));
+
+    ui.click("many-gone-close");
+    assert!(!ui.has("many-gone"));
+    assert_eq!(ui.phase(), &Phase::Stopped(Stopped::ManyGone(3)), "止まったまま");
+    ui.rt.update(|s, _| s.ask_many_gone());
+    ui.rt.frame(0.0);
+    assert!(ui.has("many-gone"));
+    ui.click("many-gone-close");
+    ui.sync_now();
+    assert!(ui.has("many-gone"), "また止まったら、また尋ねる");
+    // つなぎ替えに失敗しても、忘れない
+    cloud.road().status = Some(401);
+    ui.rt.update(|s, _| s.connect(account('b')));
+    ui.finish_round();
+    assert!(!ui.has("many-gone"));
+    cloud.road().status = None;
+    ui.wait(60.1);
+    ui.finish_round();
+    assert!(ui.has("many-gone"));
+}
+
+/// 終了の間にできた控えも、次の起動で知らせる。
+#[test]
+fn a_copy_made_while_quitting_is_reported_at_the_next_launch() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("元", &cloud);
+    cloud.put("t.md", "ほか");
+    ui.typed("+手元");
+    ui.rt.request_quit(rune::QuitReason::User);
+    wait_for("終了", || {
+        ui.rt.frame(0.0);
+        ui.rt.quit_cleanup_status() == rune::QuitCleanupStatus::Completed
+    });
+    assert_eq!(ui.on_disk(), "ほか");
+    let mut ui = ui.restart_with(&cloud);
+    ui.poll();
+    let Some(Notice::Conflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
+    let copy = copy.clone();
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "元+手元");
+    assert_eq!(ui.rt.state.recent.entries(), [ui.note(), copy]);
+    assert_eq!((ui.open_file(), ui.text()), (ui.note().as_path(), "ほか"));
+    // 1 度知らせたら、もう知らせない
+    let mut ui = ui.restart_with(&cloud);
+    ui.poll();
+    assert_eq!(ui.rt.state.notice, None);
+}
+
+/// 途中でやめた回の控えも知らせる。ほかの知らせがあれば、閉じるまで待つ。
+#[test]
+fn a_copy_made_in_a_cancelled_round_is_reported() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("元", &cloud);
+    cloud.put("t.md", "ほか");
+    fs::write(ui.note(), "手元").unwrap();
+    cloud.shut(Some(Method::Put));
+    ui.rt.update(|s, _| s.sync_now());
+    ui.poll();
+    // 控えを作って、送るところ
+    wait_for("要求", || cloud.road().is_waiting);
+    ui.rt.state.notice = Some(Notice::PinFailed("x".into()));
+    ui.rt.update(|s, _| s.disconnect());
+    cloud.open();
+    ui.finish_round();
+    ui.poll();
+    assert_eq!(ui.rt.state.notice, Some(Notice::PinFailed("x".into())));
+    ui.click("notice-close");
+    ui.poll();
+    assert!(matches!(ui.rt.state.notice, Some(Notice::Conflict(_))), "{:?}", ui.rt.state.notice);
+}
+
+/// 送っていないものがなければ、受け取っている途中でも、待たずに終わる。
+#[test]
+fn quitting_does_not_wait_for_changes_to_arrive() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    cloud.shut(None);
+    ui.rt.update(|s, _| s.sync_now());
+    ui.poll();
+    wait_for("要求", || cloud.road().is_waiting);
+    let start = Instant::now();
+    ui.rt.request_quit(rune::QuitReason::User);
+    wait_for("終了", || {
+        ui.rt.frame(0.0);
+        ui.rt.quit_cleanup_status() == rune::QuitCleanupStatus::Completed
+    });
+    assert!(start.elapsed() < Duration::from_millis(700), "{:?}", start.elapsed());
+
+    // 鍵を消すことは、済むまで待つ
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    ui.rt.update(|s, _| s.disconnect());
+    ui.rt.request_quit(rune::QuitReason::User);
+    wait_for("終了", || {
+        ui.rt.frame(0.0);
+        ui.rt.quit_cleanup_status() == rune::QuitCleanupStatus::Completed
+    });
+    assert_eq!((cloud.road().key.clone(), ui.saved().sync_url), (None, None));
+}
+
+/// どの欄で変換していても、開いているメモは変わらない。
+#[test]
+fn composing_in_any_field_keeps_the_open_note() {
+    type Open = fn(&mut Ui);
+    let ways: [(&str, Open); 4] = [
+        ("search", |ui| ui.chord(Key::Command('f'), Mods { cmd: true, shift: true, ..Mods::default() })),
+        ("find", |ui| ui.command('f')),
+        ("switcher", |ui| ui.command('o')),
+        ("emoji", |ui| ui.rt.update(|s, tx| s.toggle_emoji(tx))),
+    ];
+    for (name, open) in ways {
+        let cloud = Cloud::new();
+        let mut ui = Ui::synced("a", &cloud);
+        open(&mut ui);
+        ui.poll();
+        ui.composing("へん");
+        assert!(!ui.rt.state.edit.is_composing() && ui.focused().as_deref() != Some("editor"), "{name}");
+        // 同期が書いても、ほかのアプリが書いても
+        fs::write(ui.note(), "b").unwrap();
+        ui.rt.state.check_disk();
+        ui.wait(3.0);
+        assert_eq!(ui.text(), "a", "{name}");
+        cloud.put("t.md", "c");
+        ui.rt.update(|s, _| s.sync_now());
+        ui.wait(3.0);
+        assert_eq!((ui.text(), cloud.rounds()), ("a", 1), "{name}");
+        ui.rt.ime(Ime::Preedit(String::new(), None, vec![]));
+        ui.wait(0.1);
+        ui.finish_round();
+        assert_ne!(ui.text(), "a", "{name}");
+    }
+}
+
+/// つなげなかった後も、途中でやめた送信を、裏でやり直す。
+#[test]
+fn text_is_sent_after_a_failed_connection_in_the_background() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    ui.typed("b");
+    ui.focus(false);
+    cloud.shut(Some(Method::Put));
+    ui.wait(3.1);
+    wait_for("要求", || cloud.road().is_waiting);
+    ui.rt.update(|s, _| s.connect(account('b')));
+    cloud.road().status = Some(401);
+    ui.finish_round();
+    assert_eq!(ui.phase(), &Phase::NotConnected(NotConnected::Server(Stopped::Unauthorized)));
+    cloud.open();
+    cloud.road().status = None;
+    assert!(ui.rt.next_wake().is_some());
+    ui.wait(61.0);
+    ui.finish_round();
+    assert_eq!(cloud.text("t.md").as_deref(), Some("ab"));
+}
+
+/// 同期のスレッドが終わってしまっても、止まったままにならない。
+#[test]
+fn sync_goes_on_after_its_thread_dies() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    cloud.road().is_deadly = true;
+    ui.sync_now();
+    assert_eq!(ui.phase(), &Phase::Broken);
+    assert!(!ui.rt.state.syncing.has_thread());
+    // 間をあけて試し続ける
+    ui.wait(5.1);
+    ui.finish_round();
+    assert_eq!((ui.phase(), cloud.rounds()), (&Phase::Broken, 3));
+    ui.rt.update(|s, _| s.connect(account('b')));
+    ui.finish_round();
+    assert_eq!(ui.phase(), &Phase::NotConnected(NotConnected::Broken));
+    assert_eq!(ui.saved().sync_url.as_deref(), Some(URL));
+    cloud.road().is_deadly = false;
+    ui.typed("b");
+    ui.wait(0.4);
+    ui.sync_now();
+    assert_eq!((ui.phase(), cloud.text("t.md").as_deref()), (&Phase::Ready, Some("ab")));
+
+    // 同期の途中で終わってしまうところに、やめると頼む
+    cloud.road().is_deadly = true;
+    cloud.shut(None);
+    ui.rt.update(|s, _| s.sync_now());
+    ui.poll();
+    wait_for("要求", || cloud.road().is_waiting);
+    ui.rt.update(|s, _| s.disconnect());
+    cloud.open();
+    ui.finish_round();
+    assert_eq!((ui.phase(), ui.saved().sync_url), (&Phase::Off, None));
+    let notice = &ui.rt.state.notice;
+    assert!(cloud.road().key.is_none() || matches!(notice, Some(Notice::KeyNotForgotten(_))), "{notice:?}");
+}
+
+/// 前の鍵を読めないなら、上書きしない。後で設定を書けなくても、前の接続に戻せるようにする。
+#[test]
+fn an_unreadable_old_key_is_not_replaced() {
+    let cloud = Cloud::new();
+    cloud.road().failures[0] = Some(io::ErrorKind::PermissionDenied);
+    let mut ui = Ui::connected("a", &cloud);
+    ui.rt.update(|s, _| s.connect(account('b')));
+    ui.finish_round();
+    assert_eq!(ui.phase(), &Phase::NotConnected(NotConnected::Key(KeyProblem::Denied)));
+    assert_eq!(cloud.road().key, Some(key('a')));
+    // 壊れた鍵は、もう使えないので替える
+    cloud.road().failures[0] = Some(io::ErrorKind::InvalidData);
+    ui.rt.update(|s, _| s.connect(account('b')));
+    ui.finish_round();
+    assert_eq!((ui.phase(), cloud.road().key.clone()), (&Phase::Ready, Some(key('b'))));
+}
+
+#[test]
+fn both_failures_of_disconnecting_are_shown() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    cloud.road().failures[2] = Some(io::ErrorKind::Other);
+    fs::write(ui.cfg(), "folder =\n").unwrap();
+    ui.rt.update(|s, _| s.disconnect());
+    ui.finish_round();
+    let shown = ui.shown();
+    let words = memoris::i18n::Lang::Ja.words();
+    assert!(shown.contains(words.config_not_saved) && shown.contains(words.key_not_forgotten), "{shown}");
+}
+
+/// 設定の窓も、アプリの窓。移っても、戻ったことにはならない。
+#[test]
+fn the_settings_window_counts_as_in_front() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    ui.rt.update(|s, tx| s.open_settings(tx));
+    ui.rt.frame(0.0);
+    ui.rt.window_focus(false);
+    ui.rt.with_window("settings", |rt: &mut Runtime<_>| rt.window_focus(true));
+    ui.wait(1.0);
+    assert_eq!(cloud.rounds(), 1, "移っただけ");
+    cloud.put("t.md", "b");
+    ui.wait(60.0);
+    ui.finish_round();
+    assert_eq!((cloud.rounds(), ui.text()), (2, "b"), "設定の窓が前にあっても受け取る");
+}
+
+/// 同期の記録や外したファイルを、メモとして送らない。
+#[test]
+fn settings_inside_the_notes_folder_stop_sync() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    let requests = cloud.road().requests;
+    let above = ui.dir.path().to_owned();
+    ui.rt.update(|s, _| s.use_folder(&above));
+    ui.poll();
+    ui.finish_round();
+    assert_eq!(ui.phase(), &Phase::Stopped(Stopped::SettingsInside));
+    let again = account('a');
+    ui.rt.update(|s, _| s.connect(again));
+    ui.finish_round();
+    assert_eq!(ui.phase(), &Phase::NotConnected(NotConnected::SettingsInside));
+    assert_eq!(cloud.road().requests, requests);
 }

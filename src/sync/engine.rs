@@ -1,7 +1,7 @@
 //! 1 回の同期。フォルダを調べ、受け取り、端末に書き、削除を送り、追加と変更を送る。
 //! どこで止まっても、書いた文章が、フォルダか控えか `removed` かサーバーに残る順に行う。
 use super::files::{
-    clean_removed, file_name, flush, join, keys_in, name_on_disk, names_in, parent, removed_path,
+    clean_removed, file_name, flush, is_inside, join, keys_in, name_on_disk, names_in, parent, removed_path,
     write_durably,
 };
 use super::remote::is_safe;
@@ -71,6 +71,8 @@ pub enum Stopped {
     Full,
     FolderMissing,
     FolderChanged,
+    /// 設定フォルダが、メモのフォルダの中にある。同期の記録や、外したファイルまで同期してしまう。
+    SettingsInside,
     /// たくさんのファイルが一度になくなった。その削除は、まだ送っていない。
     ManyGone(usize),
     /// 端末に書けなかった。書けたものは、そのまま進めてある。
@@ -105,6 +107,9 @@ pub fn sync<T: Transport>(
     now: DateTime,
     hooks: &Hooks,
 ) -> Report {
+    if [&places.record, &places.removed].into_iter().any(|at| is_inside(at, &places.folder)) {
+        return Report { stopped: Some(Stopped::SettingsInside), ..Report::default() };
+    }
     let known = Record::load(&places.record);
     if known.as_ref().is_some_and(|record| record.folder != places.folder) {
         return Report { stopped: Some(Stopped::FolderChanged), ..Report::default() };
@@ -2661,6 +2666,29 @@ mod tests {
         record.save(&b.places.record).unwrap();
         b.sync_all(&server);
         assert_eq!(b.record().files.len(), 0);
+    }
+
+    /// `removed` と `sync.json` を、メモとして同期しない。
+    #[test]
+    fn does_nothing_when_its_own_files_would_be_synced() {
+        let server = FakeServer::default();
+        let device = Device::with(&[("a.md", "a")]);
+        let folder = device.places.folder.clone();
+        let mut inside = vec![folder.clone(), folder.join("config"), folder.join("not/yet")];
+        #[cfg(unix)]
+        {
+            let link = device.dir.path().join("link");
+            std::os::unix::fs::symlink(&folder, &link).unwrap();
+            inside.push(link.join("config"));
+        }
+        for config in inside {
+            let (record, removed) = (config.join("sync.json"), config.join("removed"));
+            let places = Places { folder: folder.clone(), record, removed, windows: false };
+            let remote = Remote::new(server.clone());
+            let report = sync(&places, &remote, "競合", "daily", None, NOW, &hooks(&|| false));
+            assert_eq!(report.stopped, Some(Stopped::SettingsInside), "{config:?}");
+        }
+        assert_eq!((server.rows().len(), device.files()), (0, map(&[("a.md", "a")])));
     }
 
     #[test]

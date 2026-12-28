@@ -14,12 +14,12 @@ pub(crate) use document::{
     Replacement, conflict_path, fit_name, replace_own, wait_for_disk, writing, writing_after_others,
 };
 #[cfg(test)]
-pub(crate) use document::{held, is_writing};
+pub(crate) use document::{held, is_waiting, is_writing};
 pub use images::{
     IMAGE_EXTENSIONS, ImageIndex, copy_image, find_image, image_size, index_images, is_image, nearest_image,
     save_image,
 };
-pub(crate) use notes::daily_start;
 pub use notes::{HEADING, Pins, Recent, daily_note, name, named_note, new_note, title, untitled};
+pub(crate) use notes::{daily_start, read_paths, write_paths};
 pub(crate) use search::Stamp;
 pub use search::{Found, Hit, Searcher, list_notes, matches};

@@ -164,7 +164,7 @@ fn rename(entries: &mut Vec<PathBuf>, old: &Path, new: &Path) -> bool {
     true
 }
 
-fn read_paths(file: &Path) -> io::Result<Vec<PathBuf>> {
+pub(crate) fn read_paths(file: &Path) -> io::Result<Vec<PathBuf>> {
     let text = match fs::read_to_string(file) {
         Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
         read => read?,
@@ -172,7 +172,7 @@ fn read_paths(file: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(text.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect())
 }
 
-fn write_paths(file: &Path, paths: &[PathBuf]) -> io::Result<()> {
+pub(crate) fn write_paths(file: &Path, paths: &[PathBuf]) -> io::Result<()> {
     let text: String = paths.iter().map(|p| format!("{}\n", p.display())).collect();
     fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
     replace(file, text.as_bytes())

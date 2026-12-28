@@ -63,7 +63,7 @@ pub fn app(mut state: State) -> App<State> {
             } else {
                 s.flush();
             }
-            s.sync_focus(focused);
+            s.sync_focus(sync::Window::Main, focused);
         })
         .on_quit_request(|s, _| if s.may_quit() { QuitResponse::Quit } else { QuitResponse::Defer })
         .on_close_request(|s, _| if s.may_quit() { CloseResponse::Close } else { CloseResponse::Defer })

@@ -62,6 +62,12 @@ pub(crate) mod held {
     }
 }
 
+/// 画面の側が、`writing` で待っているか。
+#[cfg(test)]
+pub(crate) fn is_waiting() -> bool {
+    WAITING.load(Ordering::SeqCst) > 0
+}
+
 /// 今、誰かが書いているか。
 #[cfg(test)]
 pub(crate) fn is_writing() -> bool {
