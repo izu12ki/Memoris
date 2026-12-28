@@ -5,6 +5,7 @@ pub mod decide;
 pub mod engine;
 #[doc(hidden)]
 pub mod fake;
+mod files;
 pub mod record;
 pub mod remote;
 pub mod scan;
