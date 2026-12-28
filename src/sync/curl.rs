@@ -4,9 +4,10 @@ use super::{Method, Offline, Request, Response, Transport};
 use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::BuildHasher as _;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// 1 回の curl で送る数と、中身の合計。
@@ -32,6 +33,37 @@ const LIMITS: Limits = Limits { short: 120, file: 1800, stall: 60 };
 /// 1 つの要求が、いちばん長くかかる時間。アプリが終わっても、curl はここまで動いていることがある。
 pub const LONGEST: Duration = Duration::from_secs(LIMITS.file as u64);
 
+/// 通信をやめるための取っ手。`Clone` は同じ取っ手を指す。1 度やめたら、元には戻らない。
+#[derive(Clone, Default)]
+pub struct Cancel(Arc<Mutex<Running>>);
+
+#[derive(Default)]
+struct Running {
+    is_cancelled: bool,
+    /// 動いている curl。
+    child: Option<Child>,
+}
+
+impl Cancel {
+    /// 動いている curl を終わらせる。この後の要求は、すぐに `Offline` になる。
+    pub fn cancel(&self) {
+        let mut running = self.lock();
+        running.is_cancelled = true;
+        if let Some(child) = &mut running.child {
+            // もう終わっていれば、することはない
+            let _ = child.kill();
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.lock().is_cancelled
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Running> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 // 鍵を表示してしまわないよう、Debug は付けない。
 pub struct Curl {
     url: String,
@@ -40,6 +72,7 @@ pub struct Curl {
     /// 作業用のフォルダを作る場所。
     temp: PathBuf,
     limits: Limits,
+    cancel: Cancel,
 }
 
 impl Curl {
@@ -50,7 +83,13 @@ impl Curl {
             program: "curl".into(),
             temp: std::env::temp_dir(),
             limits: LIMITS,
+            cancel: Cancel::default(),
         }
+    }
+
+    /// `cancel` でやめられるようにする。
+    pub fn with_cancel(self, cancel: Cancel) -> Curl {
+        Curl { cancel, ..self }
     }
 
     fn command(&self, folder: &Path) -> Command {
@@ -120,16 +159,33 @@ impl Curl {
         for (i, request) in requests.iter().enumerate().filter(|(_, r)| r.method == Method::Put) {
             fs::write(folder.join(format!("{i}.in")), &request.body)?;
         }
+        let mut running = self.cancel.lock();
+        if running.is_cancelled {
+            return Ok(String::new());
+        }
         let mut child = self.command(folder).spawn()?;
-        if let Some(mut stdin) = child.stdin.take() {
+        let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+        // 待つ間も、`cancel` が終わらせられるようにする
+        running.child = Some(child);
+        drop(running);
+        if let Some(mut stdin) = stdin {
             // curl が先に終わったら書けない。そのときは答えもない
             let _ = stdin.write_all(self.config(requests).as_bytes());
         }
-        Ok(String::from_utf8_lossy(&child.wait_with_output()?.stdout).into_owned())
+        let mut done = Vec::new();
+        let read = stdout.map_or(Ok(0), |mut stdout| stdout.read_to_end(&mut done));
+        if let Some(mut child) = self.cancel.lock().child.take() {
+            child.wait()?;
+        }
+        read?;
+        Ok(String::from_utf8_lossy(&done).into_owned())
     }
 
     fn send_batch(&self, requests: &[Request]) -> Vec<Result<Response, Offline>> {
         let mut answers: Vec<_> = requests.iter().map(|_| Err(Offline)).collect();
+        if self.cancel.is_cancelled() {
+            return answers;
+        }
         let Ok(folder) = Folder::new(&self.temp) else { return answers };
         let done = self.run(&folder.0, requests).unwrap_or_default();
         for line in done.lines() {
@@ -254,7 +310,7 @@ mod tests {
     use super::super::Remote;
     use super::super::fake::PAGE_ROWS;
     use super::*;
-    use std::io::{BufRead as _, BufReader, Read as _};
+    use std::io::{BufRead as _, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::sync::{Arc, Mutex};
     use std::thread;
@@ -744,5 +800,37 @@ mod tests {
             assert!(curl.send(&[get("/")])[0].is_ok());
             assert_eq!(seen.lock().unwrap()[0].header("X-Mine"), None);
         }
+    }
+
+    /// 答えないサーバーを待っていても、すぐに終わる。curl も、送りかけの中身も残さない。
+    #[test]
+    fn a_cancelled_request_ends_at_once() {
+        let (url, seen) = serve(|_| {
+            loop {
+                thread::park();
+            }
+        });
+        let cancel = Cancel::default();
+        let (curl, temp) = curl(&url, KEY);
+        let curl = curl.with_cancel(cancel.clone());
+        // 2 つ目のまとまりは、始めない
+        let all: Vec<_> =
+            (0..=MAX_REQUESTS).map(|i| put(&format!("/v1/files/{i}.md"), b"a".to_vec())).collect();
+        let start = Instant::now();
+        thread::scope(|scope| {
+            let waiting = scope.spawn(|| curl.send(&all));
+            while seen.lock().unwrap().is_empty() {
+                assert!(start.elapsed() < Duration::from_secs(20), "要求が届かない");
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!cancel.is_cancelled());
+            cancel.cancel();
+            assert!(waiting.join().unwrap().iter().all(Result::is_err));
+        });
+        assert!(start.elapsed() < Duration::from_secs(30));
+        assert!(cancel.is_cancelled() && cancel.lock().child.is_none() && is_empty(&temp));
+        let count = seen.lock().unwrap().len();
+        assert!(curl.send(&[get("/v1/status")])[0].is_err());
+        assert_eq!(seen.lock().unwrap().len(), count, "やめた後は、送らない");
     }
 }

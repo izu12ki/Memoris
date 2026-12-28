@@ -4,6 +4,7 @@ use crate::sync::clean_url;
 use std::io::{self, ErrorKind};
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::{env, fs};
 use toml_edit::{DocumentMut, Item, TableLike, Value};
 
@@ -176,6 +177,11 @@ impl Config {
         write(file, changed.filter(|(new, old)| !same(&new.1, &old.1)).map(|(new, _)| new))
     }
 
+    /// 同期のスレッドから呼ぶ。None なら、つないでいないことにする。
+    pub fn set_sync_url(file: &Path, url: Option<&str>) -> io::Result<()> {
+        write(file, [(SYNC_URL, url.map(Value::from))])
+    }
+
     pub fn set_folder(file: &Path, folder: &Path) -> io::Result<()> {
         let folder = folder.to_str().ok_or(ErrorKind::InvalidFilename)?;
         write(file, [("folder", Some(folder.into()))])
@@ -239,6 +245,9 @@ fn set(table: &mut dyn TableLike, key: &str, mut value: Value) {
 
 /// 値だけを置き換える。None なら消す。読めない設定ファイルは上書きしない。
 fn write(file: &Path, entries: impl IntoIterator<Item = (&'static str, Option<Value>)>) -> io::Result<()> {
+    // 画面と同期のスレッドの両方が書く。読んでから書くまでに間に入ると、片方の変更が消える
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let text = match fs::read_to_string(file) {
         Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
         read => read?,
@@ -525,5 +534,25 @@ mod tests {
         fs::write(&file, "daily = \n").unwrap();
         assert!(Config::set_folder(&file, Path::new("/n")).is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "daily = \n");
+    }
+
+    /// 画面と同期のスレッドが同時に書いても、どちらの変更も残る。
+    #[test]
+    fn settings_written_at_the_same_time_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        for n in 0..40 {
+            let url = format!("https://memo{n}.example.com");
+            let old = Config::load(&file).unwrap();
+            let new = Config { font_size: 10 + n % 20, ..old.clone() };
+            std::thread::scope(|scope| {
+                scope.spawn(|| Config::set_sync_url(&file, Some(&url)).unwrap());
+                scope.spawn(|| new.save_changes(&old, &file).unwrap());
+            });
+            let now = Config::load(&file).unwrap();
+            assert_eq!((now.font_size, now.sync_url), (new.font_size, Some(url)));
+        }
+        Config::set_sync_url(&file, None).unwrap();
+        assert_eq!(Config::load(&file).unwrap().sync_url, None);
     }
 }

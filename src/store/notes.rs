@@ -1,9 +1,10 @@
 //! 新しいメモ、デイリーノート、一覧に出す題名、最近開いたファイル、ピン留め。
-use super::document::{Document, OpenError, free_path, replace};
+use super::document::{Document, OpenError, WRITES, free_path, replace};
 use jiff::civil::{Date, DateTime};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
 
 const MOST_RECENT: usize = 20;
 /// 新しいメモの見出しの記号。
@@ -41,6 +42,8 @@ pub fn daily_note(folder: &Path, daily: &str, date: Date) -> Result<Document, Op
     let path = folder.join(daily).join(format!("{date}.md"));
     let create = || -> io::Result<()> {
         fs::create_dir_all(folder.join(daily))?;
+        // 作ってから書き終えるまでに、同期が同じ日のノートを置かないようにする
+        let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
         match fs::File::create_new(&path) {
             Ok(mut file) => file.write_all(daily_start(date).as_bytes()),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
@@ -103,6 +106,10 @@ impl Recent {
     pub fn entries(&self) -> &[PathBuf] {
         &self.entries
     }
+    /// `old` の名前が `new` に変わった。順は変えない。
+    pub fn rename(&mut self, old: &Path, new: &Path) -> io::Result<()> {
+        if rename(&mut self.entries, old, new) { write_paths(&self.file, &self.entries) } else { Ok(()) }
+    }
     /// なくなったファイルを外す。`open` は、開いている間は残す。
     pub fn prune(&mut self, open: Option<&Path>) {
         self.entries.retain(|e| Some(e.as_path()) == open || e.is_file());
@@ -136,12 +143,26 @@ impl Pins {
         self.loaded = true;
         Ok(())
     }
+    /// `old` の名前が `new` に変わった。
+    pub fn rename(&mut self, old: &Path, new: &Path) -> io::Result<()> {
+        if rename(&mut self.entries, old, new) { write_paths(&self.file, &self.entries) } else { Ok(()) }
+    }
     pub fn contains(&self, note: &Path) -> bool {
         self.entries.iter().any(|e| e == note)
     }
     pub fn entries(&self) -> &[PathBuf] {
         &self.entries
     }
+}
+
+/// `old` があったら `new` に替えて true。
+fn rename(entries: &mut Vec<PathBuf>, old: &Path, new: &Path) -> bool {
+    if !entries.iter().any(|e| e == old) {
+        return false;
+    }
+    entries.retain(|e| e != new);
+    entries.iter_mut().filter(|e| *e == old).for_each(|e| *e = new.to_owned());
+    true
 }
 
 fn read_paths(file: &Path) -> io::Result<Vec<PathBuf>> {
@@ -269,6 +290,24 @@ mod tests {
         assert_eq!(pins.entries(), [a.clone(), c]);
         assert!(pins.contains(&a) && !pins.contains(&b));
         assert_eq!(Pins::load(file).entries(), pins.entries());
+    }
+
+    #[test]
+    fn a_renamed_note_keeps_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b, new] = ["a.md", "b.md", "A.md"].map(|n| dir.path().join(n));
+        let (mut recent, mut pins) =
+            (Recent::load(dir.path().join("recent.txt")), Pins::load(dir.path().join("pinned.txt")));
+        for note in [&a, &b] {
+            recent.touch(note).unwrap();
+            pins.toggle(note).unwrap();
+        }
+        recent.rename(&a, &new).unwrap();
+        pins.rename(&a, &new).unwrap();
+        assert_eq!(Recent::load(dir.path().join("recent.txt")).entries(), [b.clone(), new.clone()]);
+        assert_eq!(Pins::load(dir.path().join("pinned.txt")).entries(), [new.clone(), b.clone()]);
+        recent.rename(&a, &b).unwrap();
+        assert_eq!(recent.entries(), [b, new], "ない名前では、何も変えない");
     }
 
     #[test]

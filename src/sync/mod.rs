@@ -13,10 +13,10 @@ pub mod remote;
 pub mod scan;
 
 pub use account::{Account, BadUrl, clean_url, forget_key, load_key, new_key, save_key, use_system_store};
-pub use curl::Curl;
+pub use curl::{Cancel, Curl};
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
-pub use engine::{Answer, Places, Report, Stopped, sync};
-pub use record::{Change, Doubt, Entry, Record, Sending};
+pub use engine::{Answer, Hooks, Places, Report, Stopped, sync};
+pub use record::{Change, Doubt, Entry, Record, Sending, start_over};
 pub use remote::{
     Failure, Kind, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Remote, Row, Upload, Usage, has_usable_name,
 };
@@ -52,6 +52,12 @@ pub struct Offline;
 pub trait Transport: Send {
     /// 答えは `requests` と同じ順。
     fn send(&self, requests: &[Request]) -> Vec<Result<Response, Offline>>;
+}
+
+impl Transport for Box<dyn Transport> {
+    fn send(&self, requests: &[Request]) -> Vec<Result<Response, Offline>> {
+        (**self).send(requests)
+    }
 }
 
 #[cfg(test)]
