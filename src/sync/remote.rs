@@ -57,7 +57,7 @@ pub enum Failure {
     DailyLimit,
     /// `base` が古い。サーバーの今の行が付く。
     Stale(Row),
-    /// 大文字と小文字だけが違う名前がある。
+    /// 大文字と小文字だけが違う名前があり、`base` がその行のものではない。
     NameTaken,
     TooLarge,
     Full,

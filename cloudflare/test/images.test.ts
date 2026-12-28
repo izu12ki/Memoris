@@ -54,6 +54,15 @@ describe("画像", () => {
     expect(await keys()).toHaveLength(1);
   });
 
+  it("大文字小文字だけ名前を変えても、中身と使用量は同じ", async () => {
+    await put("a.png", "picture", 0);
+    const res = await put("A.PNG", "picture", 1);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ path: "A.PNG", seq: 2 });
+    expect(usage(res)[1]).toBe(7);
+    expect(await text(await call(file("A.PNG")))).toBe("picture");
+  });
+
   it("使用量の 1 つ目はデータベースの大きさ、2 つ目は画像の合計", async () => {
     await put("a.png", "picture", 0);
     await put("b.png", "other", 0);

@@ -105,6 +105,13 @@ mod tests {
         assert_eq!(get(&two), Err(Failure::NotFound));
         let _ = note("stale on deleted", put(upload(name, one.seq, b"four")));
         let _ = note("back in other case", put(upload("A b#?%'(が.md", gone.seq, b"four")));
+        let lower = note("lower case", put(upload("case.md", 0, b"one"))).unwrap();
+        let _ = note("case with an old base", put(upload("Case.md", 0, b"one")));
+        let upper = note("only the case", put(upload("Case.md", lower.seq, b"one"))).unwrap();
+        assert_eq!(get(&upper).unwrap(), b"one");
+        assert_eq!(get(&lower), Err(Failure::NotFound));
+        let _ = note("only the case again", put(upload("Case.md", lower.seq, b"one")));
+        let _ = note("case and contents", put(upload("cASE.md", upper.seq, b"two")));
         let empty = note("empty", put(upload("empty.md", 0, b""))).unwrap();
         assert_eq!(get(&empty).unwrap(), b"");
 

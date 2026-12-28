@@ -168,11 +168,12 @@ impl State {
 
         let found = self.files.get(&key(&path)).map(|file| &file.row);
         let live = found.filter(|row| !row.deleted);
-        if live.is_some_and(|row| row.path != path) {
+        // 今の行を知っている端末だけが、大文字と小文字を変えられる
+        if live.is_some_and(|row| row.path != path && base != Some(row.seq)) {
             return Err(("name-taken", None));
         }
         // 送り直しを競合にしない
-        if let Some(same) = live.filter(|row| row.hash == hash) {
+        if let Some(same) = live.filter(|row| row.path == path && row.hash == hash) {
             return Ok(same.clone());
         }
         // 消した行には、新規（0）としても、その行の続きとしても書ける
