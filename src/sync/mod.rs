@@ -1,12 +1,20 @@
 //! 利用者が自分の Cloudflare に置いたサーバーとの同期。
 //! 約束（/v1）は `cloudflare/src/index.ts` と `store.ts` が決める。画面にも `rune` にも頼らない。
 pub mod curl;
+pub mod decide;
 #[doc(hidden)]
 pub mod fake;
+pub mod record;
 pub mod remote;
+pub mod scan;
 
 pub use curl::Curl;
-pub use remote::{Failure, Kind, Remote, Row, Upload, Usage, has_usable_name};
+pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
+pub use record::{Entry, Record};
+pub use remote::{
+    Failure, Kind, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Remote, Row, Upload, Usage, has_usable_name,
+};
+pub use scan::{Local, Scan, key, scan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -42,7 +50,7 @@ pub trait Transport: Send {
 
 #[cfg(test)]
 mod tests {
-    use super::fake::{FakeServer, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, PAGE_ROWS};
+    use super::fake::{FakeServer, PAGE_ROWS};
     use super::*;
     use rune_sha::{hex_lower, sha256};
     use std::time::{SystemTime, UNIX_EPOCH};

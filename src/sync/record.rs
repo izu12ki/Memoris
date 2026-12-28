@@ -1,0 +1,263 @@
+//! 最後に同期したときの、フォルダとサーバーの様子。設定フォルダの `sync.json` に置く。鍵は入れない。
+use super::remote::{is_hash, is_safe};
+use super::{Kind, key};
+use crate::store::{Stamp, replace};
+use rune_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+const VERSION: u64 = 1;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    pub path: String,
+    pub seq: u64,
+    pub hash: String,
+    /// `hash` を求めたときのファイル。同じなら、次は読まない。None なら、次に必ず読む。
+    pub stamp: Option<Stamp>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Record {
+    /// サーバーの ID。
+    pub server: String,
+    pub folder: PathBuf,
+    /// 最後に受け取った `seq`。
+    pub since: u64,
+    /// 鍵は、`Entry` の `path` の `key`。
+    pub files: BTreeMap<String, Entry>,
+}
+
+impl Record {
+    /// 読めないか、壊れているか、知らない版なら None。サーバーとフォルダが今のものかは、呼ぶ側で確かめる。
+    pub fn load(file: &Path) -> Option<Record> {
+        let value = rune_json::parse_owned(&fs::read_to_string(file).ok()?).ok()?;
+        if value.get("version")?.as_u64()? != VERSION {
+            return None;
+        }
+        let mut files = BTreeMap::new();
+        for value in value.get("files")?.as_array()? {
+            let entry = read_entry(value)?;
+            if files.insert(key(&entry.path), entry).is_some() {
+                return None;
+            }
+        }
+        Some(Record {
+            server: value.get("server")?.as_str()?.to_owned(),
+            folder: value.get("folder")?.as_str()?.into(),
+            since: value.get("since")?.as_u64()?,
+            files,
+        })
+    }
+
+    /// フォルダのパスが UTF-8 でなければ、別のフォルダと取り違えないよう、書かずに Err。
+    pub fn save(&self, file: &Path) -> io::Result<()> {
+        let folder = self.folder.to_str().ok_or(ErrorKind::InvalidData)?;
+        let entry = |entry: &Entry| {
+            json!({
+                "path": (entry.path.as_str()),
+                "seq": (entry.seq),
+                "hash": (entry.hash.as_str()),
+                "stamp": (entry.stamp.as_ref().map_or(Value::Null, write_stamp)),
+            })
+        };
+        let value = json!({
+            "version": VERSION,
+            "server": (self.server.as_str()),
+            "folder": folder,
+            "since": (self.since),
+            "files": (Value::Array(self.files.values().map(entry).collect())),
+        });
+        fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
+        replace(file, value.to_string().as_bytes())
+    }
+}
+
+fn read_entry(value: &Value) -> Option<Entry> {
+    let path = value.get("path")?.as_str()?.to_owned();
+    let hash = value.get("hash")?.as_str()?.to_owned();
+    // フォルダの外を指すパスで、ファイルを動かさない
+    (is_safe(&path) && Kind::of(&path).is_some() && is_hash(&hash)).then_some(())?;
+    let stamp = match value.get("stamp")? {
+        Value::Null => None,
+        stamp => Some(read_stamp(stamp)?),
+    };
+    Some(Entry { path, seq: value.get("seq")?.as_u64()?, hash, stamp })
+}
+
+fn write_stamp(stamp: &Stamp) -> Value {
+    #[cfg(unix)]
+    let own = {
+        let (dev, ino, secs, nanos) = stamp.unix;
+        json!([dev, ino, secs, nanos])
+    };
+    #[cfg(not(unix))]
+    let own = stamp.created.map_or(Value::Null, write_time);
+    json!({ "modified": (write_time(stamp.modified)), "len": (stamp.len), "own": own })
+}
+
+fn read_stamp(value: &Value) -> Option<Stamp> {
+    let own = value.get("own")?;
+    Some(Stamp {
+        modified: read_time(value.get("modified")?)?,
+        len: value.get("len")?.as_u64()?,
+        #[cfg(unix)]
+        unix: match own.as_array()? {
+            [dev, ino, secs, nanos] => (dev.as_u64()?, ino.as_u64()?, secs.as_i64()?, nanos.as_i64()?),
+            _ => return None,
+        },
+        #[cfg(not(unix))]
+        created: if own.is_null() { None } else { Some(read_time(own)?) },
+    })
+}
+
+/// 1970 年より前か、そこからの秒、残りのナノ秒。
+fn write_time(time: SystemTime) -> Value {
+    let (before, span) = match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(span) => (false, span),
+        Err(e) => (true, e.duration()),
+    };
+    json!([before, (span.as_secs()), (span.subsec_nanos())])
+}
+
+fn read_time(value: &Value) -> Option<SystemTime> {
+    let [before, secs, nanos] = value.as_array()? else { return None };
+    let nanos = u32::try_from(nanos.as_u64()?).ok().filter(|n| *n < 1_000_000_000)?;
+    let span = Duration::new(secs.as_u64()?, nanos);
+    let epoch = SystemTime::UNIX_EPOCH;
+    if before.as_bool()? { epoch.checked_sub(span) } else { epoch.checked_add(span) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn stamp(modified: SystemTime) -> Stamp {
+        let mut stamp = Stamp::new(&fs::metadata(env!("CARGO_MANIFEST_DIR")).unwrap());
+        (stamp.modified, stamp.len) = (modified, u64::MAX);
+        #[cfg(unix)]
+        {
+            stamp.unix = (u64::MAX, u64::MAX - 1, -5, 999_999_999);
+        }
+        #[cfg(not(unix))]
+        {
+            stamp.created = Some(modified);
+        }
+        stamp
+    }
+
+    fn record() -> Record {
+        let epoch = SystemTime::UNIX_EPOCH;
+        // Windows の時刻は 100 ナノ秒刻み
+        let time = Duration::new(1_800_000_000, 123_456_700);
+        let entries = [
+            ("daily/が \"1\".md", None),
+            ("A.PNG", Some(stamp(epoch + time))),
+            ("old.md", Some(stamp(epoch - Duration::new(5, 999_999_900)))),
+            ("epoch.md", Some(stamp(epoch))),
+        ];
+        let entry = |(path, stamp): (&str, _)| {
+            (key(path), Entry { path: path.into(), seq: 1 << 53 | 1, hash: HASH.into(), stamp })
+        };
+        Record {
+            server: "id-1".into(),
+            folder: "/Users/私/メモ か\u{3099}".into(),
+            since: u64::MAX,
+            files: entries.into_iter().map(entry).collect(),
+        }
+    }
+
+    #[test]
+    fn reads_back_what_it_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        // 設定フォルダがまだなくても書ける
+        let file = dir.path().join("new/sync.json");
+        for record in [record(), Record { files: BTreeMap::new(), since: 0, ..record() }] {
+            record.save(&file).unwrap();
+            assert_eq!(Record::load(&file), Some(record));
+        }
+        assert_eq!(fs::read_dir(dir.path().join("new")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn reads_back_the_stamp_of_a_real_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (note, file) = (dir.path().join("a.md"), dir.path().join("sync.json"));
+        fs::write(&note, "a").unwrap();
+        for time in [None, Some(SystemTime::UNIX_EPOCH - Duration::new(86_400, 500))] {
+            if let Some(time) = time {
+                fs::File::options().write(true).open(&note).unwrap().set_modified(time).unwrap();
+            }
+            let real = Stamp::new(&fs::metadata(&note).unwrap());
+            let mut record = record();
+            record.files.get_mut("old.md").unwrap().stamp = Some(real);
+            record.save(&file).unwrap();
+            assert_eq!(Record::load(&file), Some(record));
+        }
+    }
+
+    #[test]
+    fn a_broken_file_is_no_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sync.json");
+        assert_eq!(Record::load(&file), None);
+        assert_eq!(Record::load(dir.path()), None);
+        record().save(&file).unwrap();
+        let good = fs::read_to_string(&file).unwrap();
+        let with = |from: &str, to: &str| {
+            assert!(good.contains(from), "{from}");
+            good.replacen(from, to, 1)
+        };
+        for text in [
+            String::new(),
+            "null".into(),
+            "[]".into(),
+            "{}".into(),
+            "[".repeat(100_000),
+            good[..good.len() - 1].into(),
+            with(r#""version":1"#, r#""version":2"#),
+            with(r#""version":1"#, r#""version":"1""#),
+            with(r#""version":1,"#, ""),
+            with(r#""server":"id-1""#, r#""server":1"#),
+            with(r#""folder":""#, r#""folder":null,"x":""#),
+            with(r#""since":18446744073709551615"#, r#""since":-1"#),
+            with(r#""since":18446744073709551615"#, r#""since":1.5"#),
+            with(r#""files":["#, r#""files":[null,"#),
+            with(r#""files":["#, r#""files":{},"x":["#),
+            with(r#""stamp":null"#, r#""stamp":1"#),
+            with(r#","stamp":null"#, ""),
+            with(HASH, "h"),
+            with("old.md", "../old.md"),
+            with("old.md", "old.txt"),
+            // 同じ場所を指す行が 2 つある
+            with("old.md", "EPOCH.md"),
+            // 1 秒を超えるナノ秒と、表せない時刻
+            with("123456700", "1000000000"),
+            with("1800000000,123456700", "18446744073709551615,999999999"),
+            with("[true,5,", "[true,18446744073709551615,"),
+            with("[true,5,", "[5,"),
+        ] {
+            fs::write(&file, &text).unwrap();
+            assert_eq!(Record::load(&file), None, "{text:.200}");
+        }
+        fs::write(&file, b"\xff").unwrap();
+        assert_eq!(Record::load(&file), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_name_that_is_not_text_is_not_written() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sync.json");
+        let folder = Path::new(std::ffi::OsStr::from_bytes(b"/notes\xff")).to_owned();
+        let error = Record { folder, ..record() }.save(&file).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert!(!file.exists());
+    }
+}

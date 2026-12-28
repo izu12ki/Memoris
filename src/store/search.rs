@@ -53,18 +53,18 @@ pub struct Searcher {
 
 /// 同じなら、ファイルの中身も同じとみなす。
 #[derive(Debug, Clone, PartialEq)]
-struct Stamp {
-    modified: SystemTime,
-    len: u64,
+pub struct Stamp {
+    pub(crate) modified: SystemTime,
+    pub(crate) len: u64,
     /// ファイルの番号と、属性も含めて最後に変わった時刻。
     #[cfg(unix)]
-    unix: (u64, u64, i64, i64),
+    pub(crate) unix: (u64, u64, i64, i64),
     #[cfg(not(unix))]
-    created: Option<SystemTime>,
+    pub(crate) created: Option<SystemTime>,
 }
 
 impl Stamp {
-    fn new(meta: &fs::Metadata) -> Stamp {
+    pub(crate) fn new(meta: &fs::Metadata) -> Stamp {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
         Stamp {

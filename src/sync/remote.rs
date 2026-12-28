@@ -6,6 +6,11 @@ use rune_json::Value;
 use rune_sha::{hex_lower, sha256};
 use std::cell::Cell;
 
+/// サーバーが受け取る、1 つのメモの大きさ。
+pub const MAX_NOTE_BYTES: u64 = 4_000_000;
+/// サーバーが受け取る、1 つの画像の大きさ。
+pub const MAX_IMAGE_BYTES: u64 = 25_000_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Note,
@@ -211,7 +216,7 @@ fn target(path: &str) -> Option<String> {
 }
 
 /// サーバーから届いたパスを、メモのフォルダの中に書いてよいか。どの OS でも、サーバーの `normalizePath` と同じ決まり。
-fn is_safe(path: &str) -> bool {
+pub(super) fn is_safe(path: &str) -> bool {
     !path.contains(|c: char| c.is_control() || c == '\\')
         && path.split('/').all(|part| !part.is_empty() && !part.starts_with('.'))
 }
