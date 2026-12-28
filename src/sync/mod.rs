@@ -2,6 +2,7 @@
 //! 約束（/v1）は `cloudflare/src/index.ts` と `store.ts` が決める。画面にも `rune` にも頼らない。
 pub mod curl;
 pub mod decide;
+pub mod engine;
 #[doc(hidden)]
 pub mod fake;
 pub mod record;
@@ -10,6 +11,7 @@ pub mod scan;
 
 pub use curl::Curl;
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
+pub use engine::{Answer, Places, Report, Stopped, sync};
 pub use record::{Entry, Record};
 pub use remote::{
     Failure, Kind, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Remote, Row, Upload, Usage, has_usable_name,

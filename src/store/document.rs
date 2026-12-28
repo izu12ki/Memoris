@@ -5,6 +5,11 @@ use std::fs;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
+
+/// ファイルが前に見たときのままかを確かめてから、書き終えるまで持つ。
+/// 同期は別のスレッドで同じファイルを置き換えるので、間に入ると、どちらかの内容が消える。
+pub(crate) static WRITES: Mutex<()> = Mutex::new(());
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
@@ -72,6 +77,7 @@ impl Document {
             return Ok(SaveOutcome::Unchanged);
         }
         let ours = self.encode();
+        let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
         let theirs = self.read_disk()?;
         if theirs.as_ref() == Some(&ours) {
             self.disk = Some(ours);
@@ -83,7 +89,8 @@ impl Document {
             if std::str::from_utf8(&theirs).is_err() {
                 return Err(io::Error::new(ErrorKind::InvalidData, "the file on disk is no longer UTF-8"));
             }
-            let copy = self.write_conflict_copy(&ours, now)?;
+            let copy = conflict_path(&self.path, self.conflict_label, now);
+            fs::File::create_new(&copy)?.write_all(&ours)?;
             self.adopt(theirs);
             return Ok(SaveOutcome::Conflict { copy });
         }
@@ -145,14 +152,13 @@ impl Document {
         }
         out
     }
+}
 
-    fn write_conflict_copy(&self, bytes: &[u8], now: DateTime) -> io::Result<PathBuf> {
-        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
-        let base = format!("{stem} ({} {})", self.conflict_label, now.strftime("%Y-%m-%d %H%M%S"));
-        let copy = free_path(self.path.parent().unwrap_or(Path::new("")), &base, self.path.extension());
-        fs::File::create_new(&copy)?.write_all(bytes)?;
-        Ok(copy)
-    }
+/// 競合したときに、手元の内容を残す控えの、まだ使われていない名前。
+pub(crate) fn conflict_path(note: &Path, label: &str, now: DateTime) -> PathBuf {
+    let stem = note.file_stem().unwrap_or_default().to_string_lossy();
+    let base = format!("{stem} ({label} {})", now.strftime("%Y-%m-%d %H%M%S"));
+    free_path(note.parent().unwrap_or(Path::new("")), &base, note.extension())
 }
 
 /// ファイルの中身を本文に直す。すべて CRLF だったか、BOM があったかも返す。UTF-8 でなければ None。
@@ -199,15 +205,8 @@ pub(crate) fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
     if has_other_names(target) {
         return write_synced(target, bytes);
     }
-    // 同期は別のスレッドで同じフォルダに書く。書きかけのファイルが混ざらないよう、名前を毎回変える。
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    let (process, n) = (std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
-    let tmp = target.with_file_name(format!(".memoris-{process}-{n}.memoris-tmp"));
     // 写してから中身を入れ替え、Finder のタグ、作成日、権限を引き継ぐ。
-    let copied = if old.is_some() { fs::copy(target, &tmp).map(drop) } else { Ok(()) };
-    let written = copied.and_then(|()| write_synced(&tmp, bytes)).and_then(|()| fs::rename(&tmp, target));
-    let Err(e) = written else { return Ok(()) };
-    let _ = fs::remove_file(&tmp);
+    let Err(e) = write_beside(target, bytes, old.is_some()) else { return Ok(()) };
     // フォルダに新しいファイルを作れないだけなら、直接書く。
     if e.kind() == ErrorKind::PermissionDenied && old.is_some() {
         write_synced(target, bytes)
@@ -216,11 +215,35 @@ pub(crate) fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
+/// アプリだけが使うファイルを置き換える。前のファイルの属性は引き継がない。
+pub(crate) fn replace_own(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_beside(target, bytes, false)
+}
+
+/// 隣に書き終えてから、`target` の名前にする。`copies` なら、前のファイルの属性を引き継ぐ。
+fn write_beside(target: &Path, bytes: &[u8], copies: bool) -> io::Result<()> {
+    // 同期は別のスレッドで同じフォルダに書く。書きかけのファイルが混ざらないよう、名前を毎回変える。
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let (process, n) = (std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+    let tmp = target.with_file_name(format!(".memoris-{process}-{n}.memoris-tmp"));
+    let copied = if copies { fs::copy(target, &tmp).map(drop) } else { Ok(()) };
+    let written = copied.and_then(|()| write_synced(&tmp, bytes)).and_then(|()| fs::rename(&tmp, target));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
 /// 停電しても空のファイルが残らないよう、ディスクに届くまで待つ。
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = fs::File::create(path)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    wait_for_disk(&file)
+}
+
+/// ディスクに届くまで待つ。単体テストでは待たない。停電は試せず、何万回も書くと遅いため。
+pub(crate) fn wait_for_disk(file: &fs::File) -> io::Result<()> {
+    if cfg!(test) { Ok(()) } else { file.sync_all() }
 }
 
 #[cfg(unix)]

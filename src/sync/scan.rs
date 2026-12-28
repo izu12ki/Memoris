@@ -157,19 +157,19 @@ fn keep_missed(scan: &mut Scan, folder: &Path, record: &Record) {
 
 /// ディスクが外れて、つなぐ場所だけの空のフォルダに変わっていないか。
 #[cfg(unix)]
-fn is_same_folder(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+pub(super) fn is_same_folder(before: &fs::Metadata, after: &fs::Metadata) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     (before.dev(), before.ino()) == (after.dev(), after.ino())
 }
 
 /// 番号は調べられないので、作られた日時で見分ける。
 #[cfg(not(unix))]
-fn is_same_folder(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+pub(super) fn is_same_folder(before: &fs::Metadata, after: &fs::Metadata) -> bool {
     before.created().ok() == after.created().ok()
 }
 
 /// もうないと、はっきり分かるか。リンクの先ではなく、その名前そのものを見る。iCloud の目印があれば、まだある。
-fn is_gone(file: &Path) -> bool {
+pub(super) fn is_gone(file: &Path) -> bool {
     let mut mark = OsString::from(".");
     mark.push(file.file_name().unwrap_or_default());
     mark.push(EVICTED);
@@ -262,7 +262,13 @@ mod tests {
     }
 
     fn empty() -> Record {
-        Record { server: String::new(), folder: PathBuf::new(), since: 0, files: BTreeMap::new() }
+        Record {
+            server: String::new(),
+            folder: PathBuf::new(),
+            since: 0,
+            files: BTreeMap::new(),
+            waiting: Vec::new(),
+        }
     }
 
     /// 今の様子を覚えた記録。`hash` はわざと違うものにし、読んだかどうかを見分ける。
