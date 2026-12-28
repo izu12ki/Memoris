@@ -29,6 +29,9 @@ struct State {
     id: String,
     fail: usize,
     lose: usize,
+    hold: usize,
+    /// まだ途中にある要求。
+    held: Vec<Request>,
     seq: u64,
     /// 鍵は、パスの `key`。
     files: HashMap<String, File>,
@@ -56,6 +59,24 @@ impl FakeServer {
         self.state().lose = n;
     }
 
+    /// 次の `n` 件の要求を途中で止め、答えは届かなかったことにする。
+    pub fn hold_next(&self, n: usize) {
+        self.state().hold = n;
+    }
+
+    /// 止めておいた要求を、今になって行う。
+    pub fn deliver_late(&self) {
+        let mut state = self.state();
+        for request in std::mem::take(&mut state.held) {
+            state.answer(&request);
+        }
+    }
+
+    /// 止めておいた要求を、もう届かないことにする。
+    pub fn drop_held(&self) {
+        self.state().held.clear();
+    }
+
     /// 消した印も入れた、すべての行。`seq` の順。
     pub fn rows(&self) -> Vec<Row> {
         self.state().rows()
@@ -74,9 +95,16 @@ impl FakeServer {
 impl Transport for FakeServer {
     fn send(&self, requests: &[Request]) -> Vec<Result<Response, Offline>> {
         let mut state = self.state();
-        let mut answer = |request| {
+        let mut answer = |request: &Request| {
             if state.fail > 0 {
                 state.fail -= 1;
+                return Err(Offline);
+            }
+            if state.hold > 0 {
+                state.hold -= 1;
+                let Request { method, target, headers, body } = request;
+                let (target, headers, body) = (target.clone(), headers.clone(), body.clone());
+                state.held.push(Request { method: *method, target, headers, body });
                 return Err(Offline);
             }
             let reply = state.answer(request);

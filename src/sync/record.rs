@@ -1,4 +1,5 @@
 //! 最後に同期したときの、フォルダとサーバーの様子。設定フォルダの `sync.json` に置く。鍵は入れない。
+use super::curl::LONGEST;
 use super::remote::{is_hash, is_safe};
 use super::{Kind, Row, key};
 use crate::store::{Stamp, replace_own};
@@ -10,6 +11,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 const VERSION: u64 = 1;
+
+/// 送ってからこれだけ過ぎれば、要求が遅れて届くことはない。
+pub const LATE: Duration = LONGEST.saturating_add(Duration::from_secs(60));
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -41,12 +45,63 @@ pub struct Record {
 /// 答えが届かないか、途中でアプリが終わっても、手元の文章が、いつの変更の上に書かれたかを間違えないためにある。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Doubt {
-    /// 送った中身の `hash`。この行が届いたら、自分が送ったもの。
-    pub sent: BTreeSet<String>,
-    /// 手元の中身は、記録と同じでも、人が戻したもの。削除を送った後や、同期が書いた後に変わっている。
+    /// 送った中身の `hash` ごとの要求。
+    pub sent: BTreeMap<String, Sending>,
+    /// 送った削除。
+    pub deletion: Option<Sending>,
+    /// 手元の中身は、記録と同じでも、人が戻したもの。
     pub is_edited: bool,
     /// 同期が、手元のファイルを変えようとした。
     pub change: Option<Change>,
+}
+
+/// 答えの届いていない要求。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sending {
+    pub at: SystemTime,
+    /// その後の要求に、サーバーが、前の行のままだと答えた。それでも、まだ途中にあって、これから届くことがある。
+    pub is_answered: bool,
+}
+
+impl Sending {
+    pub fn now() -> Sending {
+        Sending { at: SystemTime::now(), is_answered: false }
+    }
+
+    /// `now` までに届いていなければ、もう届かないか。
+    fn is_over(&self, now: SystemTime) -> bool {
+        self.is_answered && now.duration_since(self.at).is_ok_and(|age| age >= LATE)
+    }
+}
+
+impl Doubt {
+    /// 答えのない要求か。
+    pub fn has_requests(&self) -> bool {
+        !self.sent.is_empty() || self.deletion.is_some()
+    }
+
+    /// 送った後に、サーバーの答えが 1 度もないものがあるか。
+    pub fn is_unanswered(&self) -> bool {
+        self.sent.values().chain(&self.deletion).any(|sending| !sending.is_answered)
+    }
+
+    /// サーバーは前の行のままで、手元と同じ。届いていない要求だけを、届くことがなくなるまで覚えておく。
+    pub fn answer(&mut self, now: SystemTime) {
+        (self.is_edited, self.change) = (false, None);
+        self.sent.values_mut().chain(&mut self.deletion).for_each(|sending| sending.is_answered = true);
+        self.expire(now);
+    }
+
+    /// `now` に受け取った変更に、新しい行がなかった。
+    pub fn expire(&mut self, now: SystemTime) {
+        self.sent.retain(|_, sending| !sending.is_over(now));
+        self.deletion.take_if(|sending| sending.is_over(now));
+    }
+
+    /// 時計が戻ったら、今送ったことにする。いつまでも残らないように。
+    pub fn follow_clock(&mut self, now: SystemTime) {
+        self.sent.values_mut().chain(&mut self.deletion).for_each(|sending| sending.at = sending.at.min(now));
+    }
 }
 
 /// 同期が手元のファイルを変える前の様子。
@@ -152,10 +207,23 @@ fn write_doubt((key, doubt): (&String, &Doubt)) -> Value {
     });
     json!({
         "key": (key.as_str()),
-        "sent": (Value::Array(doubt.sent.iter().map(hash).collect())),
+        "sent": (Value::Array(doubt.sent.iter().map(|(hash, one)| write_sending(Some(hash), one)).collect())),
+        "deletion": (doubt.deletion.as_ref().map_or(Value::Null, |one| write_sending(None, one))),
         "edited": (doubt.is_edited),
         "change": change,
     })
+}
+
+fn write_sending(hash: Option<&String>, sending: &Sending) -> Value {
+    json!({
+        "hash": (hash.map_or(Value::Null, |hash| json!(hash.as_str()))),
+        "at": (write_time(sending.at)),
+        "answered": (sending.is_answered),
+    })
+}
+
+fn read_sending(value: &Value) -> Option<Sending> {
+    Some(Sending { at: read_time(value.get("at")?)?, is_answered: value.get("answered")?.as_bool()? })
 }
 
 fn read_doubts(value: &Value) -> Option<BTreeMap<String, Doubt>> {
@@ -168,9 +236,11 @@ fn read_doubts(value: &Value) -> Option<BTreeMap<String, Doubt>> {
         let before = maybe(value.get("before")?, read_stamp)?;
         Some(Change { hash: maybe(value.get("hash")?, hash)?, before })
     };
+    let sent = |value: &Value| Some((hash(value.get("hash")?)?, read_sending(value)?));
     let doubt = |value: &Value| {
         let doubt = Doubt {
-            sent: value.get("sent")?.as_array()?.iter().map(hash).collect::<Option<_>>()?,
+            sent: value.get("sent")?.as_array()?.iter().map(sent).collect::<Option<_>>()?,
+            deletion: maybe(value.get("deletion")?, read_sending)?,
             is_edited: value.get("edited")?.as_bool()?,
             change: maybe(value.get("change")?, change)?,
         };
@@ -271,11 +341,19 @@ mod tests {
         }
     }
 
-    fn doubts() -> [(&'static str, Doubt); 4] {
+    fn doubts() -> [(&'static str, Doubt); 5] {
+        let sending = |is_answered| Sending { at: SystemTime::UNIX_EPOCH + LATE, is_answered };
         let before = Some(stamp(SystemTime::UNIX_EPOCH));
         let hash = Some(HASH.to_owned());
         [
-            ("doubt.md", Doubt { sent: [HASH.into(), "f".repeat(64)].into(), ..Doubt::default() }),
+            (
+                "doubt.md",
+                Doubt {
+                    sent: [(HASH.into(), sending(true)), ("f".repeat(64), sending(false))].into(),
+                    ..Doubt::default()
+                },
+            ),
+            ("deleting.md", Doubt { deletion: Some(sending(false)), ..Doubt::default() }),
             ("edited.md", Doubt { is_edited: true, ..Doubt::default() }),
             ("removing.md", Doubt { change: Some(Change { hash: None, before }), ..Doubt::default() }),
             ("writing.md", Doubt { change: Some(Change { hash, before: None }), ..Doubt::default() }),
@@ -285,6 +363,12 @@ mod tests {
     fn row(path: &str, deleted: bool) -> Row {
         let kind = Kind::of(path).unwrap();
         Row { path: path.into(), seq: u64::MAX, hash: HASH.into(), size: 1 << 53 | 1, kind, deleted }
+    }
+
+    /// curl があきらめる前に、忘れてはいけない。
+    #[test]
+    fn waits_longer_than_curl() {
+        assert_eq!((LATE - LONGEST, LATE), (Duration::from_secs(60), Duration::from_secs(31 * 60)));
     }
 
     #[test]
@@ -370,6 +454,8 @@ mod tests {
             with(r#""doubts":["#, r#""x":["#),
             with(r#""doubts":["#, r#""doubts":[null,"#),
             with(r#""edited":true"#, r#""edited":1"#),
+            with(r#""answered":true"#, r#""answered":null"#),
+            with(r#""deletion":null"#, r#""x":null"#),
             with(&"f".repeat(64), "h"),
             with(r#""before":null"#, r#""x":null"#),
             // 1 秒を超えるナノ秒と、表せない時刻

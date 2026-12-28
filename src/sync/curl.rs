@@ -7,6 +7,7 @@ use std::hash::BuildHasher as _;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// 1 回の curl で送る数と、中身の合計。
 const MAX_REQUESTS: usize = 32;
@@ -27,6 +28,9 @@ struct Limits {
 }
 
 const LIMITS: Limits = Limits { short: 120, file: 1800, stall: 60 };
+
+/// 1 つの要求が、いちばん長くかかる時間。アプリが終わっても、curl はここまで動いていることがある。
+pub const LONGEST: Duration = Duration::from_secs(LIMITS.file as u64);
 
 // 鍵を表示してしまわないよう、Debug は付けない。
 pub struct Curl {
