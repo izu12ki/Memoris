@@ -321,9 +321,11 @@ export class Notes extends DurableObject<Cloudflare.Env> {
   ): { row: Row } | { error: "stale" | "name-taken" | "not-found"; row?: Row } {
     const found = this.find(path);
     const live = found?.deleted_at === null;
-    if (live && found.path !== path) return { error: "name-taken" };
+    const renamed = live && found.path !== path;
+    // 今の行を知っている端末だけが、大文字と小文字を変えられる
+    if (renamed && base !== found.seq) return { error: "name-taken" };
     // 送り直しを競合にしない
-    if (live && found.hash === hash) return { row: toRow(found) };
+    if (live && !renamed && found.hash === hash) return { row: toRow(found) };
     // 消した行には、新規（0）としても、その行の続きとしても書ける
     const fresh = base === 0 && !live;
     if (!fresh && base !== found?.seq) return found ? { error: "stale", row: toRow(found) } : { error: "not-found" };

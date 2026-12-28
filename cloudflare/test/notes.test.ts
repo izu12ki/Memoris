@@ -136,14 +136,37 @@ describe("/v1", () => {
     expect((await changes()).rows).toHaveLength(1);
   });
 
-  it("大文字小文字だけ違うパスは 409 name-taken", async () => {
+  it("base が今の seq でなければ、大文字小文字だけ違うパスは 409 name-taken", async () => {
     await put("a.md", "one", 0);
     for (const body of ["one", "two"]) {
-      const res = await put("A.md", body, 0);
-      expect(res.status).toBe(409);
-      expect(await res.json()).toEqual({ error: "name-taken" });
+      for (const base of [0, 99]) {
+        const res = await put("A.md", body, base);
+        expect(res.status).toBe(409);
+        expect(await res.json()).toEqual({ error: "name-taken" });
+      }
     }
     expect((await call(file("A.md"))).status).toBe(404);
+  });
+
+  it.each(["one", "two"])("今の seq を base にすると、大文字小文字だけの違う名前に変わる（中身 %s）", async (body) => {
+    await put("a.md", "one", 0);
+    await put("b.md", "other", 0);
+    const res = await put("A.md", body, 1);
+    expect(res.status).toBe(200);
+    const row = { path: "A.md", seq: 3, hash: await sha256(body), size: 3, kind: "note", deleted: false };
+    expect(await res.json()).toEqual(row);
+    expect((await changes(2)).rows).toEqual([row]);
+    expect(await (await call(file("A.md"))).text()).toBe(body);
+    expect((await call(file("a.md"))).status).toBe(404);
+
+    // 答えが届かずに送り直しても、seq は増えない
+    const again = await put("A.md", body, 1);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toEqual(row);
+    expect((await changes()).next).toBe(3);
+    expect(await sql("SELECT COUNT(*) AS n FROM bodies")).toEqual([{ n: 2 }]);
+    // 前の名前に戻すにも、今の seq が要る
+    expect(await (await put("a.md", body, 1)).json()).toEqual({ error: "name-taken" });
   });
 
   it.each([0, 2])("消した後は、大文字小文字の違う名前が同じ行に入る（base %i）", async (base) => {
