@@ -16,7 +16,8 @@ pub struct Entry {
     pub path: String,
     pub seq: u64,
     pub hash: String,
-    /// `hash` を求めたときのファイル。同じなら、次は読まない。None なら、次に必ず読む。
+    /// `Local` の `stamp` をそのまま入れる。同じなら、次は読まずに `hash` を使う。None なら、次に必ず読む。
+    /// 書いたばかりのファイルは None にする。
     pub stamp: Option<Stamp>,
 }
 
@@ -137,8 +138,14 @@ mod tests {
 
     const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
+    /// 十分に時間がたってから調べたことにする。
+    fn settled(file: &Path) -> Stamp {
+        let later = SystemTime::now() + Duration::from_secs(3600);
+        Stamp::settled(&fs::metadata(file).unwrap(), later).unwrap()
+    }
+
     fn stamp(modified: SystemTime) -> Stamp {
-        let mut stamp = Stamp::new(&fs::metadata(env!("CARGO_MANIFEST_DIR")).unwrap());
+        let mut stamp = settled(Path::new(env!("CARGO_MANIFEST_DIR")));
         (stamp.modified, stamp.len) = (modified, u64::MAX);
         #[cfg(unix)]
         {
@@ -193,7 +200,7 @@ mod tests {
             if let Some(time) = time {
                 fs::File::options().write(true).open(&note).unwrap().set_modified(time).unwrap();
             }
-            let real = Stamp::new(&fs::metadata(&note).unwrap());
+            let real = settled(&note);
             let mut record = record();
             record.files.get_mut("old.md").unwrap().stamp = Some(real);
             record.save(&file).unwrap();

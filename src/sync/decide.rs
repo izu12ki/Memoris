@@ -73,16 +73,12 @@ pub fn too_many(known: usize, gone: usize) -> Option<Halt> {
 mod tests {
     use super::super::Kind;
     use super::*;
-    use std::time::SystemTime;
 
     fn local(hash: &str) -> Local {
-        let here = std::fs::metadata(env!("CARGO_MANIFEST_DIR")).unwrap();
-        let mut stamp = crate::store::Stamp::new(&here);
-        stamp.modified = SystemTime::UNIX_EPOCH;
         Local {
             path: "a.md".into(),
             file: "a.md".into(),
-            stamp,
+            stamp: None,
             hash: hash.into(),
             size: 1,
             kind: Kind::Note,

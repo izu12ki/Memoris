@@ -64,7 +64,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    pub(crate) fn new(meta: &fs::Metadata) -> Stamp {
+    fn new(meta: &fs::Metadata) -> Stamp {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
         Stamp {
@@ -75,6 +75,16 @@ impl Stamp {
             #[cfg(not(unix))]
             created: meta.created().ok(),
         }
+    }
+
+    /// 覚えておいてよいファイルのもの。変わったばかりか、更新日時が未来なら None。
+    /// `now` には、中身を読むより前の時刻を渡す。
+    pub(crate) fn settled(meta: &fs::Metadata, now: SystemTime) -> Option<Stamp> {
+        Some(Stamp::new(meta)).filter(|stamp| stamp.is_settled(now))
+    }
+
+    fn is_settled(&self, now: SystemTime) -> bool {
+        now.duration_since(self.modified).is_ok_and(|age| age > SETTLED)
     }
 }
 
@@ -140,8 +150,7 @@ impl Searcher {
                 }
                 found.hits.push(hit);
             }
-            let settled = now.duration_since(note.stamp.modified).is_ok_and(|age| age > SETTLED);
-            if let Some(digest) = note.digest.or(new.digest).filter(|_| settled) {
+            if let Some(digest) = note.digest.or(new.digest).filter(|_| note.stamp.is_settled(now)) {
                 size += digest.size();
                 if size <= MOST_SEEN {
                     seen.insert(note.path, (note.stamp, digest));
@@ -353,6 +362,21 @@ mod tests {
         let mut lines: Vec<String> = found(dir, query).hits.into_iter().map(|h| h.text).collect();
         lines.sort();
         lines
+    }
+
+    #[test]
+    fn only_a_settled_stamp_is_worth_remembering() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.md");
+        fs::write(&file, "a").unwrap();
+        let meta = fs::metadata(&file).unwrap();
+        let written = meta.modified().unwrap();
+        let settled = |now| Stamp::settled(&meta, now).is_some();
+        let second = Duration::from_secs(1);
+        assert!(!settled(written - second), "更新日時が未来");
+        assert!(!settled(written));
+        assert!(!settled(written + SETTLED));
+        assert!(settled(written + SETTLED + second));
     }
 
     #[test]
