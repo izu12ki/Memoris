@@ -4,6 +4,7 @@ use super::fonts::FontPage;
 use super::images::Images;
 use super::popup::Popup;
 use super::settings::Tab;
+use super::sync::Syncing;
 use super::table::Tables;
 use super::update::Updates;
 use super::watch::Watch;
@@ -30,6 +31,12 @@ pub enum Notice {
     PinFailed(String),
     ImageFailed(String),
     ImageNotCopied(String),
+    /// 開いているメモが、ほかの端末で消された。
+    RemovedElsewhere,
+    /// たくさんのメモが一度になくなった。削除を送る前に尋ねる。
+    ManyGone(usize),
+    /// 同期はやめたが、鍵が保管場所に残っているかもしれない。
+    KeyNotForgotten(String),
 }
 
 pub struct State {
@@ -55,7 +62,7 @@ pub struct State {
     check: bool,
     /// 保存に失敗したとき、次に試す時刻。
     retry: Option<f64>,
-    clock: f64,
+    pub(super) clock: f64,
     /// 入力やキャレットの移動があった。
     stirred: bool,
     /// キャレットの点滅を止める時刻。点滅のたびの描き直しをなくし、待機中の CPU を 0 にする。
@@ -82,10 +89,11 @@ pub struct State {
     /// 選ばずに写した行。貼るときは、行の途中に割り込ませない。
     pub(super) copied_line: Option<String>,
     watch: Option<Watch>,
-    config_dir: PathBuf,
+    pub(super) config_dir: PathBuf,
     /// OS の優先順の言語。
     pub(super) languages: Vec<String>,
     pub updates: Updates,
+    pub syncing: Syncing,
     pub settings_tab: Tab,
     /// 設定の窓で、書体を選んでいる間だけある。
     pub(super) fonts: Option<FontPage>,
@@ -153,6 +161,7 @@ impl State {
             config_dir,
             languages: languages.to_owned(),
             updates: Updates::default(),
+            syncing: Syncing::default(),
             settings_tab: Tab::default(),
             fonts: None,
             settings: None,
@@ -257,8 +266,8 @@ impl State {
                 false
             }
             Ok(doc) => {
-                // 控えを残した知らせは、読んで閉じるまで出しておく。
-                if !matches!(self.notice, Some(Notice::Conflict(_))) {
+                // 控えを残した知らせは、読んで閉じるまで出しておく。答えを待つ知らせも同じ。
+                if !matches!(self.notice, Some(Notice::Conflict(_) | Notice::ManyGone(_))) {
                     self.notice = None;
                 }
                 let moved = self.doc.as_ref().is_none_or(|d| d.path != doc.path);
@@ -314,6 +323,7 @@ impl State {
         self.within.open = false;
         self.follow();
         if exists {
+            self.note_is_there();
             self.remember();
         }
     }
@@ -323,6 +333,7 @@ impl State {
         self.images.set_waker(wake.clone());
         self.listing.set_waker(wake.clone());
         self.updates.set_waker(wake.clone());
+        self.syncing.set_waker(wake.clone());
         self.check_on_launch();
         self.watch = Some(Watch::new(move || wake()));
         self.follow();
@@ -335,7 +346,7 @@ impl State {
     }
 
     /// 履歴の先頭に入れる。履歴が書けなくても、編集は続けられる。
-    fn remember(&mut self) {
+    pub(super) fn remember(&mut self) {
         if let Some(doc) = &self.doc {
             let _ = self.recent.touch(&doc.path);
         }
@@ -343,7 +354,7 @@ impl State {
     }
 
     /// なくなったファイルを一覧から外す。
-    fn prune_list(&mut self) {
+    pub(super) fn prune_list(&mut self) {
         let open = self.doc.as_ref().map(|d| d.path.as_path());
         self.recent.prune(open);
         let there = |p: &&PathBuf| Some(p.as_path()) == open || p.is_file();
@@ -404,6 +415,11 @@ impl State {
         self.stirred();
         self.images.forget();
         self.check_disk();
+        self.read_titles();
+    }
+
+    /// 開いていないメモも、題名を読み直す。
+    pub(super) fn read_titles(&mut self) {
         // 題名だけを読み直す。戻るためのクリックが別のメモに当たらないよう、行は動かさない。
         // `list` が覚えている題名は使わず、あるファイルは読み直す。
         let (mut titles, mut pinned) = (std::mem::take(&mut self.titles), std::mem::take(&mut self.pinned));
@@ -437,7 +453,13 @@ impl State {
     fn leave(&mut self) {
         self.finish_typing();
         self.check_disk();
-        if self.notice == Some(Notice::Deleted)
+        // たくさんなくなったことを尋ねている間は、`Deleted` の代わりにその知らせが出ている。
+        let is_deleted = match self.notice {
+            Some(Notice::Deleted) => true,
+            Some(Notice::ManyGone(_)) => !self.let_go && self.is_missing(),
+            _ => false,
+        };
+        if is_deleted
             && !self.edit.text.is_empty()
             && let Some(doc) = &mut self.doc
         {
@@ -491,6 +513,7 @@ impl State {
         redraw |= self.finish_copying_image(tx);
         redraw |= self.take_update(tx);
         redraw |= self.keep_in_sync(clock, tx);
+        redraw |= self.take_synced();
         // 変換の確定は、知らせなしに起きることもある。
         self.look(false);
         redraw |= self.look_for_emoji(tx);
@@ -505,8 +528,8 @@ impl State {
         }
         let spell = self.config.spellcheck.then_some(self.typing_until);
         // 過ぎた時刻は、変換が終わるのを待っている保存。次の入力で起きる。
-        let next =
-            self.next_save().into_iter().chain(rests).chain(spell).filter(|&t| t > clock).reduce(f64::min);
+        let waits = [self.next_save(), rests, spell, self.sync_due()];
+        let next = waits.into_iter().flatten().filter(|&t| t > clock).reduce(f64::min);
         if let Some(next) = next {
             tx.wake_after(Duration::from_secs_f64(next - clock));
         }
@@ -547,6 +570,11 @@ impl State {
         self.doc.as_ref().is_some_and(|d| !matches!(d.disk_state(), Ok(DiskState::Same)))
     }
 
+    /// あったファイルが、なくなっているか。
+    fn is_missing(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| matches!(d.disk_state(), Ok(DiskState::Missing)))
+    }
+
     /// 外での変更を取り込む。変換中なら、確定してから次の `tick` で行う。
     pub fn check_disk(&mut self) {
         self.check = self.is_composing();
@@ -566,11 +594,48 @@ impl State {
             Ok(DiskState::Missing) if self.let_go => {}
             // 保存できない知らせのほうが大事。保存できれば、ファイルも元に戻る。
             Ok(DiskState::Missing) if matches!(self.notice, Some(Notice::SaveFailed(_))) => {}
-            Ok(DiskState::Missing) => self.notice = Some(Notice::Deleted),
-            Ok(DiskState::Same) if self.notice == Some(Notice::Deleted) => self.notice = None,
+            Ok(DiskState::Missing) => {
+                if !self.sync_took_note() && !matches!(self.notice, Some(Notice::ManyGone(_))) {
+                    self.notice = Some(Notice::Deleted);
+                }
+            }
+            Ok(DiskState::Same) => self.is_back(),
             // 一時的に読めないだけのこともある。保存のときに改めて確かめる。
-            Ok(DiskState::Same) | Err(_) => {}
+            Err(_) => {}
         }
+    }
+
+    /// 消えていたファイルが、またあった。
+    fn is_back(&mut self) {
+        self.let_go = false;
+        self.note_is_there();
+        if matches!(self.notice, Some(Notice::Deleted | Notice::RemovedElsewhere)) {
+            self.notice = None;
+        }
+    }
+
+    /// 開いているメモを、同期が外した。ほかの端末で消したことに従い、書いていなければ作り直さない。
+    pub(super) fn note_removed_elsewhere(&mut self) {
+        let Some(doc) = &mut self.doc else { return };
+        doc.text.clone_from(&self.edit.text);
+        if doc.is_dirty() {
+            // 外される前に書いた、まだ保存していない文章がある。
+            self.save();
+        } else {
+            self.let_go = true;
+            self.notice = Some(Notice::RemovedElsewhere);
+        }
+    }
+
+    /// 開いているメモのファイルの名前が変わった。
+    pub(super) fn rename_note(&mut self, to: PathBuf) {
+        let Some(doc) = &mut self.doc else { return };
+        let old = std::mem::replace(&mut doc.path, to);
+        // 覚えられなくても、編集は続けられる。
+        let _ = self.recent.rename(&old, &doc.path);
+        let _ = self.pins.rename(&old, &doc.path);
+        self.follow();
+        self.prune_list();
     }
 
     fn reload(&mut self) {
@@ -581,9 +646,7 @@ impl State {
                 self.replace_text(&doc.text);
                 self.doc = Some(doc);
                 self.sync_list();
-                if self.notice == Some(Notice::Deleted) {
-                    self.notice = None;
-                }
+                self.is_back();
             }
             Err(OpenError::NotUtf8) => self.notice = Some(Notice::NotUtf8),
             Err(OpenError::Io(_)) => {}
@@ -629,6 +692,7 @@ impl State {
         self.autosave.saved();
         self.retry = None;
         self.touched = false;
+        self.follow_rename();
         let Some(doc) = &mut self.doc else { return };
         doc.text.clone_from(&self.edit.text);
         match doc.save(now()) {
@@ -638,16 +702,22 @@ impl State {
                 }
             }
             Ok(SaveOutcome::Saved) => {
-                if matches!(self.notice, Some(Notice::SaveFailed(_) | Notice::Deleted)) {
+                if matches!(
+                    self.notice,
+                    Some(Notice::SaveFailed(_) | Notice::Deleted | Notice::RemovedElsewhere)
+                ) {
                     self.notice = None;
                 }
                 self.let_go = false;
+                self.note_is_there();
+                self.syncing.saved();
                 self.follow();
                 self.remember();
             }
             Ok(SaveOutcome::Conflict { copy }) => {
                 let text = doc.text.clone();
                 self.replace_text(&text);
+                self.syncing.saved();
                 // 知らせを見る前に終了しても、一覧から見つけられるようにする。
                 let _ = self.recent.touch(&copy);
                 self.remember();
@@ -663,6 +733,8 @@ impl State {
     pub fn use_folder(&mut self, folder: &Path) {
         let written = Config::set_folder(&self.config_file(), folder);
         self.config.folder = Some(folder.to_owned());
+        // 覚えたフォルダと違えば、通信せずに止まる。
+        self.sync_now();
         self.end_search();
         self.new_note(now());
         if let Err(e) = written {

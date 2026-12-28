@@ -97,6 +97,12 @@ pub struct Words {
     /// 競合の控えのファイル名に入れる言葉。
     pub conflict_label: &'static str,
     pub deleted: &'static str,
+    pub removed_elsewhere: &'static str,
+    /// `{n}` は件数。画像も数える。
+    pub many_gone: &'static str,
+    pub delete_everywhere: &'static str,
+    pub restore_from_server: &'static str,
+    pub key_not_forgotten: &'static str,
     pub config_error: &'static str,
     pub config_template: &'static str,
     pub image_failed: &'static str,
@@ -322,6 +328,7 @@ mod tests {
                 );
             }
             assert!(w.config_template.contains(&codes), "{lang:?}");
+            assert_eq!(w.many_gone.matches("{n}").count(), 1, "{lang:?}");
             // 印を外した行が、そのまま設定として読める。
             let settings: String = w
                 .config_template

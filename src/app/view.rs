@@ -6,6 +6,7 @@ use super::state::{Notice, State};
 use super::table::GUTTER;
 use super::within::find_bar;
 use crate::store::default_folder;
+use crate::sync::Answer;
 use rune::tok::{self, type_};
 use rune::{Cx, DragAutoScroll, El, ScrollSpec, Tx, col, el, row, text};
 
@@ -164,16 +165,39 @@ fn banner(s: &State, notice: &Notice, dark: bool) -> El {
         Notice::PinFailed(e) => with(w.pin_failed, e),
         Notice::ImageFailed(e) => with(w.image_failed, e),
         Notice::ImageNotCopied(e) => with(w.image_not_copied, e),
+        Notice::RemovedElsewhere => w.removed_elsewhere.to_owned(),
+        Notice::ManyGone(count) => w.many_gone.replace("{n}", &count.to_string()),
+        Notice::KeyNotForgotten(e) => with(w.key_not_forgotten, e),
     };
-    row()
-        .key("notice")
-        .role("alert")
+    let line = row()
         .w_full()
-        .px(48.0)
-        .py(8.0)
         .gap(12.0)
         .center_y()
-        .fill(t.press)
         .child(text(message).font(type_::LABEL).color(t.text).wrap().grow(1.0).min_w(0.0))
-        .child(button("notice-close", w.close, false, dark).on_press(State::dismiss))
+        .child(button("notice-close", w.close, false, dark).on_press(State::dismiss));
+    let mut banner = col().key("notice").role("alert").w_full().px(48.0).py(8.0).gap(8.0).fill(t.press);
+    banner = banner.child(line);
+    if matches!(notice, Notice::ManyGone(_)) {
+        banner = banner.child(many_gone_answers(s, dark));
+    }
+    banner
+}
+
+/// 消えたメモをどうするかを選ぶボタン。
+fn many_gone_answers(s: &State, dark: bool) -> El {
+    let (t, w) = (tok::theme(dark), s.words());
+    let choice = |key: &'static str, label: &str, answer: Answer| {
+        button(key, label, false, dark)
+            .focusable(true)
+            .border(1.0, t.text_secondary.alpha(0.3))
+            .on_press(move |s: &mut State| s.answer_many_gone(answer.clone()))
+    };
+    // 尋ねたときのものだけを渡す。その後に消えたものは、もう一度尋ねる。
+    let delete = Answer::DeleteEverywhere(s.syncing.gone.clone());
+    row()
+        .w_full()
+        .flex_wrap()
+        .gap(10.0)
+        .child(choice("restore-from-server", w.restore_from_server, Answer::RestoreFromServer))
+        .child(choice("delete-everywhere", w.delete_everywhere, delete))
 }
