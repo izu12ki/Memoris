@@ -1,5 +1,7 @@
 //! 利用者が自分の Cloudflare に置いたサーバーとの同期。
-//! 約束（/v1）は `cloudflare/src/index.ts` と `store.ts` が決める。画面にも `rune` にも頼らない。
+//! 約束（/v1）は `cloudflare/src/index.ts` と `store.ts` が決める。
+//! 画面には頼らない。`rune` を使うのは、鍵の保管（`account`）だけ。
+mod account;
 pub mod curl;
 pub mod decide;
 pub mod engine;
@@ -10,6 +12,7 @@ pub mod record;
 pub mod remote;
 pub mod scan;
 
+pub use account::{Account, BadUrl, clean_url, forget_key, load_key, new_key, save_key};
 pub use curl::Curl;
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
 pub use engine::{Answer, Places, Report, Stopped, sync};

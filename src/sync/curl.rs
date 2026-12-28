@@ -192,7 +192,7 @@ fn batches(requests: &[Request]) -> Vec<&[Request]> {
 }
 
 /// `http://localhost:80@example.com` のように、行き先が違うものは含めない。
-fn is_local(url: &str) -> bool {
+pub(super) fn is_local(url: &str) -> bool {
     ["http://localhost:", "http://127.0.0.1:"].iter().filter_map(|start| url.strip_prefix(start)).any(
         |rest| {
             let port = rest.split('/').next().unwrap_or_default();
