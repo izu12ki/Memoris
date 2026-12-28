@@ -1,0 +1,158 @@
+//! 利用者が自分の Cloudflare に置いたサーバーとの同期。
+//! 約束（/v1）は `cloudflare/src/index.ts` と `store.ts` が決める。画面にも `rune` にも頼らない。
+pub mod curl;
+#[doc(hidden)]
+pub mod fake;
+pub mod remote;
+
+pub use curl::Curl;
+pub use remote::{Failure, Kind, Remote, Row, Upload, Usage};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Put,
+    Delete,
+}
+
+pub struct Request {
+    pub method: Method,
+    /// `/v1/…`。パスは % で書き換えてある。
+    pub target: String,
+    pub headers: Vec<(&'static str, String)>,
+    /// `Put` のときだけ送る。
+    pub body: Vec<u8>,
+}
+
+pub struct Response {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// 答えが届かなかった。後でやり直せばよい。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Offline;
+
+/// サーバーとのやりとり。同時に送るので、届く順は決まらない。
+pub trait Transport: Send {
+    /// 答えは `requests` と同じ順。
+    fn send(&self, requests: &[Request]) -> Vec<Result<Response, Offline>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fake::{FakeServer, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, PAGE_ROWS};
+    use super::*;
+    use rune_sha::{hex_lower, sha256};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// 同じ手順を当てて、答えを並べる。`folder` は、サーバーでまだ使っていない名前にする。
+    fn contract<T: Transport>(remote: &Remote<T>, folder: &str) -> Vec<String> {
+        let id = remote.status().unwrap();
+        assert!(!id.is_empty());
+        assert_eq!(remote.status().unwrap(), id);
+        let start = remote.changes(0).unwrap().1;
+        let images = remote.usage().unwrap().images;
+        let shift = |mut row: Row| {
+            row.seq -= start;
+            row
+        };
+        let shown = |result: Result<Row, Failure>| match result {
+            Err(Failure::Stale(row)) => Err(Failure::Stale(shift(row))),
+            other => other.map(shift),
+        };
+        let upload = |path: &str, base: u64, body: &[u8]| Upload {
+            path: format!("{folder}/{path}"),
+            base,
+            hash: hex_lower(&sha256(body)),
+            body: body.to_vec(),
+        };
+        let mut log = Vec::new();
+        let mut note = |step: &str, answer: Result<Row, Failure>| {
+            log.push(format!("{step}: {:?}", shown(answer.clone())));
+            answer
+        };
+        let put = |file: Upload| remote.put(vec![file]).remove(0);
+        let delete = |path: &str, base: u64| remote.delete(&[(format!("{folder}/{path}"), base)]).remove(0);
+        let get = |row: &Row| remote.get(std::slice::from_ref(row)).remove(0);
+
+        let name = "a b#?%'(が.md";
+        let one = note("add", put(upload(name, 0, b"one"))).unwrap();
+        assert_eq!(get(&one).unwrap(), b"one");
+        let _ = note("same again", put(upload(name, 0, b"one")));
+        let _ = note("same in NFD", put(upload("a b#?%'(か\u{3099}.md", 0, b"one")));
+        let _ = note("stale", put(upload(name, 0, b"two")));
+        let two = note("update", put(upload(name, one.seq, b"two"))).unwrap();
+        assert_eq!(get(&one), Err(Failure::Offline), "前の行の hash とは合わない");
+        let _ = note("other case", put(upload("A b#?%'(が.md", 0, b"two")));
+        let _ = note("bad hash", put(Upload { hash: one.hash.clone(), ..upload(name, two.seq, b"three") }));
+        let _ = note("bad path", put(upload(".git/a.md", 0, b"x")));
+        let _ = note("bad kind", put(upload("a.txt", 0, b"x")));
+        let _ = note("unknown base", put(upload("new.md", start + 1_000_000, b"x")));
+        let _ = note("delete stale", delete(name, one.seq));
+        let gone = note("delete", delete(name, two.seq)).unwrap();
+        let _ = note("delete again", delete(name, 0));
+        let _ = note("delete missing", delete("none.md", 0));
+        assert_eq!(get(&two), Err(Failure::NotFound));
+        let _ = note("stale on deleted", put(upload(name, one.seq, b"four")));
+        let _ = note("back in other case", put(upload("A b#?%'(が.md", gone.seq, b"four")));
+        let empty = note("empty", put(upload("empty.md", 0, b""))).unwrap();
+        assert_eq!(get(&empty).unwrap(), b"");
+
+        // 画像は、前の実行と中身が同じにならないようにする
+        let picture: Vec<u8> = folder.bytes().chain((0..3_000_000u32).map(|i| (i % 251) as u8)).collect();
+        let image = note("picture", put(upload("p.png", 0, &picture))).unwrap();
+        assert!(get(&image).unwrap() == picture);
+        let _ = note("same picture", put(upload("q.JPG", 0, &picture)));
+        let _ = note(
+            "bad picture",
+            put(Upload { hash: hex_lower(&sha256(folder.as_bytes())), ..upload("r.png", 0, b"r") }),
+        );
+        let _ = note("no picture hash", put(Upload { hash: String::new(), ..upload("r.png", 0, b"r") }));
+        let _ = note("stale picture", put(upload("p.png", 0, format!("{folder}2").as_bytes())));
+        let _ = note("delete picture", delete("p.png", image.seq));
+        let _ = note("largest note", put(upload("max.md", 0, &vec![b'a'; MAX_NOTE_BYTES as usize])));
+        let _ = note("large note", put(upload("over.md", 0, &vec![b'a'; MAX_NOTE_BYTES as usize + 1])));
+        let _ = note("large picture", put(upload("over.png", 0, &vec![0; MAX_IMAGE_BYTES as usize + 1])));
+
+        let (rows, next) = remote.changes(start).unwrap();
+        log.push(format!("changes: {} {:?}", next - start, rows.into_iter().map(shift).collect::<Vec<_>>()));
+        log.push(format!("images: {}", remote.usage().unwrap().images - images));
+
+        // 1 ページにも、1 回の送信にも入らない数。seq の順は決まらない
+        let many: Vec<_> = (0..PAGE_ROWS + 10)
+            .map(|i| upload(&format!("many/{i}.md"), 0, format!("{i}").as_bytes()))
+            .collect();
+        let rows: Vec<Row> = remote.put(many).into_iter().map(Result::unwrap).collect();
+        for (i, body) in remote.get(&rows).into_iter().enumerate() {
+            assert_eq!(rows[i].path, format!("{folder}/many/{i}.md"));
+            assert_eq!(body.unwrap(), format!("{i}").as_bytes());
+        }
+        let mut sorted = rows.clone();
+        sorted.sort_by_key(|row| row.seq);
+        let last = sorted[sorted.len() - 1].seq;
+        assert_eq!(remote.changes(next).unwrap(), (sorted, last));
+        log
+    }
+
+    /// 本物と同じ手順を通ることを、手元のサーバーで確かめる。
+    #[test]
+    fn the_fake_server_follows_the_contract() {
+        let log = contract(&Remote::new(FakeServer::default()), "test");
+        assert!(log[0].starts_with("add: Ok(Row { path: \"test/a b#?%'(が.md\", seq: 1,"), "{}", log[0]);
+    }
+
+    /// `npx wrangler dev` で動かした Worker に、curl で本当に送る。
+    #[test]
+    #[ignore = "MEMORIS_SYNC_URL と MEMORIS_SYNC_KEY が要る"]
+    fn speaks_to_a_real_worker() {
+        let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} がない"));
+        let (url, key) = (var("MEMORIS_SYNC_URL"), var("MEMORIS_SYNC_KEY"));
+        let folder = format!("test-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
+        assert_eq!(Remote::new(Curl::new(&url, "wrong")).status(), Err(Failure::Unauthorized));
+        let real = contract(&Remote::new(Curl::new(&url, &key)), &folder);
+        let fake = contract(&Remote::new(FakeServer::default()), &folder);
+        assert_eq!(real, fake);
+    }
+}

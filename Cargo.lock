@@ -273,6 +273,9 @@ dependencies = [
  "pulldown-cmark",
  "rune",
  "rune-fs-watch",
+ "rune-json",
+ "rune-sha",
+ "rune-unicode",
  "tempfile",
  "toml_edit",
 ]
@@ -940,6 +943,11 @@ dependencies = [
  "rune-spell",
  "rune-text",
 ]
+
+[[package]]
+name = "rune-sha"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=fe9b5cfd5409a32d66958d3ecad4645197ae2c75#fe9b5cfd5409a32d66958d3ecad4645197ae2c75"
 
 [[package]]
 name = "rune-shape"

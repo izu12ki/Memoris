@@ -1,0 +1,349 @@
+//! テスト用の、手元だけのサーバー。`cloudflare/src/index.ts` と `store.ts` と同じ答えを返す。
+use super::remote::is_hash;
+use super::{Kind, Method, Offline, Request, Response, Row, Transport};
+use rune_json::{Value, json};
+use rune_sha::{hex_lower, sha256};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+pub const MAX_NOTE_BYTES: u64 = 4_000_000;
+pub const MAX_IMAGE_BYTES: u64 = 25_000_000;
+pub const MAX_IMAGES_TOTAL_BYTES: u64 = 9_500_000_000;
+pub const PAGE_ROWS: usize = 500;
+
+/// `Clone` は同じサーバーを指す。
+#[derive(Clone, Default)]
+pub struct FakeServer(Arc<Mutex<State>>);
+
+#[derive(Default)]
+struct State {
+    fail: usize,
+    seq: u64,
+    /// 鍵は、大文字と小文字をそろえたパス。
+    files: HashMap<String, File>,
+    /// 置いた画像の大きさと、中身を確かめたか。鍵は hash。消した画像も残る。
+    pictures: HashMap<String, (u64, bool)>,
+    /// 消したメモのバイト数。
+    deleted: u64,
+}
+
+struct File {
+    row: Row,
+    body: Vec<u8>,
+}
+
+type Refused = (&'static str, Option<Row>);
+
+impl FakeServer {
+    /// 次の `n` 件の要求を、届かなかったことにする。
+    pub fn fail_next(&self, n: usize) {
+        self.state().fail = n;
+    }
+
+    /// 消した印も入れた、すべての行。`seq` の順。
+    pub fn rows(&self) -> Vec<Row> {
+        self.state().rows()
+    }
+
+    /// 消していないファイルの中身。
+    pub fn body(&self, path: &str) -> Option<Vec<u8>> {
+        self.state().live(path).map(|file| file.body.clone())
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Transport for FakeServer {
+    fn send(&self, requests: &[Request]) -> Vec<Result<Response, Offline>> {
+        let mut state = self.state();
+        let mut answer = |request| {
+            if state.fail > 0 {
+                state.fail -= 1;
+                return Err(Offline);
+            }
+            Ok(state.answer(request))
+        };
+        requests.iter().map(&mut answer).collect()
+    }
+}
+
+impl State {
+    fn answer(&mut self, request: &Request) -> Response {
+        let (path, query) = request.target.split_once('?').unwrap_or((&request.target, ""));
+        let mut headers = vec![("Memoris-Api".to_owned(), "1".to_owned())];
+        let result = match (request.method, path) {
+            (Method::Get, "/v1/status") => Ok(text(&json!({ "server": "fake", "api": 1 }))),
+            (Method::Get, "/v1/changes") => {
+                Ok(self.changes(query.strip_prefix("since=").and_then(|n| n.parse().ok()).unwrap_or(0)))
+            }
+            _ => match path.strip_prefix("/v1/files/") {
+                Some(encoded) => self.file(request, encoded, &mut headers),
+                None => Err(("not-found", None)),
+            },
+        };
+        headers.push(("Memoris-Usage".to_owned(), self.usage()));
+        let (status, body) = result.map_or_else(refusal, |body| (200, body));
+        Response { status, headers, body }
+    }
+
+    fn file(
+        &mut self,
+        request: &Request,
+        encoded: &str,
+        headers: &mut Vec<(String, String)>,
+    ) -> Result<Vec<u8>, Refused> {
+        let path = file_path(encoded).ok_or(("bad-path", None))?;
+        let kind = Kind::of(&path).ok_or(("bad-path", None))?;
+        let header = |name| request.headers.iter().find(|(n, _)| *n == name).map(|(_, value)| value.as_str());
+        // 数でなければ、どの seq とも合わない
+        let base = header("Memoris-Base").and_then(|n| n.parse().ok());
+        let row = match request.method {
+            Method::Get => {
+                let file = self.live(&path).ok_or(("not-found", None))?;
+                headers.push(("Memoris-Seq".to_owned(), file.row.seq.to_string()));
+                headers.push(("Memoris-Hash".to_owned(), file.row.hash.clone()));
+                return Ok(file.body.clone());
+            }
+            Method::Put => {
+                self.put(path, kind, header("Memoris-Hash").unwrap_or_default(), base, &request.body)?
+            }
+            Method::Delete => self.remove(&path, base)?,
+        };
+        Ok(text(&row_json(&row)))
+    }
+
+    fn changes(&self, since: u64) -> Vec<u8> {
+        let mut rows = self.rows();
+        rows.retain(|row| row.seq > since);
+        let more = rows.len() > PAGE_ROWS;
+        rows.truncate(PAGE_ROWS);
+        let next = rows.last().map_or(since, |row| row.seq);
+        let rows = Value::Array(rows.iter().map(row_json).collect());
+        text(&json!({ "rows": rows, "next": next, "more": more }))
+    }
+
+    fn put(
+        &mut self,
+        path: String,
+        kind: Kind,
+        hash: &str,
+        base: Option<u64>,
+        body: &[u8],
+    ) -> Result<Row, Refused> {
+        let size = body.len() as u64;
+        let max = if kind == Kind::Note { MAX_NOTE_BYTES } else { MAX_IMAGE_BYTES };
+        if size > max {
+            return Err(("too-large", None));
+        }
+        let matches = hex_lower(&sha256(body)) == hash;
+        if kind == Kind::Image && is_hash(hash) {
+            self.reserve(hash, size, matches)?;
+        }
+        if !matches {
+            return Err(("bad-hash", None));
+        }
+
+        let found = self.files.get(&path.to_lowercase()).map(|file| &file.row);
+        let live = found.filter(|row| !row.deleted);
+        if live.is_some_and(|row| row.path != path) {
+            return Err(("name-taken", None));
+        }
+        // 送り直しを競合にしない
+        if let Some(same) = live.filter(|row| row.hash == hash) {
+            return Ok(same.clone());
+        }
+        // 消した行には、新規（0）としても、その行の続きとしても書ける
+        let fresh = base == Some(0) && live.is_none();
+        if !fresh {
+            let row = found.ok_or(("not-found", None))?;
+            if base != Some(row.seq) {
+                return Err(("stale", Some(row.clone())));
+            }
+        }
+        self.seq += 1;
+        let row = Row { path, seq: self.seq, hash: hash.to_owned(), size, kind, deleted: false };
+        self.files.insert(row.path.to_lowercase(), File { row: row.clone(), body: body.to_vec() });
+        Ok(row)
+    }
+
+    /// 画像の場所を取る。中身を確かめるまでは、大きいほうで数える。
+    fn reserve(&mut self, hash: &str, size: u64, matches: bool) -> Result<(), Refused> {
+        let known = self.pictures.get(hash).copied();
+        let before = known.map_or(0, |(size, _)| size);
+        let reserved = if known.is_some_and(|(_, stored)| stored) { before } else { size.max(before) };
+        if reserved > before && self.image_bytes() + reserved - before > MAX_IMAGES_TOTAL_BYTES {
+            return Err(("full", None));
+        }
+        let stored = known.is_some_and(|(_, stored)| stored);
+        self.pictures.insert(hash.to_owned(), if matches { (size, true) } else { (reserved, stored) });
+        Ok(())
+    }
+
+    fn remove(&mut self, path: &str, base: Option<u64>) -> Result<Row, Refused> {
+        let file = self.files.get_mut(&path.to_lowercase()).ok_or(("not-found", None))?;
+        if file.row.deleted {
+            return Ok(file.row.clone());
+        }
+        if base != Some(file.row.seq) {
+            return Err(("stale", Some(file.row.clone())));
+        }
+        self.seq += 1;
+        (file.row.seq, file.row.deleted) = (self.seq, true);
+        file.body = Vec::new();
+        if file.row.kind == Kind::Note {
+            self.deleted += file.row.size;
+        }
+        Ok(file.row.clone())
+    }
+
+    fn live(&self, path: &str) -> Option<&File> {
+        self.files.get(&path.to_lowercase()).filter(|file| file.row.path == path && !file.row.deleted)
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let mut rows: Vec<Row> = self.files.values().map(|file| file.row.clone()).collect();
+        rows.sort_by_key(|row| row.seq);
+        rows
+    }
+
+    fn image_bytes(&self) -> u64 {
+        self.pictures.values().map(|(size, _)| size).sum()
+    }
+
+    /// 本物の 1 つ目はデータベースの大きさ。ここでは、メモのバイト数だけを数える。
+    fn usage(&self) -> String {
+        let live =
+            self.files.values().filter(|file| file.row.kind == Kind::Note).map(|file| file.body.len() as u64);
+        format!("{} {}", live.sum::<u64>() + self.deleted, self.image_bytes())
+    }
+}
+
+fn refusal((error, row): Refused) -> (u16, Vec<u8>) {
+    let status = match error {
+        "not-found" => 404,
+        "stale" | "name-taken" => 409,
+        "too-large" => 413,
+        "full" => 507,
+        _ => 400,
+    };
+    let body = match row {
+        Some(row) => json!({ "error": error, "row": (row_json(&row)) }),
+        None => json!({ "error": error }),
+    };
+    (status, text(&body))
+}
+
+fn row_json(row: &Row) -> Value {
+    json!({
+        "path": (row.path.as_str()),
+        "seq": (row.seq),
+        "hash": (row.hash.as_str()),
+        "size": (row.size),
+        "kind": (if row.kind == Kind::Note { "note" } else { "image" }),
+        "deleted": (row.deleted),
+    })
+}
+
+fn text(value: &Value) -> Vec<u8> {
+    value.to_string().into_bytes()
+}
+
+/// サーバーの `filePath` と `normalizePath`。
+fn file_path(encoded: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    for part in encoded.split('/') {
+        let part = decode(part)?;
+        // %2F で区切りを作らせない
+        if part.is_empty()
+            || part.starts_with('.')
+            || part.contains(|c: char| c.is_control() || "/\\".contains(c))
+        {
+            return None;
+        }
+        parts.push(part);
+    }
+    Some(rune_unicode::to_nfc(&parts.join("/")).into_owned())
+}
+
+fn decode(part: &str) -> Option<String> {
+    let mut bytes = Vec::new();
+    let mut rest = part.bytes();
+    while let Some(byte) = rest.next() {
+        bytes.push(match byte {
+            b'%' => {
+                let digit = |b: Option<u8>| char::from(b?).to_digit(16);
+                (digit(rest.next())? * 16 + digit(rest.next())?) as u8
+            }
+            _ => byte,
+        });
+    }
+    String::from_utf8(bytes).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Failure, Method, Remote, Upload};
+    use super::*;
+    use rune_sha::{hex_lower, sha256};
+
+    fn upload(path: &str, body: &[u8]) -> Upload {
+        Upload { path: path.into(), base: 0, hash: hex_lower(&sha256(body)), body: body.into() }
+    }
+
+    #[test]
+    fn has_the_same_limits_as_the_worker() {
+        let worker = include_str!("../../cloudflare/src/store.ts");
+        for (name, value) in [
+            ("MAX_NOTE_BYTES", MAX_NOTE_BYTES),
+            ("MAX_IMAGE_BYTES", MAX_IMAGE_BYTES),
+            ("MAX_IMAGES_TOTAL_BYTES", MAX_IMAGES_TOTAL_BYTES),
+            ("PAGE_ROWS", PAGE_ROWS as u64),
+        ] {
+            let (_, rest) = worker.split_once(&format!("export const {name} = ")).unwrap();
+            let written = rest.split_once(';').unwrap().0.replace('_', "");
+            assert_eq!(written, value.to_string(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_failed_request_changes_nothing() {
+        let server = FakeServer::default();
+        let remote = Remote::new(server.clone());
+        server.fail_next(1);
+        let answers = remote.put(vec![upload("a.md", b"a"), upload("b.md", b"b")]);
+        assert_eq!(answers[0], Err(Failure::Offline));
+        assert_eq!(server.rows(), [answers[1].clone().unwrap()]);
+        assert_eq!((server.body("a.md"), server.body("b.md")), (None, Some(b"b".to_vec())));
+        assert!(remote.put(vec![upload("a.md", b"a")])[0].is_ok());
+    }
+
+    #[test]
+    fn refuses_what_the_worker_refuses() {
+        let server = FakeServer::default();
+        for target in [
+            "/v1/files/a%2Fb.md",
+            "/v1/files/a%5Cb.md",
+            "/v1/files/a%00.md",
+            "/v1/files/%FF.md",
+            "/v1/files/%2e%2e/a.md",
+            "/v1/files/a%2.md",
+            "/v1/files/",
+        ] {
+            let request =
+                Request { method: Method::Get, target: target.into(), headers: Vec::new(), body: Vec::new() };
+            assert_eq!(server.send(&[request]).remove(0).ok().unwrap().status, 400, "{target}");
+        }
+        // base がなければ、書き換えない
+        let hash = hex_lower(&sha256(b"a"));
+        let request = Request {
+            method: Method::Put,
+            target: "/v1/files/a.md".into(),
+            headers: vec![("Memoris-Hash", hash)],
+            body: b"a".to_vec(),
+        };
+        assert_eq!(server.send(&[request]).remove(0).ok().unwrap().status, 404);
+        assert_eq!(server.rows(), []);
+    }
+}
