@@ -10,7 +10,7 @@ mod search;
 pub use autosave::Autosave;
 pub use config::{ACCENTS, Config, FONT_SIZES, INDENT_WIDTHS, Scheme, config_dir, default_folder};
 pub use document::{DiskState, Document, OpenError, SaveOutcome, link_target};
-pub(crate) use document::{WRITES, conflict_path, replace, replace_own, wait_for_disk};
+pub(crate) use document::{WRITES, conflict_path, fit_name, replace, replace_own, wait_for_disk};
 pub use images::{
     IMAGE_EXTENSIONS, ImageIndex, copy_image, find_image, image_size, index_images, is_image, nearest_image,
     save_image,

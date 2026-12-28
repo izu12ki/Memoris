@@ -157,8 +157,8 @@ impl Document {
 /// 競合したときに、手元の内容を残す控えの、まだ使われていない名前。
 pub(crate) fn conflict_path(note: &Path, label: &str, now: DateTime) -> PathBuf {
     let stem = note.file_stem().unwrap_or_default().to_string_lossy();
-    let base = format!("{stem} ({label} {})", now.strftime("%Y-%m-%d %H%M%S"));
-    free_path(note.parent().unwrap_or(Path::new("")), &base, note.extension())
+    let mark = format!(" ({label} {})", now.strftime("%Y-%m-%d %H%M%S"));
+    free_path(note.parent().unwrap_or(Path::new("")), &stem, &mark, note.extension())
 }
 
 /// ファイルの中身を本文に直す。すべて CRLF だったか、BOM があったかも返す。UTF-8 でなければ None。
@@ -185,14 +185,30 @@ pub fn link_target(path: &Path) -> PathBuf {
     at
 }
 
-/// `folder` の中でまだ使われていない名前。使われていれば `base-2` から順に探す。拡張子がなければ `.md`。
-pub(super) fn free_path(folder: &Path, base: &str, extension: Option<&OsStr>) -> PathBuf {
+/// `folder` の中でまだ使われていない、`stem` に `mark` を付けた名前。使われていれば `-2` から順に探す。
+/// 拡張子がなければ `.md`。
+pub(super) fn free_path(folder: &Path, stem: &str, mark: &str, extension: Option<&OsStr>) -> PathBuf {
     let extension = extension.unwrap_or(OsStr::new("md")).to_string_lossy();
-    let first = folder.join(format!("{base}.{extension}"));
+    let first = folder.join(fit_name(stem, &format!("{mark}.{extension}")));
     if !first.exists() {
         return first;
     }
-    (2..).map(|n| folder.join(format!("{base}-{n}.{extension}"))).find(|p| !p.exists()).unwrap()
+    (2..)
+        .map(|n| folder.join(fit_name(stem, &format!("{mark}-{n}.{extension}"))))
+        .find(|path| !path.exists())
+        .unwrap()
+}
+
+/// `stem` に `end` を付けた、ファイルの名前。長すぎるなら、`end` を残して `stem` を短くする。
+pub(crate) fn fit_name(stem: &str, end: &str) -> String {
+    const MAX: usize = 255;
+    // macOS と Windows は UTF-16 で、Linux はバイトで数える
+    let len = |text: &str| {
+        if cfg!(any(target_os = "macos", windows)) { text.encode_utf16().count() } else { text.len() }
+    };
+    let mut stem = stem.to_owned();
+    while len(&stem) + len(end) > MAX && stem.pop().is_some() {}
+    stem + end
 }
 
 /// 別名で書いてから置き換え、書きかけで壊れないようにする。
@@ -445,6 +461,33 @@ mod tests {
         assert_eq!(saved.unwrap(), SaveOutcome::Saved);
         assert_eq!(fs::read(&path).unwrap(), b"c");
         assert_eq!(names(dir.path()), ["t.md"]);
+    }
+
+    /// 長い名前は、前の部分を短くする。収まる名前は変えない。
+    #[test]
+    fn a_conflict_copy_fits_in_a_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = " (競合 2026-12-22 153045)";
+        for letter in ["a", "長", "𠮷", "が"] {
+            // どの OS でも使える、いちばん長い名前
+            let stem = letter.repeat((255 - ".md".len()) / letter.len());
+            let note = dir.path().join(format!("{stem}.md"));
+            fs::write(&note, "").unwrap();
+            let copies = [(); 2].map(|()| {
+                let copy = conflict_path(&note, "競合", now());
+                fs::File::create_new(&copy).unwrap();
+                copy.file_name().unwrap().to_str().unwrap().to_owned()
+            });
+            assert!(copies[0].ends_with(&format!("{mark}.md")), "{copies:?}");
+            assert!(copies[1].ends_with(&format!("{mark}-2.md")), "{copies:?}");
+            for copy in copies {
+                let kept = copy.split_once(mark).unwrap().0;
+                assert!(stem.starts_with(kept) && kept.len() > 100, "{copy}");
+            }
+        }
+        let fits = "a".repeat(255 - mark.len() - ".md".len());
+        let copy = conflict_path(&dir.path().join(format!("{fits}.md")), "競合", now());
+        assert_eq!(copy, dir.path().join(format!("{fits}{mark}.md")));
     }
 
     #[test]

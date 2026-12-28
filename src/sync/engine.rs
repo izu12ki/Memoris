@@ -1,14 +1,14 @@
 //! 1 回の同期。フォルダを調べ、受け取り、端末に書き、削除を送り、追加と変更を送る。
 //! どこで止まっても、書いた文章が、フォルダか控えか `removed` かサーバーに残る順に行う。
 use super::files::{
-    clean_removed, file_name, join, keys_in, name_on_disk, names_in, parent, put_away, removed_path,
+    clean_removed, file_name, flush, join, keys_in, name_on_disk, names_in, parent, put_away, removed_path,
     write_durably,
 };
 use super::remote::is_safe;
 use super::scan::{is_gone, is_same_folder};
 use super::{
-    Action, Entry, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record, Remote, Row, Scan,
-    Transport, Upload, Usage, decide, has_usable_name, key, scan, too_many,
+    Action, Change, Doubt, Entry, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record, Remote, Row,
+    Scan, Transport, Upload, Usage, decide, has_usable_name, key, scan, too_many,
 };
 use crate::store::{Stamp, WRITES, conflict_path, daily_start, replace};
 use jiff::ToSpan as _;
@@ -38,9 +38,10 @@ pub struct Places {
 }
 
 /// `ManyGone` で止まった後に、使う人が選んだこと。その 1 回だけに効く。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answer {
-    DeleteEverywhere,
+    /// 尋ねたときの `Report::gone`。ほかのものもなくなっていれば、もう一度尋ねる。
+    DeleteEverywhere(BTreeSet<String>),
     RestoreFromServer,
 }
 
@@ -52,7 +53,11 @@ pub struct Report {
     pub conflicts: Vec<PathBuf>,
     /// 名前か大きさのために、同期していないファイル。サーバーに中身がないものも入る。
     pub skipped: Vec<String>,
+    /// `ManyGone` で尋ねる、なくなったファイルの `key`。`Answer::DeleteEverywhere` に入れて返す。
+    pub gone: BTreeSet<String>,
     pub stopped: Option<Stopped>,
+    /// 途中でやめたか、同期の間に変わったものがある。`stopped` が None でも、またすぐに同期する。
+    pub work_left: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,9 +112,11 @@ pub fn sync<T: Transport>(
         is_dirty: false,
         scan: Scan::default(),
         folders: BTreeMap::new(),
-        there: BTreeSet::new(),
+        there: BTreeMap::new(),
         skipped: BTreeSet::new(),
         unfinished: None,
+        work_left: false,
+        unflushed: BTreeSet::new(),
         report: Report::default(),
     };
     let finished = round.run(answer);
@@ -124,13 +131,21 @@ pub fn sync<T: Transport>(
     Report {
         usage: remote.usage(),
         skipped: skipped.into_iter().collect(),
+        work_left: round.work_left || finished == Err(None),
         stopped: finished.err().flatten().or(round.unfinished).or(saved.err().flatten()),
         ..round.report
     }
 }
 
 fn new_record(server: String, folder: &Path) -> Record {
-    Record { server, folder: folder.to_owned(), since: 0, files: BTreeMap::new(), waiting: Vec::new() }
+    Record {
+        server,
+        folder: folder.to_owned(),
+        since: 0,
+        files: BTreeMap::new(),
+        waiting: Vec::new(),
+        doubts: BTreeMap::new(),
+    }
 }
 
 /// 受け取る 1 つのファイル。
@@ -148,9 +163,11 @@ struct Outgoing {
     base: u64,
 }
 
-/// 調べた結果から決めた、通信の要る仕事。
+/// 調べた結果から決めた、ファイルかサーバーを変える仕事。始める前に、記録の `doubts` に入れて保存する。
 #[derive(Default)]
 struct Plan {
+    /// 端末から外す `key` とファイル。
+    removals: Vec<(String, Local)>,
     incoming: Vec<Incoming>,
     /// 削除を送る `key`、パス、`base`。
     deletions: Vec<(String, String, u64)>,
@@ -177,38 +194,36 @@ struct Round<'a, T: Transport> {
     scan: Scan,
     /// サーバーでのフォルダの名前から、ディスクの上のパスと、その名前。
     folders: BTreeMap<String, (PathBuf, String)>,
-    /// 書く直前にディスクにあった、すべての名前の `key`。
-    there: BTreeSet<String>,
+    /// 書く直前にディスクにあった、すべての名前の `key` と、フォルダか。
+    there: BTreeMap<String, bool>,
     skipped: BTreeSet<String>,
     /// 一部だけできなかった理由。ほかのファイルは続ける。
     unfinished: Option<Stopped>,
+    /// 同期の間に変わったので、次の回に回したものがある。
+    work_left: bool,
+    /// 名前の変更が、まだディスクに届いていないかもしれないフォルダ。
+    unflushed: BTreeSet<PathBuf>,
     report: Report,
 }
 
 impl<T: Transport> Round<'_, T> {
     fn run(&mut self, answer: Option<Answer>) -> Result<(), Halted> {
-        // 使う人が、なくなってよいと答えたもの
-        let mut approved = BTreeSet::new();
         for attempt in 0..ATTEMPTS {
             self.check_stop()?;
             if attempt > 0 {
                 self.root = fs::metadata(&self.places.folder).map_err(|_| Some(Stopped::FolderMissing))?;
             }
             self.look()?;
-            let gone = self.gone();
-            if attempt == 0 {
-                match answer {
-                    Some(Answer::DeleteEverywhere) => approved = gone.iter().cloned().collect(),
-                    Some(Answer::RestoreFromServer) => self.forget_to_restore(&gone)?,
-                    None => {}
-                }
+            if attempt == 0 && answer == Some(Answer::RestoreFromServer) {
+                self.forget_to_restore()?;
             }
-            self.refuse_many_gone(&approved)?;
+            self.refuse_many_gone(&answer)?;
             if attempt == 0 {
                 self.meet_server()?;
             }
             self.receive()?;
             let mut plan = self.settle()?;
+            self.remove(std::mem::take(&mut plan.removals))?;
             let mut again = self.download(&mut plan)?;
             again |= self.delete(plan.deletions)?;
             again |= self.upload(plan.outgoing)?;
@@ -217,9 +232,10 @@ impl<T: Transport> Round<'_, T> {
                 again |= self.receive()?;
             }
             if !again {
-                break;
+                return Ok(());
             }
         }
+        self.work_left = true;
         Ok(())
     }
 
@@ -233,13 +249,29 @@ impl<T: Transport> Round<'_, T> {
         if same { Ok(()) } else { Err(Some(Stopped::FolderMissing)) }
     }
 
+    /// 記録を保存する。ファイルの変更が先にディスクに届いていなければ、保存しない。
+    /// 記録だけが残ると、停電やディスクの取り外しの後に、戻ったファイルを新しい変更とみなす。
     fn save(&mut self) -> Result<(), Halted> {
-        if self.is_dirty {
-            self.record.waiting = self.waiting.values().cloned().collect();
-            self.record.save(&self.places.record).map_err(|e| Some(Stopped::Disk(e.to_string())))?;
-            self.is_dirty = false;
+        if !self.is_dirty {
+            return Ok(());
         }
+        let failed = |e: io::Error| Some(Stopped::Disk(e.to_string()));
+        self.unflushed.iter().try_for_each(|folder| flush(folder)).map_err(failed)?;
+        self.unflushed.clear();
+        self.record.waiting = self.waiting.values().cloned().collect();
+        self.record.save(&self.places.record).map_err(failed)?;
+        // `doubts` は、要求を送る前に残っていなければならない
+        self.places.record.parent().map_or(Ok(()), flush).map_err(failed)?;
+        self.is_dirty = false;
         Ok(())
+    }
+
+    /// `file` を作ったか、置き換えたか、外した。上のフォルダも、できたばかりかもしれない。
+    fn touch(&mut self, file: &Path) {
+        let root = &self.places.folder;
+        let above = file.ancestors().skip(1);
+        self.unflushed.extend(above.take_while(|at| at.starts_with(root)).map(Path::to_owned));
+        self.unflushed.extend(file.parent().map(Path::to_owned));
     }
 
     fn is_usable(&self, path: &str) -> bool {
@@ -251,6 +283,7 @@ impl<T: Transport> Round<'_, T> {
         self.scan = scan(&self.places.folder, &self.record).map_err(|_| Some(Stopped::FolderMissing))?;
         self.folders.clear();
         self.unfinished = None;
+        self.work_left = false;
         let refused = |path: &&String| !is_safe(path) || path.contains(char::REPLACEMENT_CHARACTER);
         let unusable = self.scan.files.values().map(|local| &local.path).filter(|path| !self.is_usable(path));
         let skipped = self.scan.too_large.iter().chain(&self.scan.clashing);
@@ -271,7 +304,7 @@ impl<T: Transport> Round<'_, T> {
     }
 
     /// 端末から消えたもの。ほかの端末で消したと分かっているものは、削除を送らないので数えない。
-    fn gone(&self) -> Vec<String> {
+    fn gone(&self) -> BTreeSet<String> {
         let hidden = self.hidden();
         let is_gone = |key: &&String| {
             !self.scan.files.contains_key(*key) && !self.is_hidden(&hidden, key) && !self.is_deleted(key)
@@ -283,16 +316,24 @@ impl<T: Transport> Round<'_, T> {
         self.waiting.get(key).is_some_and(|row| row.deleted)
     }
 
-    fn refuse_many_gone(&self, approved: &BTreeSet<String>) -> Result<(), Halted> {
-        let known = self.record.files.keys().filter(|key| !approved.contains(*key) && !self.is_deleted(key));
-        let gone = self.gone().iter().filter(|key| !approved.contains(*key)).count();
-        if too_many(known.count(), gone).is_some() { Err(Some(Stopped::ManyGone(gone))) } else { Ok(()) }
+    /// 尋ねたときより多くなくなっていたら、答えは使わない。
+    fn refuse_many_gone(&mut self, answer: &Option<Answer>) -> Result<(), Halted> {
+        let gone = self.gone();
+        let known = self.record.files.keys().filter(|key| !self.is_deleted(key)).count();
+        let is_agreed = matches!(answer, Some(Answer::DeleteEverywhere(asked)) if gone.is_subset(asked));
+        if is_agreed || too_many(known, gone.len()).is_none() {
+            return Ok(());
+        }
+        let count = gone.len();
+        self.report.gone = gone;
+        Err(Some(Stopped::ManyGone(count)))
     }
 
     /// なくなったものを忘れて、サーバーの行を最初から受け取り直す。
-    fn forget_to_restore(&mut self, gone: &[String]) -> Result<(), Halted> {
-        for key in gone {
-            self.record.files.remove(key);
+    fn forget_to_restore(&mut self) -> Result<(), Halted> {
+        for key in self.gone() {
+            self.record.files.remove(&key);
+            self.record.doubts.remove(&key);
         }
         self.record.since = 0;
         self.is_dirty = true;
@@ -357,19 +398,94 @@ impl<T: Transport> Round<'_, T> {
         if self.waiting.get(key).is_some_and(|waiting| waiting.seq <= row.seq) {
             self.waiting.remove(key);
         }
+        self.record.doubts.remove(key);
         self.is_dirty = true;
     }
 
     fn forget(&mut self, key: &str) {
-        self.is_dirty |= self.record.files.remove(key).is_some() | self.waiting.remove(key).is_some();
+        self.is_dirty |= self.record.files.remove(key).is_some()
+            | self.waiting.remove(key).is_some()
+            | self.record.doubts.remove(key).is_some();
+    }
+
+    /// これからすることを `doubts` に入れる。始める前に `save` する。
+    fn doubt(&mut self, key: &str) -> &mut Doubt {
+        self.is_dirty = true;
+        self.record.doubts.entry(key.to_owned()).or_default()
+    }
+
+    /// していないと分かったことを、`doubts` から除く。
+    fn undoubt(&mut self, key: &str, undo: impl Fn(&mut Doubt)) {
+        let Some(doubt) = self.record.doubts.get_mut(key) else { return };
+        undo(doubt);
+        if *doubt == Doubt::default() {
+            self.record.doubts.remove(key);
+        }
+        self.is_dirty = true;
+    }
+
+    /// 同期がファイルを変える前に覚えておく。
+    fn doubt_change(&mut self, key: &str, hash: Option<String>) {
+        let before = self.scan.files.get(key).and_then(stamp_now);
+        self.doubt(key).change = Some(Change { hash, before });
+    }
+
+    /// 前に済んだか分からなかったことを、今のファイルと行から決め、記録を合わせる。
+    /// 手元の中身を、記録と同じでも、人が変えたものとして扱うなら true。
+    fn resolve(&mut self, key: &str, local: Option<&Local>) -> bool {
+        let Some(old) = self.record.doubts.get(key) else { return false };
+        let (old, mut doubt) = (old.clone(), old.clone());
+        if let Some(change) = doubt.change.take() {
+            match local.filter(|local| change.hash.as_ref() == Some(&local.hash)) {
+                // 書き終えていた。手元は、その行のまま
+                Some(local) => {
+                    let known = self.record.files.get(key);
+                    let entry = Entry {
+                        path: known.map_or(&local.path, |entry| &entry.path).clone(),
+                        seq: known.map_or(0, |entry| entry.seq),
+                        hash: local.hash.clone(),
+                        stamp: None,
+                    };
+                    self.record.files.insert(key.to_owned(), entry);
+                    doubt = Doubt::default();
+                }
+                // 変えた後に人が戻したのかもしれない
+                None => doubt.is_edited |= local.and_then(stamp_now) != change.before,
+            }
+        }
+        if let Some(row) = self.waiting.get(key).filter(|_| !doubt.sent.is_empty()).cloned() {
+            if !doubt.sent.contains(&row.hash) {
+                // ほかの端末の行。送ったものが、これより後に届くことはない
+                doubt.sent.clear();
+                doubt.is_edited = true;
+            } else if row.deleted {
+                // 送ったものは届き、その後に、ほかの端末が消した
+                doubt.sent.clear();
+                if let Some(entry) = self.record.files.get_mut(key) {
+                    (entry.hash, entry.stamp) = (row.hash, None);
+                }
+            } else if local.is_some() || self.record.files.contains_key(key) {
+                // 自分が送ったもの。手元の中身は、その後のもの
+                let entry = Entry { path: row.path, seq: row.seq, hash: row.hash, stamp: None };
+                self.record.files.insert(key.to_owned(), entry);
+                self.waiting.remove(key);
+                doubt = Doubt::default();
+            }
+        }
+        let is_edited = doubt.is_edited || !doubt.sent.is_empty();
+        if doubt != old {
+            self.is_dirty = true;
+            if doubt == Doubt::default() {
+                self.record.doubts.remove(key);
+            } else {
+                self.record.doubts.insert(key.to_owned(), doubt);
+            }
+        }
+        is_edited
     }
 
     /// 1 件ずつ決め、通信の要らないものは、ここで済ませる。
     fn settle(&mut self) -> Result<Plan, Halted> {
-        if self.waiting.values().any(|row| row.deleted) {
-            // 移した後に覚えずに終わると、次の回に、たくさんなくなったように見える
-            self.save()?;
-        }
         let mut plan = Plan::default();
         let hidden = self.hidden();
         let keys: BTreeSet<String> = self
@@ -378,6 +494,7 @@ impl<T: Transport> Round<'_, T> {
             .keys()
             .chain(self.record.files.keys())
             .chain(self.waiting.keys())
+            .chain(self.record.doubts.keys())
             .cloned()
             .collect();
         for key in keys {
@@ -386,15 +503,30 @@ impl<T: Transport> Round<'_, T> {
                 continue;
             }
             let local = self.scan.files.get(&key).cloned();
-            let entry = self.record.files.get(&key).cloned();
-            let row = self.waiting.get(&key).cloned();
-            let paths = [local.as_ref().map(|l| &l.path), entry.as_ref().map(|e| &e.path)];
-            let written = row.as_ref().filter(|row| !row.deleted).map(|row| &row.path);
+            let paths = [
+                local.as_ref().map(|local| &local.path),
+                self.record.files.get(&key).map(|entry| &entry.path),
+            ];
+            let written = self.waiting.get(&key).filter(|row| !row.deleted).map(|row| &row.path);
             if !paths.into_iter().chain([written]).flatten().all(|path| self.is_usable(path)) {
                 continue;
             }
-            let template = local.as_ref().is_some_and(|local| self.is_template(local));
-            match (decide(local.as_ref(), entry.as_ref(), row.as_ref(), template), local, entry, row) {
+            let is_edited = self.resolve(&key, local.as_ref()) && local.is_some();
+            let entry = self.record.files.get(&key).cloned();
+            let row = self.waiting.get(&key).cloned();
+            let template = local.as_ref().is_some_and(|local| self.is_template(&local.path, &local.hash));
+            // どの中身とも違う記録にして、変えたものとして決める
+            let seq = entry.as_ref().map_or(0, |entry| entry.seq);
+            let edited =
+                is_edited.then(|| Entry { path: key.clone(), seq, hash: String::new(), stamp: None });
+            let known = edited.as_ref().or(entry.as_ref());
+            let action = match (&local, &row) {
+                (Some(local), Some(row)) if self.is_only_opened(local, known, row) => {
+                    Action::Upload { base: row.seq }
+                }
+                _ => decide(local.as_ref(), known, row.as_ref(), template),
+            };
+            match (action, local, entry, row) {
                 // 大文字と小文字だけを変えた
                 (Action::Nothing, Some(local), Some(entry), None) if local.path != entry.path => {
                     plan.outgoing.push(Outgoing { key, local, base: entry.seq });
@@ -409,11 +541,12 @@ impl<T: Transport> Round<'_, T> {
                 (Action::Remember, Some(local), _, Some(row)) => {
                     let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
                     self.check_root()?;
+                    self.touch(&local.file);
                     let path = self.respell(&local, &row.path);
                     let stamp = local.stamp.filter(|_| path == local.path);
                     self.remember(&key, path, &row, stamp);
                 }
-                (Action::RemoveLocal, Some(local), ..) => self.remove_local(&key, &local)?,
+                (Action::RemoveLocal, Some(local), ..) => plan.removals.push((key, local)),
                 (Action::Download, _, _, Some(row)) => {
                     plan.incoming.push(Incoming { key, row, keeps_both: false });
                 }
@@ -429,21 +562,27 @@ impl<T: Transport> Round<'_, T> {
                 (action, ..) => unreachable!("{action:?} {key}"),
             }
         }
-        if !(plan.incoming.is_empty() && plan.deletions.is_empty() && plan.outgoing.is_empty()) {
-            // 通信は長くかかることがある
-            self.save()?;
-        }
         Ok(plan)
     }
 
+    /// 手元には書いた文章があり、サーバーにあるのは、ほかの端末で開いただけのデイリーノートか。
+    /// 手元が記録のままなら、ほかの端末で、わざと消したもの。
+    fn is_only_opened(&self, local: &Local, known: Option<&Entry>, row: &Row) -> bool {
+        !row.deleted
+            && self.is_template(&row.path, &row.hash)
+            && local.size > 0
+            && local.hash != row.hash
+            && known.is_none_or(|entry| entry.hash != local.hash)
+    }
+
     /// 開いただけのデイリーノートか。
-    fn is_template(&self, local: &Local) -> bool {
-        let (folder, name) = local.path.rsplit_once('/').unwrap_or(("", &local.path));
+    fn is_template(&self, path: &str, hash_now: &str) -> bool {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         let date = name.strip_suffix(".md").and_then(|stem| stem.parse::<Date>().ok());
         date.is_some_and(|date| {
             name == format!("{date}.md")
                 && key(folder) == key(&self.daily)
-                && local.hash == hash(daily_start(date).as_bytes())
+                && hash_now == hash(daily_start(date).as_bytes())
         })
     }
 
@@ -460,6 +599,11 @@ impl<T: Transport> Round<'_, T> {
             let mut answers = Answers::default();
             let bodies = self.remote.get(&rows);
             self.there = keys_in(&self.places.folder);
+            self.check_root()?;
+            for (file, _) in group.iter().zip(&bodies).filter(|(_, body)| body.is_ok()) {
+                self.doubt_change(&file.key, Some(file.row.hash.clone()));
+            }
+            self.save()?;
             for (file, body) in group.iter().zip(bodies) {
                 match body {
                     Ok(body) => {
@@ -492,7 +636,7 @@ impl<T: Transport> Round<'_, T> {
         };
         match written {
             Ok(Some(path)) => self.remember(&file.key, path, &file.row, None),
-            Ok(None) => {}
+            Ok(None) => self.undoubt(&file.key, |doubt| doubt.change = None),
             Err(e) => self.failed(&file.row.path, &e),
         }
         Ok(copy)
@@ -506,10 +650,14 @@ impl<T: Transport> Round<'_, T> {
         body: &[u8],
         copy: &mut Option<Outgoing>,
     ) -> io::Result<Option<String>> {
-        let Some((target, ours)) = self.read_unchanged(local)? else { return Ok(None) };
+        let Some((target, ours)) = self.read_unchanged(local)? else {
+            self.work_left = true;
+            return Ok(None);
+        };
         if file.keeps_both {
             let (kept, path) = self.copy_path(local);
             write_durably(&kept, &ours)?;
+            self.touch(&kept);
             self.report.conflicts.push(kept.clone());
             let key = key(&path);
             *copy = Some(Outgoing {
@@ -520,13 +668,15 @@ impl<T: Transport> Round<'_, T> {
         }
         if let Err(e) = replace(&target, body) {
             // 元のファイルに残っているなら、控えは要らない。残すと、次の回にもう 1 つできる
-            if copy.is_some() && fs::read(&target).is_ok_and(|now| now == ours) {
-                let kept = self.report.conflicts.pop();
-                kept.map(fs::remove_file).transpose()?;
+            // 控えを消せなければ、ほかの控えと同じように知らせて、送る
+            let is_intact = || fs::read(&target).is_ok_and(|now| now == ours);
+            if copy.as_ref().is_some_and(|copy| is_intact() && fs::remove_file(&copy.local.file).is_ok()) {
+                self.report.conflicts.pop();
                 *copy = None;
             }
             return Err(e);
         }
+        self.touch(&target);
         Ok(Some(self.respell(local, &file.row.path)))
     }
 
@@ -539,7 +689,7 @@ impl<T: Transport> Round<'_, T> {
             let name = kept.file_name().unwrap_or_default().to_string_lossy();
             let path = rune_unicode::to_nfc(&join(parent(&local.path), &name)).into_owned();
             let key = key(&path);
-            let is_taken = self.there.contains(&key)
+            let is_taken = self.there.contains_key(&key)
                 || self.waiting.contains_key(&key)
                 || self.record.files.contains_key(&key);
             if !is_taken {
@@ -551,11 +701,14 @@ impl<T: Transport> Round<'_, T> {
 
     /// 調べたときになかったファイルを作る。その後にできていたら、書かずに None。
     fn write_new_file(&mut self, path: &str, body: &[u8]) -> io::Result<Option<String>> {
-        if self.there.contains(&key(path)) {
-            // 大文字と小文字を区別するディスクでは、違う書き方でできていることがある
-            let is_folder =
-                fs::symlink_metadata(self.places.folder.join(path)).is_ok_and(|meta| meta.is_dir());
-            return if is_folder { Err(ErrorKind::IsADirectory.into()) } else { Ok(None) };
+        // 大文字と小文字を区別するディスクでは、違う書き方の名前があることもある
+        match self.there.get(&key(path)) {
+            Some(true) => return Err(ErrorKind::IsADirectory.into()),
+            Some(false) => {
+                self.work_left = true;
+                return Ok(None);
+            }
+            None => {}
         }
         let (folder, spelling) = self.enter(parent(path))?;
         let name = file_name(path);
@@ -564,6 +717,7 @@ impl<T: Transport> Round<'_, T> {
             Ok(_) => {
                 // ディスクだけが同じとみなす、別の名前のファイルなら、いつまで待っても書けない
                 let is_same = names_in(&folder)?.iter().any(|(_, shown)| key(shown) == key(name));
+                self.work_left |= is_same;
                 return if is_same { Ok(None) } else { Err(ErrorKind::InvalidFilename.into()) };
             }
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
@@ -572,6 +726,7 @@ impl<T: Transport> Round<'_, T> {
             Err(_) => {}
         }
         replace(&file, body)?;
+        self.touch(&file);
         Ok(Some(join(&spelling, name)))
     }
 
@@ -635,6 +790,8 @@ impl<T: Transport> Round<'_, T> {
             return local.path.clone();
         }
         let Ok(Some(path)) = self.rename(local, wanted) else { return local.path.clone() };
+        self.touch(&local.file);
+        self.touch(&self.places.folder.join(&path));
         if fs::symlink_metadata(&local.file).is_err() {
             self.report.removed.push(local.file.clone());
         }
@@ -655,13 +812,33 @@ impl<T: Transport> Round<'_, T> {
         Ok(Some(join(&spelling, &rune_unicode::to_nfc(&found.to_string_lossy()))))
     }
 
-    /// ほかの端末で消したファイルを、`removed` に移す。
+    /// ほかの端末で消したファイルを、端末から外す。
+    fn remove(&mut self, removals: Vec<(String, Local)>) -> Result<(), Halted> {
+        if removals.is_empty() {
+            return Ok(());
+        }
+        self.check_root()?;
+        for (key, _) in &removals {
+            self.doubt_change(key, None);
+        }
+        self.save()?;
+        for (key, local) in removals {
+            self.check_stop()?;
+            self.remove_local(&key, &local)?;
+        }
+        Ok(())
+    }
+
+    /// `removed` に移す。
     fn remove_local(&mut self, key: &str, local: &Local) -> Result<(), Halted> {
         let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
         self.check_root()?;
         let moved = self.read_unchanged(local).and_then(|found| {
             let Some((_, body)) = found else { return Ok(false) };
-            put_away(&local.file, &body, &removed_path(&self.places.removed, &local.path, self.now)?)?;
+            let to = removed_path(&self.places.removed, &local.path, self.now)?;
+            put_away(&local.file, &body, &to)?;
+            self.touch(&local.file);
+            self.touch(&to);
             Ok(true)
         });
         match moved {
@@ -669,7 +846,10 @@ impl<T: Transport> Round<'_, T> {
                 self.forget(key);
                 self.report.removed.push(local.file.clone());
             }
-            Ok(false) => {}
+            Ok(false) => {
+                self.work_left = true;
+                self.undoubt(key, |doubt| doubt.change = None);
+            }
             Err(e) => self.failed(&local.path, &e),
         }
         Ok(())
@@ -684,7 +864,7 @@ impl<T: Transport> Round<'_, T> {
             | ErrorKind::InvalidFilename
             | ErrorKind::InvalidInput => drop(self.skipped.insert(path.to_owned())),
             // 書く間に、手元が変わった
-            ErrorKind::NotFound | ErrorKind::AlreadyExists => {}
+            ErrorKind::NotFound | ErrorKind::AlreadyExists => self.work_left = true,
             _ => drop(self.unfinished.get_or_insert(Stopped::Disk(format!("{path}: {error}")))),
         }
     }
@@ -695,19 +875,37 @@ impl<T: Transport> Round<'_, T> {
             self.check_stop()?;
             // 調べた後に戻したファイルの削除を送らない
             let is_gone = |path: &str| is_gone(&self.places.folder.join(path));
+            let count = group.len();
             let group: Vec<_> = group.iter().filter(|(_, path, _)| is_gone(path)).collect();
+            self.work_left |= group.len() < count;
             self.check_root()?;
             let files: Vec<_> = group.iter().map(|(_, path, base)| (path.clone(), *base)).collect();
             let mut answers = Answers::default();
+            let mut fresh = BTreeSet::new();
+            for (key, ..) in &group {
+                if !std::mem::replace(&mut self.doubt(key).is_edited, true) {
+                    fresh.insert(key);
+                }
+            }
+            self.save()?;
             for ((key, path, _), answer) in group.into_iter().zip(self.remote.delete(&files)) {
                 match answer {
                     Ok(row) if row.deleted && super::key(&row.path) == *key => {
                         self.record.files.remove(key);
                         self.is_dirty = true;
                         self.pass(row.seq);
+                        // この行がまた届くなら、それまでに戻したファイルを外さないよう、印を残す
+                        if row.seq <= self.record.since {
+                            self.record.doubts.remove(key);
+                        }
                     }
                     Ok(_) => answers.stop(Stopped::Server(200)),
-                    Err(failure) => self.refused(key, path, failure, &mut answers),
+                    Err(failure) => {
+                        if failure.is_refusal() && fresh.contains(key) {
+                            self.undoubt(key, |doubt| doubt.is_edited = false);
+                        }
+                        self.refused(key, path, failure, &mut answers);
+                    }
                 }
             }
             again |= self.finish_group(answers)?;
@@ -728,8 +926,15 @@ impl<T: Transport> Round<'_, T> {
                 self.check_stop()?;
                 let path = &file.local.path;
                 let body = match self.read(&file.local) {
-                    Ok(Some((_, body))) => body,
-                    Ok(None) => continue,
+                    Ok(Some((target, body))) => {
+                        self.touch(&target);
+                        self.touch(&file.local.file);
+                        body
+                    }
+                    Ok(None) => {
+                        self.work_left = true;
+                        continue;
+                    }
                     Err(e) => {
                         self.failed(path, &e);
                         continue;
@@ -740,11 +945,15 @@ impl<T: Transport> Round<'_, T> {
                     continue;
                 }
                 let hash = hash(&body);
-                sent.push((file, hash.clone()));
+                // 記録と同じ中身なら、届いていても、次の回に困らない
+                let is_known = self.record.files.get(&file.key).is_some_and(|entry| entry.hash == hash);
+                let is_fresh = !is_known && self.doubt(&file.key).sent.insert(hash.clone());
+                sent.push((file, hash.clone(), is_fresh));
                 uploads.push(Upload { path: path.clone(), base: file.base, hash, body });
             }
+            self.save()?;
             let mut answers = Answers::default();
-            for ((file, hash), answer) in sent.into_iter().zip(self.remote.put(uploads)) {
+            for ((file, hash, is_fresh), answer) in sent.into_iter().zip(self.remote.put(uploads)) {
                 let Outgoing { key, local, .. } = file;
                 match answer {
                     Ok(row) if !row.deleted && row.hash == hash && super::key(&row.path) == *key => {
@@ -754,7 +963,12 @@ impl<T: Transport> Round<'_, T> {
                         self.pass(row.seq);
                     }
                     Ok(_) => answers.stop(Stopped::Server(200)),
-                    Err(failure) => self.refused(key, &local.path, failure, &mut answers),
+                    Err(failure) => {
+                        if failure.is_refusal() && is_fresh {
+                            self.undoubt(key, |doubt| doubt.sent.retain(|sent| *sent != hash));
+                        }
+                        self.refused(key, &local.path, failure, &mut answers);
+                    }
                 }
             }
             again |= self.finish_group(answers)?;
@@ -829,6 +1043,11 @@ fn stopped(failure: Failure) -> Stopped {
     }
 }
 
+/// 今のファイルの様子。リンクなら、その先のもの。
+fn stamp_now(local: &Local) -> Option<Stamp> {
+    fs::metadata(&local.file).ok().map(|meta| Stamp::new(&meta))
+}
+
 /// 先頭から、一度に送り受けする数。大きい 1 件は、それだけにする。
 fn group_len(sizes: impl Iterator<Item = u64>) -> usize {
     let mut total = 0;
@@ -858,7 +1077,8 @@ fn relative(folder: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fake::FakeServer;
+    use super::super::fake::{FakeServer, file_path};
+    use super::super::files::flushed;
     use super::super::{Method, Offline, Request, Response};
     use super::*;
     use std::cell::Cell;
@@ -925,6 +1145,14 @@ mod tests {
 
         fn run<T: Transport>(&self, transport: T, answer: Option<Answer>) -> Report {
             sync(&self.places, &Remote::new(transport), "競合", "daily", answer, NOW, &|| false)
+        }
+
+        /// `stop` が true を返すところか、`Killed` の要求で、記録を保存せずに終わる。終わったら true。
+        fn run_until_killed<T: Transport>(&self, transport: T, kill: &dyn Fn() -> bool) -> bool {
+            let stop = || if kill() { std::panic::resume_unwind(Box::new("killed")) } else { false };
+            let remote = Remote::new(transport);
+            let run = || sync(&self.places, &remote, "競合", "daily", None, NOW, &stop);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err()
         }
 
         fn sync(&self, server: &FakeServer) -> Report {
@@ -1035,6 +1263,42 @@ mod tests {
             })
         };
         Meddler { server: server.clone(), before }
+    }
+
+    /// サーバーが `method` の要求を行った後、答えが届く前に、つながらなくなるか、アプリが終わる。
+    /// `arrives` が false なら、要求も届かない。
+    fn lose(server: &FakeServer, device: &Device, method: Method, arrives: bool, kill: bool) {
+        let other = server.clone();
+        let before = move |request: &Request| {
+            if request.method == method {
+                if arrives {
+                    let _ = other.send(std::slice::from_ref(request));
+                }
+                if kill {
+                    std::panic::resume_unwind(Box::new("killed"));
+                }
+                other.fail_next(1000);
+            }
+            None
+        };
+        let killed = device.run_until_killed(Meddler { server: server.clone(), before }, &|| false);
+        assert_eq!(killed, kill);
+        server.fail_next(0);
+    }
+
+    /// 受け取った中身を `written` 件書いたところで、アプリが終わる。
+    fn kill_while_writing(server: &FakeServer, device: &Device, written: usize) {
+        let (got, seen) = (Arc::new(AtomicUsize::new(0)), AtomicUsize::new(0));
+        let count = got.clone();
+        let before = move |request: &Request| {
+            if request.method == Method::Get && request.target.contains("/files/") {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+            None
+        };
+        // 中身が届いた後は、1 件書く前に 1 度ずつ聞かれる
+        let kill = || got.load(Ordering::Relaxed) > 0 && seen.fetch_add(1, Ordering::Relaxed) == written;
+        assert!(device.run_until_killed(Meddler { server: server.clone(), before }, &kill));
     }
 
     /// 1 度でも送れば失敗する。
@@ -1243,6 +1507,48 @@ mod tests {
     }
 
     #[cfg(unix)]
+    /// 元のファイルも控えも消せないフォルダでは、残った控えを知らせて、送る。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_that_cannot_be_removed_is_reported() {
+        let chmod = |rule: &[&str], at: &Path| {
+            assert!(std::process::Command::new("chmod").args(rule).arg(at).status().unwrap().success());
+        };
+        let (server, a, b) = pair(&[("x/a.md", "a")]);
+        a.write("x/a.md", "from a");
+        b.write("x/a.md", "from b");
+        b.sync_all(&server);
+        chmod(&["+a", "everyone deny delete_child"], &a.at("x"));
+        let set_readonly = |readonly| {
+            let mut access = fs::metadata(a.at("x/a.md")).unwrap().permissions();
+            access.set_readonly(readonly);
+            fs::set_permissions(a.at("x/a.md"), access).unwrap();
+        };
+        set_readonly(true);
+        let report = a.sync(&server);
+        chmod(&["-N"], &a.at("x"));
+        set_readonly(false);
+        assert!(matches!(report.stopped, Some(Stopped::Disk(_))), "{report:?}");
+        let copy = format!("x/{COPY}");
+        assert_eq!((a.read("x/a.md"), a.read(&copy)), (Some("from a".into()), Some("from a".into())));
+        assert_eq!((report.conflicts, server.body(&copy)), (vec![a.at(&copy)], Some(b"from a".to_vec())));
+    }
+
+    #[test]
+    fn a_long_name_still_gets_a_copy() {
+        let path = format!("{}.md", "a".repeat(255 - ".md".len()));
+        let (server, a, b) = pair(&[(&path, "a")]);
+        for (device, text) in [(&a, "from a"), (&b, "from b")] {
+            device.write(&path, text);
+        }
+        a.sync_all(&server);
+        assert_eq!(b.sync_all(&server).conflicts.len(), 1);
+        assert_eq!(
+            b.files().into_values().collect::<BTreeSet<_>>(),
+            ["from a", "from b"].map(String::from).into()
+        );
+    }
+
     #[test]
     fn a_read_only_note_does_not_collect_copies() {
         let (server, a, b) = pair(&[("a.md", "one")]);
@@ -1435,6 +1741,290 @@ mod tests {
         }
     }
 
+    const LONG: &str = "long important text";
+
+    #[test]
+    fn an_edit_undone_after_its_reply_was_lost_stays_undone() {
+        for (arrives, kill) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (server, a, b) = pair(&[("a.md", LONG)]);
+            a.write("a.md", "oops");
+            lose(&server, &a, Method::Put, arrives, kill);
+            a.write("a.md", LONG);
+            for device in [&a, &b, &a] {
+                assert_eq!(device.sync_all(&server).conflicts, [] as [PathBuf; 0]);
+            }
+            let all = map(&[("a.md", LONG)]);
+            assert_eq!((a.files(), b.files()), (all.clone(), all), "{arrives} {kill}");
+        }
+    }
+
+    #[test]
+    fn every_unanswered_upload_is_remembered() {
+        // 1 つ目だけが届いていることも、2 つ目だけが届いていることもある
+        for arrived in [0, 1] {
+            let (server, a, b) = pair(&[("a.md", LONG)]);
+            let row = server.rows().remove(0);
+            for (n, text) in ["oops", "oops again"].into_iter().enumerate() {
+                a.write("a.md", text);
+                lose(&server, &a, Method::Put, false, n == 0);
+            }
+            // 答えをあきらめた後で、サーバーに届いた
+            put(&server, "a.md", row.seq, ["oops", "oops again"][arrived]);
+            a.write("a.md", LONG);
+            a.sync_all(&server);
+            b.sync_all(&server);
+            let all = map(&[("a.md", LONG)]);
+            assert_eq!((a.files(), b.files()), (all.clone(), all), "{arrived}");
+        }
+    }
+
+    #[test]
+    fn text_typed_after_a_lost_reply_is_no_conflict() {
+        for files in [&[("a.md", LONG), ("b.md", "b")][..], &[("b.md", "b")]] {
+            let (server, a, b) = pair(files);
+            a.write("a.md", "two");
+            lose(&server, &a, Method::Put, true, true);
+            a.write("a.md", "two three");
+            for device in [&a, &b] {
+                assert_eq!(device.sync_all(&server).conflicts, [] as [PathBuf; 0]);
+            }
+            let all = map(&[("a.md", "two three"), ("b.md", "b")]);
+            assert_eq!((a.files(), b.files()), (all.clone(), all));
+        }
+    }
+
+    #[test]
+    fn a_file_gone_after_a_lost_reply() {
+        let (server, a, b) = pair(&[("a.md", LONG), ("b.md", "b")]);
+        a.write("a.md", "two");
+        lose(&server, &a, Method::Put, true, true);
+        a.delete("a.md");
+        a.sync_all(&server);
+        b.sync_all(&server);
+        assert_eq!(b.files(), map(&[("b.md", "b")]));
+
+        // 記録のない新しいメモは、消えた数を確かめられないので、消さずに戻す
+        a.write("new.md", "new");
+        lose(&server, &a, Method::Put, true, true);
+        a.delete("new.md");
+        a.sync_all(&server);
+        assert_eq!(a.read("new.md"), Some("new".into()));
+    }
+
+    /// 送った中身の上に、ほかの端末が続きを書いた。取り消した前の文章は、控えに残す。
+    #[test]
+    fn an_undone_edit_is_kept_beside_a_newer_edit() {
+        let (server, a, b) = pair(&[("a.md", LONG)]);
+        a.write("a.md", "oops");
+        lose(&server, &a, Method::Put, true, true);
+        b.sync_all(&server);
+        b.write("a.md", "oops, more");
+        b.sync_all(&server);
+        a.write("a.md", LONG);
+        a.sync_all(&server);
+        b.sync_all(&server);
+        let all = map(&[("a.md", "oops, more"), (COPY, LONG)]);
+        assert_eq!((a.files(), b.files()), (all.clone(), all));
+    }
+
+    #[test]
+    fn a_file_put_back_after_a_lost_deletion_stays() {
+        for (arrives, kill) in [(true, true), (true, false), (false, true), (false, false)] {
+            let (server, a, b) = pair(&[("a.md", LONG), ("b.md", "b")]);
+            a.delete("a.md");
+            lose(&server, &a, Method::Delete, arrives, kill);
+            a.write("a.md", LONG);
+            for device in [&a, &b, &a] {
+                assert_eq!(device.sync_all(&server).removed, [] as [PathBuf; 0], "{arrives} {kill}");
+            }
+            assert_eq!((a.files().len(), b.files().len()), (2, 2));
+            assert_eq!(b.read("a.md"), Some(LONG.into()));
+        }
+    }
+
+    /// 削除の答えは届いたが、自分の削除の行を受け取り終える前に止まった。
+    #[test]
+    fn a_file_put_back_before_its_own_deletion_comes_back_stays() {
+        for kill in [true, false] {
+            let (server, a, b) = pair(&[("a.md", LONG), ("b.md", "b")]);
+            // 間にほかの行があると、自分の行もまた届く
+            b.write("b.md", "from b");
+            let is_deleted = AtomicUsize::new(0);
+            let (folder, other) = (b.places.folder.clone(), server.clone());
+            let row = server.rows().into_iter().find(|row| row.path == "b.md").unwrap();
+            let before = move |request: &Request| {
+                if request.method == Method::Delete {
+                    let text = fs::read_to_string(folder.join("b.md")).unwrap();
+                    put(&other, "b.md", row.seq, &text);
+                    is_deleted.store(1, Ordering::Relaxed);
+                } else if is_deleted.load(Ordering::Relaxed) == 1 {
+                    if kill {
+                        std::panic::resume_unwind(Box::new("killed"));
+                    }
+                    other.fail_next(1);
+                }
+                None
+            };
+            a.delete("a.md");
+            let transport = Meddler { server: server.clone(), before };
+            assert_eq!(a.run_until_killed(transport, &|| false), kill);
+            a.write("a.md", LONG);
+            for device in [&a, &b, &a] {
+                assert_eq!(device.sync_all(&server).removed, [] as [PathBuf; 0], "{kill}");
+            }
+            assert_eq!((a.read("a.md"), b.read("a.md")), (Some(LONG.into()), Some(LONG.into())));
+            assert_eq!(a.record().doubts, BTreeMap::new());
+        }
+    }
+
+    /// 済んだ後の印が残っていると、ほかの端末が後で同じことをしたときに、間違える。
+    #[test]
+    fn a_doubt_ends_when_the_file_is_settled() {
+        let settled = |method, arrives| {
+            let (server, a, b) = pair(&[("a.md", LONG), ("b.md", "b")]);
+            if method == Method::Put {
+                a.write("a.md", "oops")
+            } else {
+                a.delete("a.md")
+            }
+            lose(&server, &a, method, arrives, true);
+            a.write("a.md", LONG);
+            a.sync_all(&server);
+            assert_eq!(a.record().doubts, BTreeMap::new());
+            b.sync_all(&server);
+            (server, a, b)
+        };
+        for arrives in [true, false] {
+            // 同じ中身を、今度は別の端末が書いた
+            let (server, a, b) = settled(Method::Put, arrives);
+            b.write("a.md", "oops");
+            b.sync_all(&server);
+            a.sync_all(&server);
+            assert_eq!((a.read("a.md"), server.body("a.md")), (Some("oops".into()), Some(b"oops".to_vec())));
+
+            // 今度は、本当に消した
+            let (server, a, b) = settled(Method::Delete, arrives);
+            b.delete("a.md");
+            b.sync_all(&server);
+            assert_eq!(a.sync_all(&server).removed, [a.at("a.md")]);
+        }
+    }
+
+    /// 断られた要求は、サーバーを変えていない。
+    #[test]
+    fn a_refused_upload_leaves_no_doubt() {
+        let (server, a, b) = pair(&[("a.md", LONG)]);
+        a.write("a.md", "two");
+        for (status, body) in [(413, r#"{"error":"too-large"}"#), (507, r#"{"error":"full"}"#)] {
+            a.run(answering(&server, Method::Put, "a.md", status, body), None);
+            assert_eq!(a.record().doubts, BTreeMap::new(), "{status}");
+        }
+        // 約束にない答えでは、分からない
+        a.run(answering(&server, Method::Put, "a.md", 500, ""), None);
+        assert_eq!(a.record().doubts.len(), 1);
+        a.sync_all(&server);
+        b.sync_all(&server);
+        assert_eq!((b.read("a.md"), a.record().doubts.len()), (Some("two".into()), 0));
+    }
+
+    #[test]
+    fn a_download_undone_after_a_kill_is_not_lost() {
+        for before in [LONG, "edited"] {
+            let (server, a, b) = pair(&[("a.md", LONG), ("b.md", "b")]);
+            b.write("a.md", "oops");
+            b.write("b.md", "oops");
+            b.sync_all(&server);
+            a.write("a.md", before);
+            kill_while_writing(&server, &a, 1);
+            assert_eq!((a.read("a.md"), a.read("b.md")), (Some("oops".into()), Some("b".into())));
+            a.write("a.md", LONG);
+            for device in [&a, &b, &a] {
+                device.sync_all(&server);
+            }
+            for device in [&a, &b] {
+                let texts: Vec<String> = device.files().into_values().collect();
+                assert!(texts.contains(&LONG.into()) && texts.contains(&"oops".into()), "{texts:?}");
+                assert!(before == LONG || texts.contains(&before.into()), "{texts:?}");
+            }
+        }
+    }
+
+    /// 書く前に終わったなら、手元の文章は、ほかの端末の変更を見ていない。
+    #[test]
+    fn a_kill_before_writing_does_not_lose_the_other_edit() {
+        for (typed, copies) in [(None, 0), (Some("typed"), 1)] {
+            let (server, a, b) = pair(&[("a.md", LONG)]);
+            b.write("a.md", "from b");
+            b.sync_all(&server);
+            kill_while_writing(&server, &a, 0);
+            assert_eq!(a.read("a.md"), Some(LONG.into()));
+            typed.into_iter().for_each(|text| a.write("a.md", text));
+            assert_eq!(a.sync_all(&server).conflicts.len(), copies);
+            b.sync_all(&server);
+            assert_eq!((a.read("a.md"), b.files()), (Some("from b".into()), a.files()));
+        }
+        // 新しいファイルを書く前なら、消えたことにもならない
+        let (server, a, b) = pair(&[("a.md", LONG)]);
+        b.write("new.md", "new");
+        b.sync_all(&server);
+        kill_while_writing(&server, &a, 0);
+        a.sync_all(&server);
+        assert_eq!(a.read("new.md"), Some("new".into()));
+    }
+
+    /// 書いた後で終わり、ほかの端末がその続きを書いた。手元は変えていないので、控えは要らない。
+    #[test]
+    fn a_written_download_is_not_an_edit() {
+        let (server, a, b) = pair(&[("a.md", LONG), ("b.md", "b")]);
+        for text in ["two", "three"] {
+            b.write("a.md", text);
+            b.write("b.md", text);
+            b.sync_all(&server);
+            if text == "two" {
+                kill_while_writing(&server, &a, 1);
+            }
+        }
+        assert_eq!(a.sync_all(&server).conflicts, [] as [PathBuf; 0]);
+        assert_eq!(a.files(), b.files());
+    }
+
+    #[test]
+    fn a_removal_undone_after_a_kill_stays_undone() {
+        let (server, a, b) = pair(&[("a.md", LONG), ("b.md", "b"), ("c.md", "c")]);
+        for path in ["a.md", "b.md"] {
+            b.delete(path);
+        }
+        b.sync_all(&server);
+        // 1 つ目を移した後に終わる
+        assert!(a.run_until_killed(server.clone(), &|| !a.at("a.md").exists()));
+        a.write("a.md", LONG);
+        assert_eq!(a.sync_all(&server).removed, [a.at("b.md")]);
+        b.sync_all(&server);
+        assert_eq!((a.read("a.md"), a.files()), (Some(LONG.into()), b.files()));
+    }
+
+    fn keys(numbers: std::ops::Range<usize>) -> BTreeSet<String> {
+        numbers.map(|n| format!("{n}.md")).collect()
+    }
+
+    /// 尋ねてから答えるまでに、もっとなくなった。
+    #[test]
+    fn an_answer_covers_only_what_was_asked() {
+        let files: Vec<_> = (0..14).map(|n| (format!("{n}.md"), format!("text {n}"))).collect();
+        let files: Vec<_> = files.iter().map(|(path, text)| (&**path, &**text)).collect();
+        let (server, a, _) = pair(&files);
+        files[..10].iter().for_each(|(path, _)| a.delete(path));
+        let gone = a.run(NeverSends, None).gone;
+        a.delete("10.md");
+        let report = a.run(NeverSends, Some(Answer::DeleteEverywhere(gone)));
+        assert_eq!((report.stopped, &report.gone), (Some(Stopped::ManyGone(11)), &keys(0..11)));
+        // 戻したものは、消さない
+        a.write("0.md", "text 0");
+        let report = a.run(server.clone(), Some(Answer::DeleteEverywhere(report.gone)));
+        assert_eq!((report.stopped, report.gone), (None, keys(0..0)));
+        assert_eq!(server.rows().iter().filter(|row| row.deleted).count(), 10);
+    }
+
     #[test]
     fn asks_before_sending_many_deletions() {
         let files: Vec<_> = (0..10).map(|n| (format!("{n}.md"), format!("text {n}"))).collect();
@@ -1443,13 +2033,13 @@ mod tests {
             let (server, a, b) = pair(&files);
             files.iter().for_each(|(path, _)| a.delete(path));
             let report = a.run(NeverSends, None);
-            assert_eq!(report.stopped, Some(Stopped::ManyGone(10)));
+            assert_eq!((report.stopped, report.gone), (Some(Stopped::ManyGone(10)), keys(0..10)));
             assert_eq!((a.files().len(), last_seq(&server)), (0, 10));
             (server, a, b)
         };
 
         let (server, a, b) = gone();
-        assert_eq!(a.run(server.clone(), Some(Answer::DeleteEverywhere)).stopped, None);
+        assert_eq!(a.run(server.clone(), Some(Answer::DeleteEverywhere(keys(0..10)))).stopped, None);
         assert!(server.rows().iter().all(|row| row.deleted));
         // 同期が外したものを、なくなったとは数えない
         b.sync_all(&server);
@@ -1487,8 +2077,9 @@ mod tests {
             put(&other, "0.md", row.seq, "from b");
         };
         let transport = just_before(&server, Method::Delete, "0.md", change);
-        let report = a.run(transport, Some(Answer::DeleteEverywhere));
-        assert_eq!(report.stopped, Some(Stopped::ManyGone(2)));
+        let report = a.run(transport, Some(Answer::DeleteEverywhere(keys(0..10))));
+        assert_eq!(report.stopped, Some(Stopped::ManyGone(3)));
+        assert_eq!(report.gone, ["0.md", "10.md", "11.md"].map(String::from).into());
         assert!(["0.md", "10.md", "11.md"].iter().all(|path| server.body(path).is_some()));
     }
 
@@ -1497,7 +2088,7 @@ mod tests {
         let (server, a, b) = pair(&[("a.md", "a"), ("b.md", "b")]);
         for path in ["a.md", "b.md"] {
             a.delete(path);
-            a.run(server.clone(), Some(Answer::DeleteEverywhere));
+            a.run(server.clone(), Some(Answer::DeleteEverywhere([path.into()].into())));
         }
         // 移した後、記録を保存する前に、アプリが終わった
         let saved = fs::read(&b.places.record).unwrap();
@@ -1940,6 +2531,133 @@ mod tests {
         }
     }
 
+    /// 開いただけのノートは、書いた文章に勝たない。
+    #[test]
+    fn text_in_a_daily_note_wins_over_a_note_only_opened() {
+        const PATH: &str = "daily/2026-12-28.md";
+        const OPENED: &str = "# 2026-12-28\n\n";
+        let text = format!("{OPENED}text");
+        let agree = |server: &FakeServer, a: &Device, b: &Device, text: &str| {
+            assert_eq!(a.sync_all(server).conflicts, [] as [PathBuf; 0]);
+            assert_eq!(b.sync_all(server).conflicts, [] as [PathBuf; 0]);
+            assert_eq!((a.files(), b.files()), (map(&[(PATH, text)]), map(&[(PATH, text)])));
+        };
+        // 書いたことを知らずに、ほかの端末で開いた
+        let (server, a, b) = pair(&[]);
+        b.write(PATH, OPENED);
+        b.sync_all(&server);
+        a.write(PATH, &text);
+        agree(&server, &a, &b, &text);
+        // 手元が変わっていなければ、わざと消したもの
+        b.write(PATH, OPENED);
+        b.sync_all(&server);
+        agree(&server, &a, &b, OPENED);
+        // 消したことを知らずに、続きを書いた
+        a.write(PATH, &text);
+        agree(&server, &a, &b, &text);
+        b.write(PATH, OPENED);
+        b.sync_all(&server);
+        a.write(PATH, &format!("{text} more"));
+        agree(&server, &a, &b, &format!("{text} more"));
+        // 別の日の見出しは、書いた文章
+        b.write(PATH, "# 2026-12-27\n\n");
+        b.sync_all(&server);
+        a.write(PATH, &text);
+        assert_eq!(a.sync_all(&server).conflicts.len(), 1);
+    }
+
+    #[test]
+    fn says_when_work_is_left() {
+        let (server, a, _) = pair(&[("a.md", "a"), ("b.md", "b")]);
+        assert!(!a.sync(&server).work_left);
+        // やめるように言われた
+        a.write("a.md", "2");
+        let remote = Remote::new(server.clone());
+        let report = sync(&a.places, &remote, "競合", "daily", None, NOW, &|| true);
+        assert_eq!((report.stopped, report.work_left), (None, true));
+        assert!(!a.sync(&server).work_left);
+
+        // 受け取る間に、手元が変わった
+        let row = server.rows().into_iter().find(|row| row.path == "a.md").unwrap();
+        let row = put(&server, "a.md", row.seq, "3");
+        let file = a.at("a.md");
+        let report =
+            a.run(just_before(&server, Method::Get, "a.md", move || fs::write(&file, "4").unwrap()), None);
+        assert_eq!((report.stopped, report.work_left), (None, true));
+        assert!(!a.sync(&server).work_left);
+        assert_eq!((a.read("a.md"), row.deleted), (Some("3".into()), false));
+
+        // 送ろうとするたびに、ほかの端末が先に変える
+        a.write("b.md", "2");
+        let other = server.clone();
+        let before = move |request: &Request| {
+            if request.method == Method::Put && request.target.ends_with("b.md") {
+                let row = other.rows().into_iter().find(|row| row.path == "b.md").unwrap();
+                let row = if row.deleted { put(&other, "b.md", row.seq, "from b") } else { row };
+                Remote::new(other.clone()).delete(&[("b.md".into(), row.seq)]).remove(0).unwrap();
+            }
+            None
+        };
+        let report = a.run(Meddler { server: server.clone(), before }, None);
+        assert_eq!((report.stopped, report.work_left), (None, true));
+        assert!(!a.sync(&server).work_left);
+        assert_eq!(server.body("b.md"), Some(b"2".to_vec()));
+    }
+
+    /// 記録だけが残ると、次の回に、戻ったファイルを新しい変更として送るか、削除を送ってしまう。
+    #[cfg(unix)]
+    #[test]
+    fn a_change_that_may_not_last_is_not_recorded() {
+        let (server, a, b) = pair(&[("a.md", "a"), ("b.md", "b")]);
+        let before = a.record().files;
+        b.write("a.md", "from b");
+        b.write("new.md", "new");
+        b.sync_all(&server);
+        flushed::fail_at(Some(a.places.folder.clone()));
+        assert!(matches!(a.sync(&server).stopped, Some(Stopped::Disk(_))));
+        assert_eq!(a.record().files, before);
+        a.write("b.md", "from a");
+        a.write("mine.md", "mine");
+        assert!(matches!(a.sync(&server).stopped, Some(Stopped::Disk(_))));
+        assert_eq!(a.record().files, before);
+        flushed::fail_at(None);
+        a.sync_all(&server);
+        b.sync_all(&server);
+        let all = [("a.md", "from b"), ("b.md", "from a"), ("mine.md", "mine"), ("new.md", "new")];
+        assert_eq!((a.files(), b.files()), (map(&all), map(&all)));
+
+        // 送る前の印が残らないかもしれないなら、送らない
+        flushed::fail_at(a.places.record.parent().map(Path::to_owned));
+        a.write("a.md", "2");
+        a.delete("b.md");
+        assert!(matches!(a.sync(&server).stopped, Some(Stopped::Disk(_))));
+        flushed::fail_at(None);
+        assert_eq!((server.body("a.md"), server.body("b.md").is_some()), (Some(b"from b".to_vec()), true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn waits_for_every_folder_it_touched() {
+        let (server, a, b) = pair(&[("a.md", "a"), ("old/b.md", "b"), ("c.md", "c")]);
+        let of = |device: &Device, paths: &[&str]| {
+            let folders = flushed::take();
+            for path in paths {
+                assert!(folders.contains(&device.at(path)), "{path} {folders:?}");
+            }
+            folders
+        };
+        flushed::take();
+        // 人が作ったフォルダも、送った後の記録が頼る
+        b.write("x/y/new.md", "new");
+        b.delete("old/b.md");
+        b.sync_all(&server);
+        of(&b, &["", "x", "x/y"]);
+        a.sync_all(&server);
+        let folders = of(&a, &["", "x", "x/y", "old"]);
+        assert!(folders.contains(&a.places.removed.join("old")), "{folders:?}");
+        assert!(folders.contains(&a.places.removed), "{folders:?}");
+    }
+
     #[test]
     fn a_name_that_is_a_folder_here_is_skipped() {
         let (server, _, b) = pair(&[("a.md", "one")]);
@@ -2063,8 +2781,24 @@ mod tests {
         seed: u64,
         dice: Dice,
         written: usize,
-        /// 書いた後、消しても上書きしてもいない目印。どこかに残っていなければならない。
-        alive: BTreeSet<String>,
+        /// 書いた後、消しても上書きしてもいない目印と、最後に書いた端末。どこかに残っていなければならない。
+        alive: BTreeMap<String, usize>,
+        /// 目印を消した端末ごとの、時刻（`steps` の数）、その端末のほかのファイルに残っていたか、消した後の、初めての文章。
+        dropped: BTreeMap<String, BTreeMap<usize, (usize, bool, String)>>,
+        /// どこかの端末で、1 度でも消した目印。
+        ever_dropped: BTreeSet<String>,
+        /// 端末ごとの、最後に終えた同期を始めた時刻。
+        synced: [usize; 3],
+        /// `seen[a][b]` より前に端末 b でしたことは、端末 a に届いている。
+        seen: [[usize; 3]; 3],
+        /// 今の同期が送り受けしたパス。
+        touched: Vec<String>,
+        /// 記録をなくしてから、まだ同期を終えていない端末。
+        forgetful: BTreeSet<usize>,
+        /// 端末とパスの `key` ごとの、最後に人が書いた文章。今の文章と違えば、同期が書いたもの。
+        typed: BTreeMap<(usize, String), String>,
+        /// パスの `key` ごとの、今までに書いた文章。
+        history: BTreeMap<String, Vec<String>>,
         steps: Vec<String>,
     }
 
@@ -2079,25 +2813,107 @@ mod tests {
     impl Person {
         const PATHS: [&str; 6] = ["a.md", "が.md", "daily/a.md", "daily/2026-12-28.md", "深い/c.md", "p.png"];
 
+        /// 端末 `name` で、`file` の文章を `text` にする前に呼ぶ。消すなら `text` は空。
+        fn replace(&mut self, name: usize, folder: &Path, file: &str, text: &str) {
+            let mut others = tree(folder);
+            let before = others.remove(file).unwrap_or_default();
+            let typed = self.typed.insert((name, key(file)), text.to_owned());
+            // 前にもあった文章では、どちらのときのものを見たのか分からない
+            let is_fresh = !self.history.get(&key(file)).is_some_and(|texts| texts.iter().any(|t| t == text));
+            let after = if is_fresh { text } else { "" };
+            let is_synced = !before.is_empty() && typed.as_ref() != Some(&before);
+            for mark in marks(text).filter(|mark| !before.contains(mark)) {
+                // 消えたのを見た後で戻したなら、残らなければならない
+                if let Some(devices) = self.dropped.get_mut(mark) {
+                    let is_unseen = |other: usize, time: usize, after: &str| {
+                        time >= self.seen[name][other] && !(is_synced && after == before)
+                    };
+                    devices
+                        .retain(|other, (time, _, after)| *other == name || is_unseen(*other, *time, after));
+                }
+            }
+            for mark in marks(&before).filter(|mark| !text.contains(mark)) {
+                // 控えにも残っているなら、なくしたことにはならない
+                let has_other = others.values().any(|text| text.contains(mark));
+                if !has_other {
+                    self.alive.remove(mark);
+                }
+                let dropped =
+                    self.dropped.entry(mark.into()).or_default().entry(name).or_insert((0, true, "".into()));
+                self.ever_dropped.insert(mark.into());
+                *dropped = (self.steps.len(), dropped.1 && has_other, after.to_owned());
+            }
+            self.alive.extend(marks(text).map(|mark| (mark.to_owned(), name)));
+            self.excuse_forgetful(name);
+            let history = self.history.entry(key(file)).or_default();
+            history.extend([before, text.to_owned()].into_iter().filter(|text| marks(text).next().is_some()));
+            history.dedup();
+        }
+
+        /// 記録がなければ、消した後に戻したファイルと、ほかの端末で消えたファイルは、見分けられない。
+        /// 同じ中身の削除が届けば `removed` に移すと決めてあるので、フォルダになくてもよい。
+        fn excuse_forgetful(&mut self, name: usize) {
+            if self.forgetful.contains(&name) {
+                self.alive.retain(|mark, owner| *owner != name || !self.ever_dropped.contains(mark));
+            }
+        }
+
+        /// なくなってもよいか。ほかの端末が消したか、2 台が、互いの残したほうを消したとき。
+        fn may_be_lost(&self, mark: &str) -> bool {
+            let owner = self.alive.get(mark);
+            self.dropped.get(mark).is_some_and(|devices| {
+                devices.len() > 1
+                    || devices.iter().any(|(name, (_, has_other, _))| Some(name) != owner && !has_other)
+            })
+        }
+
+        /// `path` を、前に書いた文章に戻す。
+        fn put_back(&mut self, name: usize, folder: &Path, path: &str) {
+            let files = names(folder);
+            let old = files.iter().find(|found| key(found) == key(path));
+            let file = folder.join(old.map_or(path, |old| old));
+            let now = fs::read_to_string(&file).unwrap_or_default();
+            let texts = self.history.get(&key(path)).into_iter().flatten().rev();
+            let texts: Vec<String> = texts.filter(|text| **text != now).take(2).cloned().collect();
+            let Some(text) = texts.get(self.dice.roll(texts.len().max(1))) else { return };
+            self.replace(name, folder, old.map_or(path, |old| old), text);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+            self.steps.push(format!("  端末 {name}: 前の文章に戻す {path} {now:?} → {text:?}"));
+        }
+
         /// 端末 `name` のフォルダで、1 つのことをする。
         fn act(&mut self, name: usize, folder: &Path) {
-            let files: Vec<String> = names(folder).into_iter().collect();
             let path = Self::PATHS[self.dice.roll(Self::PATHS.len())];
+            self.act_on(name, folder, path);
+        }
+
+        fn act_on(&mut self, name: usize, folder: &Path, path: &str) {
+            let files: Vec<String> = names(folder).into_iter().collect();
             let old = files.iter().find(|found| key(found) == key(path));
             // フォルダの名前は、もうあるほうに合わせる
             let beside = files.iter().find(|found| key(parent(found)) == key(parent(path)));
             let new = folder.join(join(beside.map_or(parent(path), |found| parent(found)), file_name(path)));
             let some = files.get(self.dice.roll(files.len().max(1)));
             let read = |path: &String| fs::read_to_string(folder.join(path)).unwrap();
-            let step = match (self.dice.roll(20), some) {
+            let step = match (self.dice.roll(22), some) {
+                (20..=21, _) => {
+                    let path = join(beside.map_or(parent(path), |found| parent(found)), file_name(path));
+                    return self.put_back(name, folder, &path);
+                }
                 (0..=4, Some(path)) => {
                     let text = read(path);
-                    self.alive.retain(|mark| !text.contains(mark));
+                    self.replace(name, folder, path, "");
                     fs::remove_file(folder.join(path)).unwrap();
                     format!("消す {path} {text:?}")
                 }
                 (5..=6, Some(from)) if old.is_none() => {
                     fs::create_dir_all(new.parent().unwrap()).unwrap();
+                    // 元の場所からは消した。新しい場所のほうを、ほかの端末が消すこともある
+                    for mark in marks(&read(from)) {
+                        let devices = self.dropped.entry(mark.into()).or_default();
+                        devices.entry(name).or_insert((0, true, "".into())).0 = self.steps.len();
+                    }
                     fs::rename(folder.join(from), &new).unwrap();
                     format!("名前を変える {from} → {path}")
                 }
@@ -2125,10 +2941,9 @@ mod tests {
                     self.written += 1;
                     let mark = format!("<{}>", self.written);
                     let before = old.map(read).unwrap_or_default();
-                    let kept = if self.dice.one_in(2) { before.as_str() } else { "" };
+                    let kept = if self.dice.one_in(3) { before.as_str() } else { "" };
                     let text = format!("{kept}{mark}");
-                    self.alive.retain(|mark| !before.contains(mark) || kept.contains(mark));
-                    self.alive.insert(mark);
+                    self.replace(name, folder, old.map_or(path, |old| old), &text);
                     let file = old.map_or(new, |old| folder.join(old));
                     fs::create_dir_all(file.parent().unwrap()).unwrap();
                     let mut opened = fs::File::create(&file).unwrap();
@@ -2145,7 +2960,12 @@ mod tests {
         }
     }
 
-    /// 要求が届かなかったり、答えだけがなくなったり、途中でフォルダが変わったりする。
+    /// 文章の中の目印。
+    fn marks(text: &str) -> impl Iterator<Item = &str> {
+        text.split_inclusive('>').filter_map(|part| part.find('<').map(|at| &part[at..]))
+    }
+
+    /// 要求が届かなかったり、答えだけがなくなったり、途中でフォルダが変わったり、アプリが終わったりする。
     struct Chaos {
         server: FakeServer,
         person: Arc<Mutex<Person>>,
@@ -2160,17 +2980,26 @@ mod tests {
             let one = |request: &Request| {
                 let mut person = self.person.lock().unwrap_or_else(PoisonError::into_inner);
                 let event =
-                    if self.odds > 0 && person.dice.one_in(self.odds) { person.dice.roll(4) } else { 4 };
+                    if self.odds > 0 && person.dice.one_in(self.odds) { person.dice.roll(6) } else { 6 };
                 person.steps.push(format!("    {:?} {} {event}", request.method, request.target));
+                let path = request.target.strip_prefix("/v1/files/").and_then(file_path);
+                person.touched.extend(path.clone());
+                let act = |person: &mut Person| match &path {
+                    Some(path) => person.act_on(self.name, &self.folder, path),
+                    None => person.act(self.name, &self.folder),
+                };
                 match event {
                     0 => self.server.fail_next(1),
                     1 => self.server.lose_next_reply(1),
-                    2 => person.act(self.name, &self.folder),
+                    2 => act(&mut person),
+                    4 => std::panic::resume_unwind(Box::new("届く前に終わる")),
                     _ => {}
                 }
                 let answer = self.server.send(std::slice::from_ref(request)).remove(0);
-                if event == 3 {
-                    person.act(self.name, &self.folder);
+                match event {
+                    3 => act(&mut person),
+                    5 => std::panic::resume_unwind(Box::new("届いた後に終わる")),
+                    _ => {}
                 }
                 answer
             };
@@ -2180,46 +3009,121 @@ mod tests {
 
     /// 種 `seed` の手順を行い、すべての端末が同じになり、書いた文章が残っていることを確かめる。
     fn agree(seed: u64) {
-        let person = Person { seed, dice: Dice(seed), written: 0, alive: BTreeSet::new(), steps: Vec::new() };
+        let person = Person {
+            seed,
+            dice: Dice(seed),
+            written: 0,
+            alive: BTreeMap::new(),
+            dropped: BTreeMap::new(),
+            ever_dropped: BTreeSet::new(),
+            synced: [0; 3],
+            seen: [[0; 3]; 3],
+            touched: Vec::new(),
+            forgetful: BTreeSet::new(),
+            typed: BTreeMap::new(),
+            history: BTreeMap::new(),
+            steps: Vec::new(),
+        };
         let person = Arc::new(Mutex::new(person));
         let (server, devices) = (FakeServer::default(), [Device::new(), Device::new(), Device::new()]);
-        let roll = |sides| person.lock().unwrap().dice.roll(sides);
-        let log = |step: String| person.lock().unwrap().steps.push(step);
+        // 要求の途中で終わらせると、鍵は、壊れた印が付いたままになる
+        let person_now = || person.lock().unwrap_or_else(PoisonError::into_inner);
+        let roll = |sides| person_now().dice.roll(sides);
+        let log = |step: String| person_now().steps.push(step);
         let clock = Cell::new(NOW);
-        let sync_one = |name: usize, odds: usize, limit: usize| {
+        // `limit` 回聞かれたところでやめる。`kills` なら、アプリが終わる。終わったら None
+        let sync_one = |name: usize, odds: usize, limit: usize, kills: bool| {
             let device = &devices[name];
             let mut answer = None;
+            let start = person_now().steps.len();
+            person_now().touched.clear();
             loop {
                 // たまに、同じ秒に 2 台で控えを作る
                 if roll(4) > 0 {
                     clock.set(clock.get() + 1.second());
                 }
-                log(format!("端末 {name}: 同期 {answer:?} {odds} {limit}"));
+                log(format!("端末 {name}: 同期 {answer:?} {odds} {limit} {kills}"));
                 let (person, folder) = (person.clone(), device.places.folder.clone());
                 let transport = Chaos { server: server.clone(), person, name, folder, odds };
                 let left = Cell::new(limit);
-                let stop = || left.replace(left.get().saturating_sub(1)) == 0;
-                let remote = Remote::new(transport);
-                let report = sync(&device.places, &remote, "競合", "daily", answer, clock.get(), &stop);
-                log(format!("  → {report:?}"));
-                match report.stopped {
-                    Some(Stopped::ManyGone(_)) => {
-                        answer = Some([Answer::DeleteEverywhere, Answer::RestoreFromServer][roll(2)]);
+                let stop = || {
+                    let is_over = left.replace(left.get().saturating_sub(1)) == 0;
+                    if is_over && kills {
+                        std::panic::resume_unwind(Box::new("書く間に終わる"))
                     }
-                    _ => return report,
+                    is_over
+                };
+                let remote = Remote::new(transport);
+                let run =
+                    || sync(&device.places, &remote, "競合", "daily", answer.clone(), clock.get(), &stop);
+                let report = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+                    Ok(report) => report,
+                    Err(cause) => match cause.downcast_ref::<&str>() {
+                        Some(end) if end.ends_with("終わる") => {
+                            log(format!("  → {end}"));
+                            return None;
+                        }
+                        _ => std::panic::resume_unwind(cause),
+                    },
+                };
+                log(format!("  → {report:?}"));
+                match report.stopped.clone() {
+                    Some(Stopped::ManyGone(_)) => {
+                        let delete = Answer::DeleteEverywhere(report.gone);
+                        answer = Some(if roll(2) == 0 { delete } else { Answer::RestoreFromServer });
+                        if answer == Some(Answer::RestoreFromServer) {
+                            // 前の削除も、もう一度受け取る
+                            person_now().forgetful.insert(name);
+                            person_now().excuse_forgetful(name);
+                        }
+                    }
+                    stopped => {
+                        if stopped.is_none() && !report.work_left {
+                            let mut person = person_now();
+                            person.forgetful.remove(&name);
+                            person.synced[name] = start;
+                            person.seen[name] = person.synced;
+                        }
+                        return Some(report);
+                    }
                 }
             }
         };
         for _ in 0..60 {
             let name = roll(devices.len());
+            let folder = &devices[name].places.folder;
+            // 途中で終わった後は、送り受けしていたファイルを、すぐに戻すことが多い
+            let undo = |report: Option<Report>| {
+                let mut person = person_now();
+                if report.is_some_and(|report| report.stopped.is_none()) || person.dice.one_in(4) {
+                    return;
+                }
+                // 怪しいのは、最後のものと、途中まで書いたうちの 1 つ
+                let written = |path: &&String| {
+                    let text = fs::read_to_string(folder.join(path)).ok();
+                    text.is_some() && person.typed.get(&(name, key(path))) != text.as_ref()
+                };
+                let written: Vec<String> = person.touched.iter().filter(written).cloned().collect();
+                let one = person.dice.roll(written.len().max(1));
+                let last = person.touched.last().cloned();
+                if let Some(path) = written.get(one).filter(|_| person.dice.one_in(2)).cloned().or(last) {
+                    person.put_back(name, folder, &path);
+                }
+            };
             match roll(20) {
-                0..=13 => person.lock().unwrap().act(name, &devices[name].places.folder),
-                14..=15 => drop(sync_one(name, 0, usize::MAX)),
-                16..=17 => drop(sync_one(name, 5, usize::MAX)),
-                18 => drop(sync_one(name, 0, roll(30))),
+                0..=9 => person_now().act(name, folder),
+                10..=12 => drop(sync_one(name, 0, usize::MAX, false)),
+                13..=16 => {
+                    person_now().act(name, folder);
+                    undo(sync_one(name, 4, usize::MAX, false));
+                }
+                17..=18 => undo(sync_one(name, 0, roll(30), roll(2) == 0)),
                 _ => {
                     let _ = fs::remove_file(&devices[name].places.record);
                     log(format!("端末 {name}: 記録をなくす"));
+                    let mut person = person_now();
+                    person.forgetful.insert(name);
+                    person.excuse_forgetful(name);
                 }
             }
         }
@@ -2227,8 +3131,9 @@ mod tests {
         for round in 0..3 {
             seq = last_seq(&server);
             for name in 0..devices.len() {
-                let report = sync_one(name, 0, usize::MAX);
-                assert_eq!((report.stopped, report.skipped), (None, vec![]), "{round} {name}");
+                let report = sync_one(name, 0, usize::MAX, false).unwrap();
+                let left = (report.stopped, report.skipped, report.work_left);
+                assert_eq!(left, (None, vec![], false), "{round} {name}");
             }
         }
         // 最後の回には、もう何も送らない。2 台が互いに直し続けていれば、終わらない
@@ -2248,14 +3153,14 @@ mod tests {
             assert_eq!(device.files().len(), live.len(), "端末 {name}");
             assert_eq!(device.record().waiting, []);
         }
-        let mut lost = std::mem::take(&mut person.lock().unwrap().alive);
-        for (_, text) in live.values() {
-            lost.retain(|mark| !text.contains(mark));
-        }
-        assert_eq!(lost, BTreeSet::new(), "書いた文章がなくなった");
+        let person = person_now();
+        let is_lost = |mark: &&String| {
+            !live.values().any(|(_, text)| text.contains(*mark)) && !person.may_be_lost(mark)
+        };
+        assert_eq!(person.alive.keys().find(is_lost), None, "書いた文章がなくなった");
     }
 
-    fn agree_on_all(seeds: std::ops::Range<u64>) {
+    fn agree_on_all(seeds: impl Iterator<Item = u64> + Clone + Send) {
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get() as u64);
         std::thread::scope(|scope| {
             for first in 0..threads {
@@ -2267,7 +3172,9 @@ mod tests {
 
     #[test]
     fn three_devices_always_agree() {
-        agree_on_all(0..200);
+        // 80 からは、めったに見つからない間違いを見つけた種。順に、印を付ける前に送る、
+        // 調べたときの中身を覚える、途中まで書いたものを忘れる
+        agree_on_all((0..80).chain([98, 102, 565, 666, 2985, 3330]));
     }
 
     /// 種を増やして、手元で確かめる。`MEMORIS_SYNC_SEEDS=1000..6000`。

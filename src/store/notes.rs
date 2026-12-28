@@ -23,7 +23,7 @@ pub fn named_note(folder: &Path, now: DateTime, title: &str) -> Document {
 }
 
 fn path_at(folder: &Path, now: DateTime) -> PathBuf {
-    free_path(folder, &now.strftime("%Y-%m-%d %H%M%S").to_string(), None)
+    free_path(folder, &now.strftime("%Y-%m-%d %H%M%S").to_string(), "", None)
 }
 
 /// `name` に、`taken` の題名と重ならない最小の番号を付ける。

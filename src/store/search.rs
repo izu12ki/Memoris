@@ -64,7 +64,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    fn new(meta: &fs::Metadata) -> Stamp {
+    pub(crate) fn new(meta: &fs::Metadata) -> Stamp {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt as _;
         Stamp {

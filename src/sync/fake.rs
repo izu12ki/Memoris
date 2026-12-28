@@ -273,7 +273,7 @@ fn text(value: &Value) -> Vec<u8> {
 }
 
 /// サーバーの `filePath` と `normalizePath`。
-fn file_path(encoded: &str) -> Option<String> {
+pub fn file_path(encoded: &str) -> Option<String> {
     let mut parts = Vec::new();
     for part in encoded.split('/') {
         let part = decode(part)?;

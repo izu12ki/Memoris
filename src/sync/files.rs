@@ -1,9 +1,9 @@
 //! 同期で使う、ファイルとフォルダの操作。通信にも記録にも触らない。
 use super::key;
-use crate::store::wait_for_disk;
+use crate::store::{fit_name, wait_for_disk};
 use jiff::ToSpan as _;
 use jiff::civil::DateTime;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
@@ -14,8 +14,6 @@ const KEEP_REMOVED_DAYS: i64 = 30;
 /// `removed` に移したファイルの名前に付ける。`a.md` は `a (removed 2026-12-28 153045).md` になる。
 const REMOVED_MARK: &str = " (removed ";
 const REMOVED_TIME: &str = "%Y-%m-%d %H%M%S";
-/// ファイル名の長さの上限。どの OS でもこれより短ければ使える。
-const MAX_NAME_BYTES: usize = 255;
 
 pub fn parent(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
@@ -39,16 +37,17 @@ pub fn names_in(folder: &Path) -> io::Result<Vec<(OsString, String)>> {
     fs::read_dir(folder)?.map(name).collect()
 }
 
-/// `folder` の中のすべての名前の `key`。フォルダの名前も入れ、リンクの先は見ない。読めないところは飛ばす。
-pub fn keys_in(folder: &Path) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
+/// `folder` の中のすべての名前の `key` と、フォルダか。リンクの先は見ない。読めないところは飛ばす。
+pub fn keys_in(folder: &Path) -> BTreeMap<String, bool> {
+    let mut keys = BTreeMap::new();
     let mut folders = vec![(folder.to_owned(), String::new())];
     while let Some((at, above)) = folders.pop() {
         for entry in fs::read_dir(&at).into_iter().flatten().flatten() {
             let path = join(&above, &rune_unicode::to_nfc(&entry.file_name().to_string_lossy()));
-            keys.insert(key(&path));
+            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            keys.insert(key(&path), is_folder);
             // `.` で始まるフォルダは同期しない
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) && !file_name(&path).starts_with('.') {
+            if is_folder && !file_name(&path).starts_with('.') {
                 folders.push((entry.path(), path));
             }
         }
@@ -73,17 +72,67 @@ pub fn name_on_disk(folder: &Path, name: &str) -> io::Result<Option<OsString>> {
     }
 }
 
+/// フォルダの中の名前の変更がディスクに届くまで待つ。待てない OS（Windows）とディスクでは、何もしない。
+pub fn flush(folder: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    return flushed::flush(folder);
+    #[cfg(not(test))]
+    flush_now(folder)
+}
+
+#[cfg(unix)]
+fn flush_now(folder: &Path) -> io::Result<()> {
+    const ENOTTY: i32 = 25;
+    let Err(e) = fs::File::open(folder).and_then(|folder| folder.sync_all()) else { return Ok(()) };
+    match e.kind() {
+        // もうないフォルダの中は、残らなくてよい
+        ErrorKind::NotFound | ErrorKind::Unsupported | ErrorKind::InvalidInput => Ok(()),
+        _ if e.raw_os_error() == Some(ENOTTY) => Ok(()),
+        _ => Err(e),
+    }
+}
+
+#[cfg(not(unix))]
+fn flush_now(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// テストでは待たずに、どのフォルダを待つかを覚える。
+#[cfg(test)]
+pub mod flushed {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+
+    thread_local! {
+        static FOLDERS: RefCell<BTreeSet<PathBuf>> = RefCell::default();
+        static FAILS: RefCell<Option<PathBuf>> = RefCell::default();
+    }
+
+    pub fn flush(folder: &Path) -> io::Result<()> {
+        FOLDERS.with_borrow_mut(|folders| folders.insert(folder.to_owned()));
+        let fails = FAILS.with_borrow(|fails| fails.as_deref() == Some(folder));
+        if fails { Err(io::Error::other("届かない")) } else { Ok(()) }
+    }
+
+    pub fn take() -> BTreeSet<PathBuf> {
+        FOLDERS.take()
+    }
+
+    /// `folder` では、いつも失敗する。
+    pub fn fail_at(folder: Option<PathBuf>) {
+        FAILS.set(folder);
+    }
+}
+
 /// 新しいファイルを書き、停電しても残るところまで待つ。書けなければ、書きかけを残さない。
 pub fn write_durably(file: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut new = fs::File::create_new(file)?;
     let written = new.write_all(bytes).and_then(|()| wait_for_disk(&new));
+    let written = written.and_then(|()| file.parent().map_or(Ok(()), flush));
     if written.is_err() {
         drop(new);
         let _ = fs::remove_file(file);
-    }
-    #[cfg(unix)]
-    if let Some(folder) = file.parent().and_then(|folder| fs::File::open(folder).ok()) {
-        let _ = wait_for_disk(&folder);
     }
     written
 }
@@ -91,15 +140,15 @@ pub fn write_durably(file: &Path, bytes: &[u8]) -> io::Result<()> {
 /// `removed` の中の、まだ使われていない名前。フォルダも作る。
 pub fn removed_path(removed: &Path, path: &str, now: DateTime) -> io::Result<PathBuf> {
     let folder = removed.join(parent(path));
+    // 元のファイルを消す前に、作ったフォルダもディスクに届ける
+    let new: Vec<&Path> = folder.ancestors().take_while(|at| !at.exists()).collect();
     fs::create_dir_all(&folder)?;
+    new.into_iter().filter_map(Path::parent).try_for_each(flush)?;
     let (stem, extension) = file_name(path).rsplit_once('.').unwrap_or((path, "md"));
     let time = now.strftime(REMOVED_TIME).to_string();
     for n in 1.. {
         let number = if n == 1 { String::new() } else { format!("-{n}") };
-        let end = format!("{REMOVED_MARK}{time}{number}).{extension}");
-        let mut stem = stem.to_owned();
-        while stem.len() + end.len() > MAX_NAME_BYTES && stem.pop().is_some() {}
-        let file = folder.join(stem + &end);
+        let file = folder.join(fit_name(stem, &format!("{REMOVED_MARK}{time}{number}).{extension}")));
         match fs::symlink_metadata(&file) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(file),
             Err(e) => return Err(e),
@@ -175,9 +224,33 @@ mod tests {
         assert_eq!(put("a.md", "2"), "a (removed 2026-12-28 153045-2).md");
         assert_eq!(fs::read(dir.path().join("a (removed 2026-12-28 153045).md")).unwrap(), b"1");
         // 長い名前でも、置けて、後で片付けられる
-        let long = put(&format!("daily/{}.md", "長".repeat(84)), "3");
+        let long = put(&format!("daily/{}.md", "a".repeat(252)), "3");
         assert_eq!(removed_at(file_name(&long)), Some(NOW.with().subsec_nanosecond(0).build().unwrap()));
-        assert!(long.starts_with("daily/長長") && file_name(&long).len() <= MAX_NAME_BYTES, "{long}");
+        assert!(long.starts_with("daily/aaa") && file_name(&long).len() <= 255, "{long}");
+    }
+
+    #[test]
+    fn waits_for_real_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        flush_now(dir.path()).unwrap();
+        flush_now(&dir.path().join("none")).unwrap();
+    }
+
+    /// 元のファイルを消す前に、写しへの道がディスクに届いていなければならない。
+    #[test]
+    fn waits_for_new_folders_in_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let removed = dir.path().join("config/removed");
+        flushed::take();
+        removed_path(&removed, "x/a.md", NOW).unwrap();
+        let folders = [dir.path().to_owned(), dir.path().join("config"), removed.clone()];
+        assert_eq!(flushed::take(), folders.into());
+        removed_path(&removed, "x/b.md", NOW).unwrap();
+        assert_eq!(flushed::take(), [].into());
+        flushed::fail_at(Some(removed.clone()));
+        assert!(removed_path(&removed, "y/a.md", NOW).is_err());
+        assert!(write_durably(&removed.join("c.md"), b"c").is_err() && !removed.join("c.md").exists());
+        flushed::fail_at(None);
     }
 
     /// 別のディスクへは、写してから消す。リンクも同じ道を通る。
