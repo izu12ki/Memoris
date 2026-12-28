@@ -105,6 +105,23 @@ describe("/v1", () => {
     expect((await changes()).rows).toEqual([]);
   });
 
+  it("メモの hash は Durable Object が確かめ、違えば書き換えない", async () => {
+    await put("a.md", "one", 0);
+    const other = await sha256("other");
+    await runInDurableObject(notes(), async (instance) => {
+      const body = new TextEncoder().encode("two").buffer as ArrayBuffer;
+      expect(await instance.put("a.md", "note", other, 1, body)).toMatchObject({ error: "bad-hash" });
+    });
+    expect((await put("a.md", "two", 1, other)).status).toBe(400);
+    expect(await (await call(file("a.md"))).text()).toBe("one");
+  });
+
+  it("同時の 2 つの PUT は、片方だけが入る", async () => {
+    await put("a.md", "one", 0);
+    const results = await Promise.all([put("a.md", "two", 1), put("a.md", "three", 1)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+  });
+
   it("使えないパスは 400", async () => {
     for (const path of ["/v1/files/.git/a.md", "/v1/files/a%2Fb.md", "/v1/files/a%5Cb.md", "/v1/files/a%00.md", "/v1/files/%FF.md", "/v1/files/a.txt", "/v1/files/"]) {
       const res = await call(path);
@@ -250,10 +267,11 @@ describe("/v1", () => {
   });
 
   it("消した中身の一覧は id の順に 500 件ずつ返す", async () => {
-    await runInDurableObject(notes(), (instance) => {
+    const empty = await sha256("");
+    await runInDurableObject(notes(), async (instance) => {
       for (let i = 0; i < 501; i++) {
-        instance.put(`n${i}.md`, "note", "h", 0, new ArrayBuffer(0));
-        instance.remove(`n${i}.md`, 2 * i + 1);
+        await instance.put(`n${i}.md`, "note", empty, 0, new ArrayBuffer(0));
+        await instance.remove(`n${i}.md`, 2 * i + 1);
       }
     });
     const first = await deleted();
@@ -293,8 +311,9 @@ describe("/v1", () => {
   });
 
   it("changes は seq の順に 500 行ずつ返す", async () => {
-    await runInDurableObject(notes(), (instance) => {
-      for (let i = 0; i < 501; i++) instance.put(`n${i}.md`, "note", "h", 0, new ArrayBuffer(0));
+    const empty = await sha256("");
+    await runInDurableObject(notes(), async (instance) => {
+      for (let i = 0; i < 501; i++) await instance.put(`n${i}.md`, "note", empty, 0, new ArrayBuffer(0));
     });
     const first = await changes();
     expect(first.rows.map((r) => r.seq)).toEqual(Array.from({ length: 500 }, (_, i) => i + 1));
