@@ -2661,7 +2661,8 @@ mod tests {
     #[test]
     fn a_name_that_is_a_folder_here_is_skipped() {
         let (server, _, b) = pair(&[("a.md", "one")]);
-        fs::create_dir(b.at("folder.md")).unwrap();
+        // 大文字と小文字を区別するディスクでも、同じ名前とみなす
+        fs::create_dir(b.at("Folder.md")).unwrap();
         b.write("file.md", "");
         put(&server, "folder.md", 0, "x");
         put(&server, "file.md/b.md", 0, "y");
