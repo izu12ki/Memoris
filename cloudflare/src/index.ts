@@ -47,6 +47,16 @@ async function authorized(header: string | null, key: string): Promise<boolean> 
   return crypto.subtle.timingSafeEqual(given, expected);
 }
 
+// 今はメモだけを返す
+const note = (body: ArrayBuffer, usage: Usage, headers: Record<string, string> = {}) =>
+  reply(body, usage, { headers: { "Content-Type": "text/markdown; charset=utf-8", ...headers } });
+
+// since と after。0 以上の整数でないもの（大きすぎるものも）は、最初からにする
+function position(value: string | null): number {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= 0 ? n : 0;
+}
+
 function filePath(encoded: string): string | null {
   try {
     const parts = encoded.split("/").map(decodeURIComponent);
@@ -63,19 +73,30 @@ export default {
     if (!(await authorized(request.headers.get("Authorization"), env.MEMORIS_KEY))) return failure("unauthorized", null);
 
     const notes = env.NOTES.get(env.NOTES.idFromName("notes"));
-    const url = new URL(request.url);
-    const route = `${request.method} ${url.pathname}`;
+    // new URL は a/../b をたたむので、パスは届いたままの文字列から取る
+    const pathname = /^[^:]+:\/\/[^/]*([^?#]*)/.exec(request.url)?.[1] ?? "";
+    const query = new URL(request.url).searchParams;
+    const route = `${request.method} ${pathname}`;
 
     if (route === "GET /v1/status") {
       const { server, usage } = await notes.status();
       return json({ server, api: 1 }, usage);
     }
     if (route === "GET /v1/changes") {
-      const { usage, ...page } = await notes.changes(Number(url.searchParams.get("since")) || 0);
+      const { usage, ...page } = await notes.changes(position(query.get("since")));
       return json(page, usage);
     }
+    if (route === "GET /v1/deleted") {
+      const { usage, ...page } = await notes.deletedFiles(position(query.get("after")));
+      return json(page, usage);
+    }
+    const id = /^GET \/v1\/deleted\/(\d+)$/.exec(route)?.[1];
+    if (id !== undefined) {
+      const { body, usage } = await notes.deletedBody(Number(id));
+      return body ? note(body, usage) : failure("not-found", usage);
+    }
 
-    const encoded = /^\/v1\/files\/(.*)$/.exec(url.pathname)?.[1];
+    const encoded = /^\/v1\/files\/(.*)$/.exec(pathname)?.[1];
     if (encoded === undefined || !["GET", "PUT", "DELETE"].includes(request.method))
       return failure("not-found", await notes.usage());
     const path = filePath(encoded);
@@ -83,16 +104,9 @@ export default {
     if (path === null || kind === null) return failure("bad-path", await notes.usage());
 
     if (request.method === "GET") {
-      const { file, usage } = await notes.read(path, url.searchParams.get("deleted") === "1");
+      const { file, usage } = await notes.read(path);
       if (!file) return failure("not-found", usage);
-      return reply(file.body, usage, {
-        headers: {
-          // 今はメモだけを返す
-          "Content-Type": "text/markdown; charset=utf-8",
-          "Memoris-Seq": String(file.seq),
-          "Memoris-Hash": file.hash,
-        },
-      });
+      return note(file.body, usage, { "Memoris-Seq": String(file.seq), "Memoris-Hash": file.hash });
     }
 
     // base がない、数でないときは、どの seq とも合わない値にする

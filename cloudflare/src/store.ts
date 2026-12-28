@@ -4,7 +4,7 @@ import type { Kind } from "./path";
 // Rust のテストがこのファイルを読むので、数はそのまま書く
 export const MAX_NOTE_BYTES = 4_000_000;
 export const KEEP_DELETED_DAYS = 30;
-export const CHANGES_PAGE_ROWS = 500;
+export const PAGE_ROWS = 500;
 
 declare global {
   namespace Cloudflare {
@@ -13,15 +13,13 @@ declare global {
       IMAGES: R2Bucket;
       MEMORIS_KEY: string;
     }
-    // テストの型のため
-    interface GlobalProps {
-      mainModule: typeof import("./index");
-      durableNamespaces: "Notes";
-    }
   }
 }
 
 export type Row = { path: string; seq: number; hash: string; size: number; kind: Kind; deleted: boolean };
+
+/** 消した中身の 1 件。`deletedAt` はミリ秒 */
+export type Deleted = { id: number; path: string; hash: string; size: number; kind: Kind; deletedAt: number };
 
 /** `Memoris-Usage` の値。「メモのバイト数 画像のバイト数」 */
 export type Usage = string;
@@ -46,6 +44,9 @@ const toRow = ({ deleted_at, ...row }: Stored): Row => ({ ...row, deleted: delet
 // 大文字と小文字だけが違うパスは、同じ場所とみなす
 const keyOf = (path: string) => path.toLowerCase();
 
+// これより前に消したものは出さない
+const keptSince = () => Date.now() - KEEP_DELETED_DAYS * 86_400_000;
+
 // どのメソッドも await を挟まない。検査と書き込みの間に、ほかの要求は入らない
 export class Notes extends DurableObject<Cloudflare.Env> {
   private sql: SqlStorage;
@@ -65,6 +66,16 @@ export class Notes extends DurableObject<Cloudflare.Env> {
         deleted_at INTEGER,
         body BLOB
       );
+      -- 消した中身。削除 1 回で 1 行。同じ名前で作り直しても残る
+      CREATE TABLE IF NOT EXISTS deleted (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        path TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        kind TEXT NOT NULL,
+        deleted_at INTEGER NOT NULL,
+        body BLOB
+      );
       CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value NOT NULL);
     `);
     this.server = this.meta("server") ?? this.setMeta("server", crypto.randomUUID());
@@ -82,23 +93,40 @@ export class Notes extends DurableObject<Cloudflare.Env> {
   changes(since: number) {
     // 続きがあるかを知るために、1 行多く読む
     const found = this.sql
-      .exec<Stored>(`SELECT ${COLUMNS} FROM files WHERE seq > ? ORDER BY seq LIMIT ?`, since, CHANGES_PAGE_ROWS + 1)
+      .exec<Stored>(`SELECT ${COLUMNS} FROM files WHERE seq > ? ORDER BY seq LIMIT ?`, since, PAGE_ROWS + 1)
       .toArray();
-    const rows = found.slice(0, CHANGES_PAGE_ROWS).map(toRow);
-    return { rows, next: rows.at(-1)?.seq ?? since, more: found.length > CHANGES_PAGE_ROWS, usage: this.usage() };
+    const rows = found.slice(0, PAGE_ROWS).map(toRow);
+    return { rows, next: rows.at(-1)?.seq ?? since, more: found.length > PAGE_ROWS, usage: this.usage() };
   }
 
-  read(path: string, deleted: boolean) {
+  read(path: string) {
     const found = this.find(path);
     let file: { seq: number; hash: string; body: ArrayBuffer } | null = null;
-    const kept = Date.now() - KEEP_DELETED_DAYS * 86_400_000;
-    if (found?.path === path && (found.deleted_at === null || (deleted && found.deleted_at > kept))) {
-      const { body } = this.sql
-        .exec<{ body: ArrayBuffer | null }>("SELECT body FROM files WHERE key = ?", keyOf(path))
-        .one();
-      if (body !== null) file = { seq: found.seq, hash: found.hash, body };
+    if (found?.path === path && found.deleted_at === null) {
+      const { body } = this.sql.exec<{ body: ArrayBuffer }>("SELECT body FROM files WHERE key = ?", keyOf(path)).one();
+      file = { seq: found.seq, hash: found.hash, body };
     }
     return { file, usage: this.usage() };
+  }
+
+  deletedFiles(after: number) {
+    const found = this.sql
+      .exec<Deleted>(
+        "SELECT id, path, hash, size, kind, deleted_at AS deletedAt FROM deleted WHERE id > ? AND deleted_at > ? ORDER BY id LIMIT ?",
+        after,
+        keptSince(),
+        PAGE_ROWS + 1,
+      )
+      .toArray();
+    const files = found.slice(0, PAGE_ROWS);
+    return { files, next: files.at(-1)?.id ?? after, more: found.length > PAGE_ROWS, usage: this.usage() };
+  }
+
+  deletedBody(id: number) {
+    const found = this.sql
+      .exec<{ body: ArrayBuffer | null }>("SELECT body FROM deleted WHERE id = ? AND deleted_at > ?", id, keptSince())
+      .toArray()[0];
+    return { body: found?.body ?? null, usage: this.usage() };
   }
 
   put(path: string, kind: Kind, hash: string, base: number, body: ArrayBuffer): Written {
@@ -136,7 +164,14 @@ export class Notes extends DurableObject<Cloudflare.Env> {
       if (base !== found.seq) return { error: "stale", row: toRow(found) };
 
       const seq = this.nextSeq();
-      this.sql.exec("UPDATE files SET seq = ?, deleted_at = ? WHERE key = ?", seq, Date.now(), keyOf(path));
+      const now = Date.now();
+      // 中身は deleted に移し、files には印だけを残す
+      this.sql.exec(
+        "INSERT INTO deleted (path, hash, size, kind, deleted_at, body) SELECT path, hash, size, kind, ?, body FROM files WHERE key = ?",
+        now,
+        keyOf(path),
+      );
+      this.sql.exec("UPDATE files SET seq = ?, deleted_at = ?, body = NULL WHERE key = ?", seq, now, keyOf(path));
       return { row: { ...toRow(found), seq, deleted: true } };
     });
   }
