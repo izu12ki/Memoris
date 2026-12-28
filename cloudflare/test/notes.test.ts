@@ -1,39 +1,14 @@
 import { reset, runInDurableObject } from "cloudflare:test";
-import { env, exports } from "cloudflare:workers";
+import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { MAX_NOTE_BYTES, type Deleted, type Row } from "../src/store";
-
-const KEY = "test-key-0123456789abcdef0123456789";
+import { call, del, file, KEY, notes, put, sha256, sql } from "./helpers";
 
 afterEach(async () => {
   vi.restoreAllMocks();
   await reset();
 });
-
-async function sha256(body: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-function call(path: string, init: RequestInit = {}, key: string | null = KEY): Promise<Response> {
-  const headers = new Headers(init.headers);
-  if (key !== null) headers.set("Authorization", `Bearer ${key}`);
-  return exports.default.fetch(`https://example.com${path}`, { ...init, headers });
-}
-
-const file = (path: string) => `/v1/files/${path.split("/").map(encodeURIComponent).join("/")}`;
-
-async function put(path: string, body: string, base: number, hash?: string): Promise<Response> {
-  return call(file(path), {
-    method: "PUT",
-    headers: { "Memoris-Base": String(base), "Memoris-Hash": hash ?? (await sha256(body)) },
-    body,
-  });
-}
-
-const del = (path: string, base: number) =>
-  call(file(path), { method: "DELETE", headers: { "Memoris-Base": String(base) } });
 
 async function changes(since: number | string = 0): Promise<{ rows: Row[]; next: number; more: boolean }> {
   return (await call(`/v1/changes?since=${since}`)).json();
@@ -42,8 +17,6 @@ async function changes(since: number | string = 0): Promise<{ rows: Row[]; next:
 async function deleted(after: number | string = 0): Promise<{ files: Deleted[]; next: number; more: boolean }> {
   return (await call(`/v1/deleted?after=${after}`)).json();
 }
-
-const notes = () => env.NOTES.get(env.NOTES.idFromName("notes"));
 
 describe("認証", () => {
   it("鍵がない、違う鍵は 401 で、使用量は付けない", async () => {
@@ -363,10 +336,25 @@ describe("/v1", () => {
     }
   });
 
-  it("画像の PUT はまだ使えない", async () => {
-    const res = await put("a.png", "png", 0);
-    expect(res.status).toBe(501);
-    expect(await res.json()).toEqual({ error: "not-ready" });
+  it("消すときは、本文を写さずに参照を移す", async () => {
+    await put("a.md", "one", 0);
+    const before = await sql<{ id: number }>("SELECT id FROM bodies");
+    await del("a.md", 1);
+    expect(await sql("SELECT id FROM bodies")).toEqual(before);
+    expect(await sql("SELECT body_id AS id FROM deleted")).toEqual(before);
+    expect(await sql("SELECT body_id FROM files")).toEqual([{ body_id: null }]);
+  });
+
+  it("書き換えた前の本文は残さない", async () => {
+    await put("a.md", "one", 0);
+    await put("a.md", "two", 1);
+    expect(await sql("SELECT COUNT(*) AS n FROM bodies")).toEqual([{ n: 1 }]);
+  });
+
+  it("空のメモも読める", async () => {
+    await put("a.md", "", 0);
+    const res = await call(file("a.md"));
+    expect([res.status, await res.text()]).toEqual([200, ""]);
   });
 
   it("知らない要求は 404", async () => {

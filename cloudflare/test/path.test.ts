@@ -17,5 +17,7 @@ describe("kindOf", () => {
     expect(kindOf("a.MD")).toBe("note");
     expect(["a.png", "a.JPG", "a.jpeg", "a.gif", "a.webp"].map(kindOf)).toEqual(Array(5).fill("image"));
     expect(kindOf("a.txt")).toBeNull();
+    // オブジェクトが元から持つ名前は、拡張子ではない
+    expect(kindOf("a.constructor")).toBeNull();
   });
 });
