@@ -66,6 +66,17 @@ pub enum Failure {
     Unexpected(u16),
 }
 
+impl Failure {
+    /// サーバーを変えていないと分かる失敗か。`Stale` は、前の要求が届いた後のこともあるので入れない。
+    pub fn is_refusal(&self) -> bool {
+        match self {
+            Failure::Offline | Failure::Stale(_) => false,
+            Failure::Unexpected(status) => (400..500).contains(status),
+            _ => true,
+        }
+    }
+}
+
 pub struct Upload {
     pub path: String,
     /// 書き換える前の行の `seq`。新しいファイルなら 0。

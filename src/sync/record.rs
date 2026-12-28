@@ -33,6 +33,29 @@ pub struct Record {
     /// 受け取ったが、まだ端末に当てていない行。`since` はもう過ぎているので、なくすと二度と届かない。
     /// 1 つの `key` に 1 行だけ。
     pub waiting: Vec<Row>,
+    /// 済んだか分からないこと。鍵は、パスの `key`。済んだと分かれば消す。
+    pub doubts: BTreeMap<String, Doubt>,
+}
+
+/// 1 つのファイルの、始めたが、済んだか分からないこと。始める前に保存する。
+/// 答えが届かないか、途中でアプリが終わっても、手元の文章が、いつの変更の上に書かれたかを間違えないためにある。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Doubt {
+    /// 送った中身の `hash`。この行が届いたら、自分が送ったもの。
+    pub sent: BTreeSet<String>,
+    /// 手元の中身は、記録と同じでも、人が戻したもの。削除を送った後や、同期が書いた後に変わっている。
+    pub is_edited: bool,
+    /// 同期が、手元のファイルを変えようとした。
+    pub change: Option<Change>,
+}
+
+/// 同期が手元のファイルを変える前の様子。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    /// 書く中身の `hash`。外すなら None。
+    pub hash: Option<String>,
+    /// 変える前のファイル。今も同じなら、まだ変えていない。ファイルがなければ None。
+    pub before: Option<Stamp>,
 }
 
 impl Record {
@@ -60,6 +83,7 @@ impl Record {
             since: value.get("since")?.as_u64()?,
             files,
             waiting,
+            doubts: read_doubts(value.get("doubts")?)?,
         })
     }
 
@@ -90,6 +114,7 @@ impl Record {
             "since": (self.since),
             "files": (Value::Array(self.files.values().map(entry).collect())),
             "waiting": (Value::Array(self.waiting.iter().map(row).collect())),
+            "doubts": (Value::Array(self.doubts.iter().map(write_doubt).collect())),
         });
         fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
         replace_own(file, value.to_string().as_bytes())
@@ -117,6 +142,41 @@ fn read_file(value: &Value) -> Option<(String, Kind, String)> {
     let hash = value.get("hash")?.as_str()?.to_owned();
     let kind = Kind::of(&path)?;
     (is_safe(&path) && is_hash(&hash)).then_some((path, kind, hash))
+}
+
+fn write_doubt((key, doubt): (&String, &Doubt)) -> Value {
+    let hash = |hash: &String| json!(hash.as_str());
+    let change = doubt.change.as_ref().map_or(Value::Null, |change| {
+        let before = change.before.as_ref().map_or(Value::Null, write_stamp);
+        json!({ "hash": (change.hash.as_ref().map_or(Value::Null, hash)), "before": before })
+    });
+    json!({
+        "key": (key.as_str()),
+        "sent": (Value::Array(doubt.sent.iter().map(hash).collect())),
+        "edited": (doubt.is_edited),
+        "change": change,
+    })
+}
+
+fn read_doubts(value: &Value) -> Option<BTreeMap<String, Doubt>> {
+    let hash = |value: &Value| value.as_str().filter(|hash| is_hash(hash)).map(str::to_owned);
+    // 外の None は壊れていて、中の None は「ない」
+    fn maybe<T>(value: &Value, read: impl Fn(&Value) -> Option<T>) -> Option<Option<T>> {
+        if value.is_null() { Some(None) } else { read(value).map(Some) }
+    }
+    let change = |value: &Value| {
+        let before = maybe(value.get("before")?, read_stamp)?;
+        Some(Change { hash: maybe(value.get("hash")?, hash)?, before })
+    };
+    let doubt = |value: &Value| {
+        let doubt = Doubt {
+            sent: value.get("sent")?.as_array()?.iter().map(hash).collect::<Option<_>>()?,
+            is_edited: value.get("edited")?.as_bool()?,
+            change: maybe(value.get("change")?, change)?,
+        };
+        Some((value.get("key")?.as_str()?.to_owned(), doubt))
+    };
+    value.as_array()?.iter().map(doubt).collect()
 }
 
 fn write_stamp(stamp: &Stamp) -> Value {
@@ -207,7 +267,19 @@ mod tests {
             since: u64::MAX,
             files: entries.into_iter().map(entry).collect(),
             waiting: vec![row("C:a.md", false), row("img/が.webp", true)],
+            doubts: doubts().into_iter().map(|(key, doubt)| (key.into(), doubt)).collect(),
         }
+    }
+
+    fn doubts() -> [(&'static str, Doubt); 4] {
+        let before = Some(stamp(SystemTime::UNIX_EPOCH));
+        let hash = Some(HASH.to_owned());
+        [
+            ("doubt.md", Doubt { sent: [HASH.into(), "f".repeat(64)].into(), ..Doubt::default() }),
+            ("edited.md", Doubt { is_edited: true, ..Doubt::default() }),
+            ("removing.md", Doubt { change: Some(Change { hash: None, before }), ..Doubt::default() }),
+            ("writing.md", Doubt { change: Some(Change { hash, before: None }), ..Doubt::default() }),
+        ]
     }
 
     fn row(path: &str, deleted: bool) -> Row {
@@ -220,8 +292,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // 設定フォルダがまだなくても書ける
         let file = dir.path().join("new/sync.json");
-        for record in [record(), Record { files: BTreeMap::new(), waiting: Vec::new(), since: 0, ..record() }]
-        {
+        for record in [
+            record(),
+            Record {
+                files: BTreeMap::new(),
+                waiting: Vec::new(),
+                doubts: BTreeMap::new(),
+                since: 0,
+                ..record()
+            },
+        ] {
             record.save(&file).unwrap();
             assert_eq!(Record::load(&file), Some(record));
         }
@@ -287,6 +367,11 @@ mod tests {
             with("C:a.md", "../a.md"),
             with("C:a.md", "a.txt"),
             with("C:a.md", "IMG/が.WEBP"),
+            with(r#""doubts":["#, r#""x":["#),
+            with(r#""doubts":["#, r#""doubts":[null,"#),
+            with(r#""edited":true"#, r#""edited":1"#),
+            with(&"f".repeat(64), "h"),
+            with(r#""before":null"#, r#""x":null"#),
             // 1 秒を超えるナノ秒と、表せない時刻
             with("123456700", "1000000000"),
             with("1800000000,123456700", "18446744073709551615,999999999"),

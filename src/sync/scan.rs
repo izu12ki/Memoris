@@ -268,6 +268,7 @@ mod tests {
             since: 0,
             files: BTreeMap::new(),
             waiting: Vec::new(),
+            doubts: BTreeMap::new(),
         }
     }
 

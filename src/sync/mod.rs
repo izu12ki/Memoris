@@ -13,7 +13,7 @@ pub mod scan;
 pub use curl::Curl;
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
 pub use engine::{Answer, Places, Report, Stopped, sync};
-pub use record::{Entry, Record};
+pub use record::{Change, Doubt, Entry, Record};
 pub use remote::{
     Failure, Kind, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Remote, Row, Upload, Usage, has_usable_name,
 };
