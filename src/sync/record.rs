@@ -1,9 +1,9 @@
 //! 最後に同期したときの、フォルダとサーバーの様子。設定フォルダの `sync.json` に置く。鍵は入れない。
 use super::remote::{is_hash, is_safe};
-use super::{Kind, key};
-use crate::store::{Stamp, replace};
+use super::{Kind, Row, key};
+use crate::store::{Stamp, replace_own};
 use rune_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -30,6 +30,9 @@ pub struct Record {
     pub since: u64,
     /// 鍵は、`Entry` の `path` の `key`。
     pub files: BTreeMap<String, Entry>,
+    /// 受け取ったが、まだ端末に当てていない行。`since` はもう過ぎているので、なくすと二度と届かない。
+    /// 1 つの `key` に 1 行だけ。
+    pub waiting: Vec<Row>,
 }
 
 impl Record {
@@ -46,11 +49,17 @@ impl Record {
                 return None;
             }
         }
+        let waiting = value.get("waiting")?.as_array()?.iter().map(read_row).collect::<Option<Vec<_>>>()?;
+        let keys: BTreeSet<String> = waiting.iter().map(|row| key(&row.path)).collect();
+        if keys.len() != waiting.len() {
+            return None;
+        }
         Some(Record {
             server: value.get("server")?.as_str()?.to_owned(),
             folder: value.get("folder")?.as_str()?.into(),
             since: value.get("since")?.as_u64()?,
             files,
+            waiting,
         })
     }
 
@@ -65,28 +74,49 @@ impl Record {
                 "stamp": (entry.stamp.as_ref().map_or(Value::Null, write_stamp)),
             })
         };
+        let row = |row: &Row| {
+            json!({
+                "path": (row.path.as_str()),
+                "seq": (row.seq),
+                "hash": (row.hash.as_str()),
+                "size": (row.size),
+                "deleted": (row.deleted),
+            })
+        };
         let value = json!({
             "version": VERSION,
             "server": (self.server.as_str()),
             "folder": folder,
             "since": (self.since),
             "files": (Value::Array(self.files.values().map(entry).collect())),
+            "waiting": (Value::Array(self.waiting.iter().map(row).collect())),
         });
         fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
-        replace(file, value.to_string().as_bytes())
+        replace_own(file, value.to_string().as_bytes())
     }
 }
 
 fn read_entry(value: &Value) -> Option<Entry> {
-    let path = value.get("path")?.as_str()?.to_owned();
-    let hash = value.get("hash")?.as_str()?.to_owned();
-    // フォルダの外を指すパスで、ファイルを動かさない
-    (is_safe(&path) && Kind::of(&path).is_some() && is_hash(&hash)).then_some(())?;
+    let (path, _, hash) = read_file(value)?;
     let stamp = match value.get("stamp")? {
         Value::Null => None,
         stamp => Some(read_stamp(stamp)?),
     };
     Some(Entry { path, seq: value.get("seq")?.as_u64()?, hash, stamp })
+}
+
+fn read_row(value: &Value) -> Option<Row> {
+    let (path, kind, hash) = read_file(value)?;
+    let (seq, size) = (value.get("seq")?.as_u64()?, value.get("size")?.as_u64()?);
+    Some(Row { path, seq, hash, size, kind, deleted: value.get("deleted")?.as_bool()? })
+}
+
+/// パス、種類、中身の `hash`。フォルダの外を指すパスで、ファイルを動かさない。
+fn read_file(value: &Value) -> Option<(String, Kind, String)> {
+    let path = value.get("path")?.as_str()?.to_owned();
+    let hash = value.get("hash")?.as_str()?.to_owned();
+    let kind = Kind::of(&path)?;
+    (is_safe(&path) && is_hash(&hash)).then_some((path, kind, hash))
 }
 
 fn write_stamp(stamp: &Stamp) -> Value {
@@ -176,7 +206,13 @@ mod tests {
             folder: "/Users/私/メモ か\u{3099}".into(),
             since: u64::MAX,
             files: entries.into_iter().map(entry).collect(),
+            waiting: vec![row("C:a.md", false), row("img/が.webp", true)],
         }
+    }
+
+    fn row(path: &str, deleted: bool) -> Row {
+        let kind = Kind::of(path).unwrap();
+        Row { path: path.into(), seq: u64::MAX, hash: HASH.into(), size: 1 << 53 | 1, kind, deleted }
     }
 
     #[test]
@@ -184,7 +220,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // 設定フォルダがまだなくても書ける
         let file = dir.path().join("new/sync.json");
-        for record in [record(), Record { files: BTreeMap::new(), since: 0, ..record() }] {
+        for record in [record(), Record { files: BTreeMap::new(), waiting: Vec::new(), since: 0, ..record() }]
+        {
             record.save(&file).unwrap();
             assert_eq!(Record::load(&file), Some(record));
         }
@@ -243,6 +280,13 @@ mod tests {
             with("old.md", "old.txt"),
             // 同じ場所を指す行が 2 つある
             with("old.md", "EPOCH.md"),
+            // 待っている行がないか、壊れている
+            with(r#""waiting":["#, r#""x":["#),
+            with(r#""waiting":["#, r#""waiting":[null,"#),
+            with(r#""deleted":true"#, r#""deleted":1"#),
+            with("C:a.md", "../a.md"),
+            with("C:a.md", "a.txt"),
+            with("C:a.md", "IMG/が.WEBP"),
             // 1 秒を超えるナノ秒と、表せない時刻
             with("123456700", "1000000000"),
             with("1800000000,123456700", "18446744073709551615,999999999"),

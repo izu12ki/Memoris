@@ -31,13 +31,18 @@ pub fn untitled<'a>(name: &str, taken: impl Iterator<Item = &'a str> + Clone) ->
     (1..).map(|n| format!("{name} {n}")).find(|title| taken.clone().all(|t| t != title)).unwrap()
 }
 
+/// その日のノートに、初めから入れておく本文。
+pub(crate) fn daily_start(date: Date) -> String {
+    format!("# {date}\n\n")
+}
+
 /// その日のノート。なければ日付の見出しを入れて作る。
 pub fn daily_note(folder: &Path, daily: &str, date: Date) -> Result<Document, OpenError> {
     let path = folder.join(daily).join(format!("{date}.md"));
     let create = || -> io::Result<()> {
         fs::create_dir_all(folder.join(daily))?;
         match fs::File::create_new(&path) {
-            Ok(mut file) => write!(file, "# {date}\n\n"),
+            Ok(mut file) => file.write_all(daily_start(date).as_bytes()),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),
             Err(e) => Err(e),
         }
