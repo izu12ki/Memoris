@@ -1,18 +1,22 @@
 //! 1 回の同期。フォルダを調べ、受け取り、端末に書き、削除を送り、追加と変更を送る。
 //! どこで止まっても、書いた文章が、フォルダか控えか `removed` かサーバーに残る順に行う。
+use super::files::{
+    clean_removed, file_name, join, keys_in, name_on_disk, names_in, parent, put_away, removed_path,
+    write_durably,
+};
 use super::remote::is_safe;
 use super::scan::{is_gone, is_same_folder};
 use super::{
     Action, Entry, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record, Remote, Row, Scan,
     Transport, Upload, Usage, decide, has_usable_name, key, scan, too_many,
 };
-use crate::store::{Stamp, WRITES, conflict_path, daily_start, replace, wait_for_disk};
+use crate::store::{Stamp, WRITES, conflict_path, daily_start, replace};
 use jiff::ToSpan as _;
 use jiff::civil::{Date, DateTime};
 use rune_sha::{hex_lower, sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, ErrorKind, Read as _, Write as _};
+use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::PoisonError;
 
@@ -21,13 +25,6 @@ const ATTEMPTS: usize = 3;
 /// 一度に送り受けする、中身の合計と数。終わるごとに記録を保存する。
 const GROUP_BYTES: u64 = 32_000_000;
 const GROUP_FILES: usize = 100;
-/// `removed` に残す日数。
-const KEEP_REMOVED_DAYS: i64 = 30;
-/// `removed` に移したファイルの名前に付ける。`a.md` は `a (removed 2026-12-28 153045).md` になる。
-const REMOVED_MARK: &str = " (removed ";
-const REMOVED_TIME: &str = "%Y-%m-%d %H%M%S";
-/// ファイル名の長さの上限。どの OS でもこれより短ければ使える。
-const MAX_NAME_BYTES: usize = 255;
 
 pub struct Places {
     /// メモのフォルダ。
@@ -850,18 +847,6 @@ fn hash(body: &[u8]) -> String {
     hex_lower(&sha256(body))
 }
 
-fn parent(path: &str) -> &str {
-    path.rsplit_once('/').map_or("", |(parent, _)| parent)
-}
-
-fn file_name(path: &str) -> &str {
-    path.rsplit_once('/').map_or(path, |(_, name)| name)
-}
-
-fn join(folder: &str, name: &str) -> String {
-    if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") }
-}
-
 /// 設定に書いたフォルダを、`/` で区切った相対パスにする。
 fn relative(folder: &str) -> String {
     let parts = Path::new(folder).components().filter_map(|part| match part {
@@ -871,138 +856,13 @@ fn relative(folder: &str) -> String {
     rune_unicode::to_nfc(&parts.collect::<Vec<_>>().join("/")).into_owned()
 }
 
-/// フォルダの中の、ディスクの上の名前と、NFC にした名前。
-fn names_in(folder: &Path) -> io::Result<Vec<(std::ffi::OsString, String)>> {
-    let name = |entry: io::Result<fs::DirEntry>| {
-        let name = entry?.file_name();
-        let shown = rune_unicode::to_nfc(&name.to_string_lossy()).into_owned();
-        Ok((name, shown))
-    };
-    fs::read_dir(folder)?.map(name).collect()
-}
-
-/// `folder` の中のすべての名前の `key`。フォルダの名前も入れ、リンクの先は見ない。読めないところは飛ばす。
-fn keys_in(folder: &Path) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    let mut folders = vec![(folder.to_owned(), String::new())];
-    while let Some((at, above)) = folders.pop() {
-        for entry in fs::read_dir(&at).into_iter().flatten().flatten() {
-            let path = join(&above, &rune_unicode::to_nfc(&entry.file_name().to_string_lossy()));
-            keys.insert(key(&path));
-            // `.` で始まるフォルダは同期しない
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) && !file_name(&path).starts_with('.') {
-                folders.push((entry.path(), path));
-            }
-        }
-    }
-    keys
-}
-
-/// `folder/name` で開けるものの、ディスクの上の名前。
-/// 濁点の書き方だけが違う名前は、ディスクが区別していても、同じ名前とみなす。
-fn name_on_disk(folder: &Path, name: &str) -> io::Result<Option<std::ffi::OsString>> {
-    let names = names_in(folder)?;
-    if let Some((found, _)) = names.iter().find(|(_, shown)| shown == name) {
-        return Ok(Some(found.clone()));
-    }
-    match fs::symlink_metadata(folder.join(name)) {
-        Ok(_) => {
-            let same = names.into_iter().find(|(_, shown)| key(shown) == key(name));
-            Ok(Some(same.map_or_else(|| name.into(), |(found, _)| found)))
-        }
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-/// 新しいファイルを書き、停電しても残るところまで待つ。書けなければ、書きかけを残さない。
-fn write_durably(file: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut new = fs::File::create_new(file)?;
-    let written = new.write_all(bytes).and_then(|()| wait_for_disk(&new));
-    if written.is_err() {
-        drop(new);
-        let _ = fs::remove_file(file);
-    }
-    #[cfg(unix)]
-    if let Some(folder) = file.parent().and_then(|folder| fs::File::open(folder).ok()) {
-        let _ = wait_for_disk(&folder);
-    }
-    written
-}
-
-/// `removed` の中の、まだ使われていない名前。フォルダも作る。
-fn removed_path(removed: &Path, path: &str, now: DateTime) -> io::Result<PathBuf> {
-    let folder = removed.join(parent(path));
-    fs::create_dir_all(&folder)?;
-    let (stem, extension) = file_name(path).rsplit_once('.').unwrap_or((path, "md"));
-    let time = now.strftime(REMOVED_TIME).to_string();
-    for n in 1.. {
-        let number = if n == 1 { String::new() } else { format!("-{n}") };
-        let end = format!("{REMOVED_MARK}{time}{number}).{extension}");
-        let mut stem = stem.to_owned();
-        while stem.len() + end.len() > MAX_NAME_BYTES && stem.pop().is_some() {}
-        let file = folder.join(stem + &end);
-        match fs::symlink_metadata(&file) {
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(file),
-            Err(e) => return Err(e),
-            Ok(_) => {}
-        }
-    }
-    unreachable!()
-}
-
-/// `to` に移す。別のディスクなら、写し終えてから消す。リンクは、先の中身を写す。
-fn put_away(file: &Path, body: &[u8], to: &Path) -> io::Result<()> {
-    if !fs::symlink_metadata(file)?.is_symlink() && fs::rename(file, to).is_ok() {
-        return Ok(());
-    }
-    write_durably(to, body)?;
-    let removed = fs::remove_file(file);
-    if removed.is_err() {
-        // 元のファイルが残っているので、写しは要らない
-        let _ = fs::remove_file(to);
-    }
-    removed
-}
-
-/// 名前に付けた日時。同期が付けた形の名前でなければ None。ファイルの更新日時は、メモを書いた時刻なので使わない。
-fn removed_at(name: &str) -> Option<DateTime> {
-    let (stem, _) = name.rsplit_once('.')?;
-    let mark = stem.rsplit_once(REMOVED_MARK)?.1.strip_suffix(')')?;
-    let (time, number) = mark.split_at_checked("2026-12-28 153045".len())?;
-    let is_number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-    (number.is_empty() || number.strip_prefix('-').is_some_and(is_number)).then_some(())?;
-    let at = DateTime::strptime(REMOVED_TIME, time).ok()?;
-    (at.strftime(REMOVED_TIME).to_string() == time).then_some(at)
-}
-
-/// 同期が移してから 30 日を過ぎたファイルを消す。人が置いたものと、リンクの先には触らない。消したら true。
-fn clean_removed(folder: &Path, now: DateTime) -> bool {
-    let is_folder = fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir());
-    let (Ok(until), true) = (now.checked_sub(KEEP_REMOVED_DAYS.days()), is_folder) else { return false };
-    let mut has_removed = false;
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let Ok(kind) = entry.file_type() else { continue };
-        if kind.is_dir() {
-            if clean_removed(&entry.path(), now) {
-                // 空になったときだけ消える
-                has_removed |= fs::remove_dir(entry.path()).is_ok();
-            }
-        } else if kind.is_file()
-            && entry.file_name().to_str().and_then(removed_at).is_some_and(|at| at < until)
-        {
-            has_removed |= fs::remove_file(entry.path()).is_ok();
-        }
-    }
-    has_removed
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::fake::FakeServer;
     use super::super::{Method, Offline, Request, Response};
     use super::*;
     use std::cell::Cell;
+    use std::io::Write as _;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, SystemTime};
@@ -1818,45 +1678,6 @@ mod tests {
         assert!(!removed.join("old").exists() && removed.join("empty").exists());
         #[cfg(unix)]
         assert!(outside.path().join(old[0]).exists());
-    }
-
-    #[test]
-    fn puts_removed_files_away_without_writing_over_others() {
-        let dir = tempfile::tempdir().unwrap();
-        let put = |path: &str, text: &str| {
-            let (file, to) = (dir.path().join("t.md"), removed_path(dir.path(), path, NOW).unwrap());
-            fs::write(&file, text).unwrap();
-            put_away(&file, text.as_bytes(), &to).unwrap();
-            assert_eq!((file.exists(), fs::read_to_string(&to).unwrap()), (false, text.to_owned()));
-            to.strip_prefix(dir.path()).unwrap().to_str().unwrap().to_owned()
-        };
-        assert_eq!(put("a.md", "1"), REMOVED);
-        assert_eq!(put("a.md", "2"), "a (removed 2026-12-28 153045-2).md");
-        assert_eq!(fs::read(dir.path().join(REMOVED)).unwrap(), b"1");
-        // 長い名前でも、置けて、後で片付けられる
-        let long = put(&format!("daily/{}.md", "長".repeat(84)), "3");
-        assert_eq!(removed_at(file_name(&long)), Some(NOW.with().subsec_nanosecond(0).build().unwrap()));
-        assert!(long.starts_with("daily/長長") && file_name(&long).len() <= MAX_NAME_BYTES, "{long}");
-    }
-
-    /// 別のディスクへは、写してから消す。リンクも同じ道を通る。
-    #[cfg(unix)]
-    #[test]
-    fn puts_away_by_copying_when_it_cannot_move() {
-        let dir = tempfile::tempdir().unwrap();
-        let at = |name: &str| dir.path().join(name);
-        fs::write(at("real.md"), "text").unwrap();
-        std::os::unix::fs::symlink("real.md", at("link.md")).unwrap();
-        put_away(&at("link.md"), b"text", &at("kept.md")).unwrap();
-        assert!(fs::symlink_metadata(at("link.md")).is_err());
-        assert!(fs::symlink_metadata(at("kept.md")).unwrap().is_file());
-        assert_eq!(
-            (fs::read(at("kept.md")).unwrap(), fs::read(at("real.md")).unwrap()),
-            (b"text".to_vec(), b"text".to_vec())
-        );
-        // 先にあるファイルには書かない
-        assert!(write_durably(&at("kept.md"), b"other").is_err());
-        assert_eq!(fs::read(at("kept.md")).unwrap(), b"text");
     }
 
     #[test]
