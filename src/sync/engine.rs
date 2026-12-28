@@ -8,7 +8,7 @@ use super::remote::is_safe;
 use super::scan::{is_gone, is_same_folder};
 use super::{
     Action, Change, Doubt, Entry, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record, Remote, Row,
-    Scan, Transport, Upload, Usage, decide, has_usable_name, key, scan, too_many,
+    Scan, Sending, Transport, Upload, Usage, decide, has_usable_name, key, scan, too_many,
 };
 use crate::store::{Stamp, WRITES, conflict_path, daily_start, replace};
 use jiff::ToSpan as _;
@@ -19,6 +19,7 @@ use std::fs;
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::PoisonError;
+use std::time::SystemTime;
 
 /// サーバーが先に変わっていたときに、調べるところからやり直す回数。
 const ATTEMPTS: usize = 3;
@@ -108,6 +109,7 @@ pub fn sync<T: Transport>(
         root,
         waiting: record.waiting.iter().map(|row| (key(&row.path), row.clone())).collect(),
         record,
+        received_at: SystemTime::now(),
         sent: BTreeSet::new(),
         is_dirty: false,
         scan: Scan::default(),
@@ -187,6 +189,8 @@ struct Round<'a, T: Transport> {
     record: Record,
     /// `record.waiting` の今の中身。鍵はパスの `key`。保存するときに写す。
     waiting: BTreeMap<String, Row>,
+    /// 最後に変更を受け取り始めた時刻。
+    received_at: SystemTime,
     /// 自分の要求でできた行の `seq` のうち、`since` より後のもの。
     sent: BTreeSet<u64>,
     /// 記録を、保存した後に変えた。
@@ -333,7 +337,8 @@ impl<T: Transport> Round<'_, T> {
     fn forget_to_restore(&mut self) -> Result<(), Halted> {
         for key in self.gone() {
             self.record.files.remove(&key);
-            self.record.doubts.remove(&key);
+            // 削除は届いていて、その行がまた来るのかもしれない。それまでに戻したファイルを外さない
+            self.doubt(&key).is_edited = true;
         }
         self.record.since = 0;
         self.is_dirty = true;
@@ -354,6 +359,7 @@ impl<T: Transport> Round<'_, T> {
 
     /// サーバーの変更を `waiting` に入れる。前から待っているものより新しい行が来たら true。
     fn receive(&mut self) -> Result<bool, Halted> {
+        self.received_at = SystemTime::now();
         let (rows, since) = self.remote.changes(self.record.since).map_err(|e| Some(stopped(e)))?;
         let mut is_new = false;
         for row in rows {
@@ -394,11 +400,17 @@ impl<T: Transport> Round<'_, T> {
     /// 記録とファイルを合わせ、待っていた行を終わりにする。
     fn remember(&mut self, key: &str, path: String, row: &Row, stamp: Option<Stamp>) {
         let entry = Entry { path, seq: row.seq, hash: row.hash.clone(), stamp };
-        self.record.files.insert(key.to_owned(), entry);
+        let old = self.record.files.insert(key.to_owned(), entry);
         if self.waiting.get(key).is_some_and(|waiting| waiting.seq <= row.seq) {
             self.waiting.remove(key);
         }
-        self.record.doubts.remove(key);
+        if old.is_some_and(|old| old.seq == row.seq) {
+            // 前の要求の `base` は、まだ有効。これから届くことがある
+            let now = self.received_at;
+            self.undoubt(key, |doubt| doubt.answer(now));
+        } else {
+            self.record.doubts.remove(key);
+        }
         self.is_dirty = true;
     }
 
@@ -415,7 +427,7 @@ impl<T: Transport> Round<'_, T> {
     }
 
     /// していないと分かったことを、`doubts` から除く。
-    fn undoubt(&mut self, key: &str, undo: impl Fn(&mut Doubt)) {
+    fn undoubt(&mut self, key: &str, undo: impl FnOnce(&mut Doubt)) {
         let Some(doubt) = self.record.doubts.get_mut(key) else { return };
         undo(doubt);
         if *doubt == Doubt::default() {
@@ -453,26 +465,41 @@ impl<T: Transport> Round<'_, T> {
                 None => doubt.is_edited |= local.and_then(stamp_now) != change.before,
             }
         }
-        if let Some(row) = self.waiting.get(key).filter(|_| !doubt.sent.is_empty()).cloned() {
-            if !doubt.sent.contains(&row.hash) {
-                // ほかの端末の行。送ったものが、これより後に届くことはない
-                doubt.sent.clear();
-                doubt.is_edited = true;
-            } else if row.deleted {
-                // 送ったものは届き、その後に、ほかの端末が消した
-                doubt.sent.clear();
-                if let Some(entry) = self.record.files.get_mut(key) {
-                    (entry.hash, entry.stamp) = (row.hash, None);
+        doubt.follow_clock(self.received_at);
+        let entry = self.record.files.get(key);
+        match self.waiting.get(key).cloned() {
+            None => doubt.expire(self.received_at),
+            Some(row) if doubt.has_requests() => {
+                let is_ours = doubt.sent.get(&row.hash).is_some_and(|sending| !sending.is_answered);
+                let is_known = entry.is_some_and(|entry| entry.hash == row.hash);
+                if is_ours && !row.deleted {
+                    // 自分が送ったもの。手元の中身は、その後のもの
+                    if local.is_some() || entry.is_some() {
+                        let entry = Entry { path: row.path, seq: row.seq, hash: row.hash, stamp: None };
+                        self.record.files.insert(key.to_owned(), entry);
+                        self.waiting.remove(key);
+                        doubt = Doubt::default();
+                    }
+                } else {
+                    if is_ours && !(is_known && doubt.sent.len() > 1) {
+                        // 送ったものは届き、その後に、ほかの端末が消した
+                        if let Some(entry) = self.record.files.get_mut(key) {
+                            (entry.hash, entry.stamp) = (row.hash, None);
+                        }
+                    } else {
+                        // ほかの端末の行か、遅れて届いた、自分の要求の行か、その続き。どれかは分からないので、
+                        // 手元の文章を残す。記録と同じ中身を、後からほかの端末が消したのなら、本当の削除
+                        doubt.is_edited |= !(row.deleted && is_known) || doubt.is_unanswered();
+                    }
+                    // 新しい行があるので、前の要求がこの後に届くことはない
+                    doubt.is_edited |= doubt.deletion.take().is_some();
+                    doubt.sent.clear();
                 }
-            } else if local.is_some() || self.record.files.contains_key(key) {
-                // 自分が送ったもの。手元の中身は、その後のもの
-                let entry = Entry { path: row.path, seq: row.seq, hash: row.hash, stamp: None };
-                self.record.files.insert(key.to_owned(), entry);
-                self.waiting.remove(key);
-                doubt = Doubt::default();
             }
+            Some(_) => {}
         }
-        let is_edited = doubt.is_edited || !doubt.sent.is_empty();
+        // 送ったままなら、もう一度送って、サーバーの答えを確かめる
+        let is_edited = doubt.is_edited || doubt.is_unanswered();
         if doubt != old {
             self.is_dirty = true;
             if doubt == Doubt::default() {
@@ -803,9 +830,15 @@ impl<T: Transport> Round<'_, T> {
     fn rename(&mut self, local: &Local, wanted: &str) -> io::Result<Option<String>> {
         let (folder, spelling) = self.enter(parent(wanted))?;
         let name = file_name(wanted);
-        // 大文字と小文字を区別するディスクには、その名前の別のファイルがあるかもしれない
-        if join(&spelling, name) == local.path || names_in(&folder)?.iter().any(|(_, shown)| shown == name) {
+        let wanted = join(&spelling, name);
+        if wanted == local.path {
             return Ok(None);
+        }
+        let names = names_in(&folder)?;
+        let has = |name: &str| names.iter().any(|(_, shown)| shown == name);
+        if has(name) {
+            // 調べた後に、人がこの名前に変えていた。大文字と小文字を区別するディスクでは、別のファイルかもしれない
+            return Ok((!has(file_name(&local.path))).then_some(wanted));
         }
         fs::rename(&local.file, folder.join(name))?;
         let found = name_on_disk(&folder, name)?.ok_or(ErrorKind::NotFound)?;
@@ -881,14 +914,11 @@ impl<T: Transport> Round<'_, T> {
             self.check_root()?;
             let files: Vec<_> = group.iter().map(|(_, path, base)| (path.clone(), *base)).collect();
             let mut answers = Answers::default();
-            let mut fresh = BTreeSet::new();
-            for (key, ..) in &group {
-                if !std::mem::replace(&mut self.doubt(key).is_edited, true) {
-                    fresh.insert(key);
-                }
-            }
+            let mark = |(key, ..): &&(String, _, _)| self.doubt(key).deletion.replace(Sending::now());
+            let before: Vec<_> = group.iter().map(mark).collect();
             self.save()?;
-            for ((key, path, _), answer) in group.into_iter().zip(self.remote.delete(&files)) {
+            let answers_now = self.remote.delete(&files);
+            for (((key, path, _), before), answer) in group.into_iter().zip(before).zip(answers_now) {
                 match answer {
                     Ok(row) if row.deleted && super::key(&row.path) == *key => {
                         self.record.files.remove(key);
@@ -901,8 +931,8 @@ impl<T: Transport> Round<'_, T> {
                     }
                     Ok(_) => answers.stop(Stopped::Server(200)),
                     Err(failure) => {
-                        if failure.is_refusal() && fresh.contains(key) {
-                            self.undoubt(key, |doubt| doubt.is_edited = false);
+                        if failure.is_refusal() {
+                            self.undoubt(key, |doubt| doubt.deletion = before);
                         }
                         self.refused(key, path, failure, &mut answers);
                     }
@@ -945,27 +975,29 @@ impl<T: Transport> Round<'_, T> {
                     continue;
                 }
                 let hash = hash(&body);
-                // 記録と同じ中身なら、届いていても、次の回に困らない
-                let is_known = self.record.files.get(&file.key).is_some_and(|entry| entry.hash == hash);
-                let is_fresh = !is_known && self.doubt(&file.key).sent.insert(hash.clone());
-                sent.push((file, hash.clone(), is_fresh));
+                let before = self.doubt(&file.key).sent.insert(hash.clone(), Sending::now());
+                sent.push((file, hash.clone(), before));
                 uploads.push(Upload { path: path.clone(), base: file.base, hash, body });
             }
             self.save()?;
             let mut answers = Answers::default();
-            for ((file, hash, is_fresh), answer) in sent.into_iter().zip(self.remote.put(uploads)) {
+            for ((file, hash, before), answer) in sent.into_iter().zip(self.remote.put(uploads)) {
                 let Outgoing { key, local, .. } = file;
                 match answer {
                     Ok(row) if !row.deleted && row.hash == hash && super::key(&row.path) == *key => {
                         // 調べた後に変わった中身を送ったなら、次も必ず読む
                         let stamp = local.stamp.clone().filter(|_| hash == local.hash);
+                        self.undoubt(key, |doubt| doubt.sent.retain(|sent, _| *sent != hash));
                         self.remember(key, local.path.clone(), &row, stamp);
                         self.pass(row.seq);
                     }
                     Ok(_) => answers.stop(Stopped::Server(200)),
                     Err(failure) => {
-                        if failure.is_refusal() && is_fresh {
-                            self.undoubt(key, |doubt| doubt.sent.retain(|sent| *sent != hash));
+                        if failure.is_refusal() {
+                            self.undoubt(key, |doubt| {
+                                doubt.sent.remove(&hash);
+                                doubt.sent.extend(before.map(|before| (hash, before)));
+                            });
                         }
                         self.refused(key, &local.path, failure, &mut answers);
                     }
@@ -1159,6 +1191,18 @@ mod tests {
             self.run(server.clone(), None)
         }
 
+        /// 送ってから `minutes` 分が過ぎたことにする。負の数なら、時計が戻ったことにする。
+        fn wait(&self, minutes: i64) {
+            let Some(mut record) = Record::load(&self.places.record) else { return };
+            for doubt in record.doubts.values_mut() {
+                for sending in doubt.sent.values_mut().chain(&mut doubt.deletion) {
+                    let time = Duration::from_secs(minutes.unsigned_abs() * 60);
+                    sending.at = if minutes < 0 { sending.at + time } else { sending.at - time };
+                }
+            }
+            record.save(&self.places.record).unwrap();
+        }
+
         /// すべて済み、飛ばしたものもない。
         fn sync_all(&self, server: &FakeServer) -> Report {
             let report = self.sync(server);
@@ -1284,6 +1328,24 @@ mod tests {
         let killed = device.run_until_killed(Meddler { server: server.clone(), before }, &|| false);
         assert_eq!(killed, kill);
         server.fail_next(0);
+    }
+
+    /// `method` の要求がまだ途中にある間に、つながらなくなるか、アプリが終わる。`deliver_late` で届く。
+    fn hold(server: &FakeServer, device: &Device, method: Method, kill: bool) {
+        let other = server.clone();
+        let before = move |request: &Request| {
+            if request.method == method {
+                other.hold_next(1);
+                if kill {
+                    let _ = other.send(std::slice::from_ref(request));
+                    std::panic::resume_unwind(Box::new("killed"));
+                }
+            }
+            None
+        };
+        let killed = device.run_until_killed(Meddler { server: server.clone(), before }, &|| false);
+        assert_eq!(killed, kill);
+        server.hold_next(0);
     }
 
     /// 受け取った中身を `written` 件書いたところで、アプリが終わる。
@@ -1811,6 +1873,185 @@ mod tests {
         assert_eq!(a.read("new.md"), Some("new".into()));
     }
 
+    /// 取り消した文章を同期し終えたが、送ったものは、まだ途中にある。
+    fn undone() -> (FakeServer, Device, Device) {
+        let (server, a, b) = pair(&[("a.md", LONG)]);
+        a.write("a.md", "oops");
+        hold(&server, &a, Method::Put, true);
+        a.write("a.md", LONG);
+        a.sync_all(&server);
+        (server, a, b)
+    }
+
+    #[test]
+    fn a_mark_that_was_answered_waits_without_sending() {
+        let (server, a, _) = undone();
+        let before = move |request: &Request| {
+            assert_eq!(request.method, Method::Get, "{}", request.target);
+            None
+        };
+        let saved = fs::read(&a.places.record).unwrap();
+        for minutes in [0, 29] {
+            a.wait(minutes);
+            a.run(Meddler { server: server.clone(), before }, None);
+            assert_eq!(a.record().doubts.len(), 1);
+        }
+        assert_ne!(fs::read(&a.places.record).unwrap(), saved);
+        a.wait(2);
+        a.run(Meddler { server: server.clone(), before }, None);
+        assert_eq!(a.record().doubts, BTreeMap::new());
+    }
+
+    /// 送ってすぐアプリを閉じ、次の日に開いた。待っている間に届いていたものは、時間が過ぎていても見分ける。
+    #[test]
+    fn what_arrived_while_the_app_was_closed_is_recognised() {
+        let (server, a, _) = undone();
+        server.deliver_late();
+        a.wait(24 * 60);
+        a.sync_all(&server);
+        assert_eq!(a.files(), map(&[("a.md", "oops"), (COPY, LONG)]));
+
+        // 答えがなくなっただけなら、控えは作らない
+        let (server, a, _) = pair(&[("a.md", LONG)]);
+        a.write("a.md", "oops");
+        lose(&server, &a, Method::Put, true, true);
+        a.write("a.md", LONG);
+        a.wait(24 * 60);
+        assert_eq!(a.sync_all(&server).conflicts, [] as [PathBuf; 0]);
+        assert_eq!((a.files(), server.body("a.md")), (map(&[("a.md", LONG)]), Some(LONG.into())));
+    }
+
+    #[test]
+    fn a_clock_that_went_back_does_not_keep_a_mark_forever() {
+        let (server, a, _) = undone();
+        a.wait(-60 * 24 * 365);
+        a.sync_all(&server);
+        assert_eq!(a.record().doubts.len(), 1);
+        a.wait(31);
+        a.sync_all(&server);
+        assert_eq!(a.record().doubts, BTreeMap::new());
+    }
+
+    /// ほかの端末が、送ったものと同じ文章を、わざと書いた。遅れて届いたものと見分けられないので、両方を残す。
+    #[test]
+    fn the_same_text_from_another_device_is_not_replaced() {
+        for (minutes, copies) in [(0, 1), (31, 0)] {
+            let (server, a, b) = undone();
+            server.drop_held();
+            a.wait(minutes);
+            a.sync_all(&server);
+            b.write("a.md", "oops");
+            b.sync_all(&server);
+            assert_eq!(a.sync_all(&server).conflicts.len(), copies, "{minutes}");
+            assert_eq!(server.body("a.md"), Some(b"oops".to_vec()));
+            assert_eq!((a.read("a.md"), a.files().len()), (Some("oops".into()), 1 + copies));
+        }
+    }
+
+    /// 途中にあった要求が、取り消した文章を同期し終えた後で届く。
+    #[test]
+    fn an_upload_that_arrives_late_does_not_replace_the_undone_text() {
+        for kill in [true, false] {
+            for order in [[0, 1, 0, 1], [1, 0, 1, 0]] {
+                let (server, a, b) = pair(&[("a.md", LONG)]);
+                a.write("a.md", "oops");
+                hold(&server, &a, Method::Put, kill);
+                a.write("a.md", LONG);
+                a.sync_all(&server);
+                server.deliver_late();
+                assert_eq!(server.body("a.md"), Some(b"oops".to_vec()));
+                order.into_iter().for_each(|n| drop([&a, &b][n].sync_all(&server)));
+                let all = map(&[("a.md", "oops"), (COPY, LONG)]);
+                assert_eq!((a.files(), b.files()), (all.clone(), all), "{kill} {order:?}");
+            }
+        }
+    }
+
+    /// 遅れて届いた文章を、ほかの端末がさらに書き換えた。
+    #[test]
+    fn an_undone_text_survives_an_edit_on_top_of_a_late_upload() {
+        let (server, a, b) = pair(&[("a.md", LONG)]);
+        a.write("a.md", "oops");
+        hold(&server, &a, Method::Put, true);
+        a.write("a.md", LONG);
+        a.sync_all(&server);
+        server.deliver_late();
+        b.sync_all(&server);
+        b.write("a.md", "from b");
+        b.sync_all(&server);
+        a.sync_all(&server);
+        assert_eq!(a.files(), map(&[("a.md", "from b"), (COPY, LONG)]));
+    }
+
+    #[test]
+    fn a_deletion_that_arrives_late_does_not_remove_the_restored_file() {
+        for kill in [true, false] {
+            for order in [[0, 1, 0, 1], [1, 0, 1, 0]] {
+                let (server, a, b) = pair(&[("a.md", LONG), ("b.md", "b")]);
+                a.delete("a.md");
+                hold(&server, &a, Method::Delete, kill);
+                a.write("a.md", LONG);
+                a.sync_all(&server);
+                server.deliver_late();
+                assert_eq!(server.body("a.md"), None);
+                order.into_iter().for_each(|n| drop([&a, &b][n].sync_all(&server)));
+                let all = map(&[("a.md", LONG), ("b.md", "b")]);
+                assert_eq!((a.files(), b.files()), (all.clone(), all), "{kill} {order:?}");
+                assert_eq!(a.removed(), map(&[]));
+            }
+        }
+    }
+
+    /// 削除は届いていた。戻すと答えた回が途中で止まり、その間に自分でファイルを戻した。
+    #[test]
+    fn a_file_put_back_during_a_restore_stays() {
+        let (server, a, _) = pair(&[("a.md", LONG), ("b.md", "b")]);
+        a.delete("a.md");
+        lose(&server, &a, Method::Delete, true, true);
+        a.delete("b.md");
+        assert_eq!(a.run(NeverSends, None).stopped, Some(Stopped::ManyGone(2)));
+        server.fail_next(1);
+        let report = a.run(server.clone(), Some(Answer::RestoreFromServer));
+        assert_eq!(report.stopped, Some(Stopped::Offline));
+        a.write("a.md", LONG);
+        assert_eq!(a.sync_all(&server).removed, [] as [PathBuf; 0]);
+        assert_eq!(a.files(), map(&[("a.md", LONG), ("b.md", "b")]));
+    }
+
+    #[test]
+    fn text_typed_after_a_lost_change_of_case_is_no_conflict() {
+        let (server, a, b) = pair(&[("a.md", LONG)]);
+        fs::rename(a.at("a.md"), a.at("A.md")).unwrap();
+        lose(&server, &a, Method::Put, true, true);
+        a.write("A.md", "typed");
+        for device in [&a, &b] {
+            assert_eq!(device.sync_all(&server).conflicts, [] as [PathBuf; 0]);
+        }
+        let all = map(&[("A.md", "typed")]);
+        assert_eq!((a.files(), b.files()), (all.clone(), all));
+    }
+
+    /// 受け取る間に、変えた大文字と小文字を元に戻した。違う書き方を覚えると、次に変えたときに送れない。
+    #[test]
+    fn a_change_of_case_undone_while_receiving_can_be_made_again() {
+        let (server, a, b) = pair(&[("a.md", "a")]);
+        b.write("a.md", "from b");
+        b.sync_all(&server);
+        fs::rename(a.at("a.md"), a.at("A.md")).unwrap();
+        let (from, to) = (a.at("A.md"), a.at("a.md"));
+        a.run(just_before(&server, Method::Get, "a.md", move || fs::rename(&from, &to).unwrap()), None);
+        if !a.at("A.md").exists() {
+            // 区別するディスクでは、調べたファイルがなくなったことになり、次の回を待つ
+            assert_eq!(a.files(), map(&[("a.md", "a")]));
+            return;
+        }
+        assert_eq!(a.files(), map(&[("a.md", "from b")]));
+        fs::rename(a.at("a.md"), a.at("A.md")).unwrap();
+        a.sync_all(&server);
+        b.sync_all(&server);
+        assert_eq!(b.files(), map(&[("A.md", "from b")]));
+    }
+
     /// 送った中身の上に、ほかの端末が続きを書いた。取り消した前の文章は、控えに残す。
     #[test]
     fn an_undone_edit_is_kept_beside_a_newer_edit() {
@@ -1890,6 +2131,12 @@ mod tests {
             lose(&server, &a, method, arrives, true);
             a.write("a.md", LONG);
             a.sync_all(&server);
+            if !arrives {
+                // まだ届くかもしれない
+                assert_eq!(a.record().doubts.len(), 1);
+                a.wait(31);
+                a.sync_all(&server);
+            }
             assert_eq!(a.record().doubts, BTreeMap::new());
             b.sync_all(&server);
             (server, a, b)
@@ -2796,6 +3043,8 @@ mod tests {
         touched: Vec<String>,
         /// 記録をなくしてから、まだ同期を終えていない端末。
         forgetful: BTreeSet<usize>,
+        /// フォルダになくても、`removed` にあればよい目印。
+        put_away: BTreeSet<String>,
         /// 端末とパスの `key` ごとの、最後に人が書いた文章。今の文章と違えば、同期が書いたもの。
         typed: BTreeMap<(usize, String), String>,
         /// パスの `key` ごとの、今までに書いた文章。
@@ -2844,7 +3093,10 @@ mod tests {
                 self.ever_dropped.insert(mark.into());
                 *dropped = (self.steps.len(), dropped.1 && has_other, after.to_owned());
             }
-            self.alive.extend(marks(text).map(|mark| (mark.to_owned(), name)));
+            for mark in marks(text) {
+                self.alive.insert(mark.into(), name);
+                self.put_away.remove(mark);
+            }
             self.excuse_forgetful(name);
             let history = self.history.entry(key(file)).or_default();
             history.extend([before, text.to_owned()].into_iter().filter(|text| marks(text).next().is_some()));
@@ -2852,10 +3104,11 @@ mod tests {
         }
 
         /// 記録がなければ、消した後に戻したファイルと、ほかの端末で消えたファイルは、見分けられない。
-        /// 同じ中身の削除が届けば `removed` に移すと決めてあるので、フォルダになくてもよい。
+        /// 同じ中身の削除が届けば `removed` に移すと決めてあるので、そこにあればよい。
         fn excuse_forgetful(&mut self, name: usize) {
             if self.forgetful.contains(&name) {
-                self.alive.retain(|mark, owner| *owner != name || !self.ever_dropped.contains(mark));
+                let back = self.alive.iter().filter(|(_, owner)| **owner == name).map(|(mark, _)| mark);
+                self.put_away.extend(back.filter(|mark| self.ever_dropped.contains(*mark)).cloned());
             }
         }
 
@@ -2967,6 +3220,7 @@ mod tests {
     }
 
     /// 要求が届かなかったり、答えだけがなくなったり、途中でフォルダが変わったり、アプリが終わったりする。
+    /// 届かなかった要求が、後で届くこともある。
     struct Chaos {
         server: FakeServer,
         person: Arc<Mutex<Person>>,
@@ -2981,7 +3235,7 @@ mod tests {
             let one = |request: &Request| {
                 let mut person = self.person.lock().unwrap_or_else(PoisonError::into_inner);
                 let event =
-                    if self.odds > 0 && person.dice.one_in(self.odds) { person.dice.roll(6) } else { 6 };
+                    if self.odds > 0 && person.dice.one_in(self.odds) { person.dice.roll(8) } else { 8 };
                 person.steps.push(format!("    {:?} {} {event}", request.method, request.target));
                 let path = request.target.strip_prefix("/v1/files/").and_then(file_path);
                 person.touched.extend(path.clone());
@@ -2994,12 +3248,14 @@ mod tests {
                     1 => self.server.lose_next_reply(1),
                     2 => act(&mut person),
                     4 => std::panic::resume_unwind(Box::new("届く前に終わる")),
+                    6 | 7 if request.method != Method::Get => self.server.hold_next(1),
                     _ => {}
                 }
                 let answer = self.server.send(std::slice::from_ref(request)).remove(0);
                 match event {
                     3 => act(&mut person),
                     5 => std::panic::resume_unwind(Box::new("届いた後に終わる")),
+                    7 => std::panic::resume_unwind(Box::new("途中にあるまま終わる")),
                     _ => {}
                 }
                 answer
@@ -3021,6 +3277,7 @@ mod tests {
             seen: [[0; 3]; 3],
             touched: Vec::new(),
             forgetful: BTreeSet::new(),
+            put_away: BTreeSet::new(),
             typed: BTreeMap::new(),
             history: BTreeMap::new(),
             steps: Vec::new(),
@@ -3091,6 +3348,15 @@ mod tests {
             }
         };
         for _ in 0..60 {
+            if roll(8) == 0 {
+                log("途中にあった要求が届く".into());
+                server.deliver_late();
+            }
+            if roll(30) == 0 {
+                log("31 分が過ぎる".into());
+                server.drop_held();
+                devices.iter().for_each(|device| device.wait(31));
+            }
             let name = roll(devices.len());
             let folder = &devices[name].places.folder;
             // 途中で終わった後は、送り受けしていたファイルを、すぐに戻すことが多い
@@ -3122,12 +3388,15 @@ mod tests {
                 _ => {
                     let _ = fs::remove_file(&devices[name].places.record);
                     log(format!("端末 {name}: 記録をなくす"));
+                    // 送ったことも忘れるので、その後に遅れて届いたものは見分けられない
+                    server.drop_held();
                     let mut person = person_now();
                     person.forgetful.insert(name);
                     person.excuse_forgetful(name);
                 }
             }
         }
+        server.deliver_late();
         let mut seq = 0;
         for round in 0..3 {
             seq = last_seq(&server);
@@ -3155,8 +3424,11 @@ mod tests {
             assert_eq!(device.record().waiting, []);
         }
         let person = person_now();
+        let removed: Vec<_> = devices.iter().flat_map(|device| device.removed().into_values()).collect();
         let is_lost = |mark: &&String| {
-            !live.values().any(|(_, text)| text.contains(*mark)) && !person.may_be_lost(mark)
+            let is_put_away =
+                person.put_away.contains(*mark) && removed.iter().any(|text| text.contains(*mark));
+            !live.values().any(|(_, text)| text.contains(*mark)) && !person.may_be_lost(mark) && !is_put_away
         };
         assert_eq!(person.alive.keys().find(is_lost), None, "書いた文章がなくなった");
     }
@@ -3173,9 +3445,10 @@ mod tests {
 
     #[test]
     fn three_devices_always_agree() {
-        // 80 からは、めったに見つからない間違いを見つけた種。順に、印を付ける前に送る、
-        // 調べたときの中身を覚える、途中まで書いたものを忘れる
-        agree_on_all((0..80).chain([98, 102, 565, 666, 2985, 3330]));
+        // 70 からは、めったに見つからない間違いを見つけた種。順に、送った削除を忘れる、印を付ける前に送る、
+        // 調べたときの中身を覚える、遅れて届いた文章か削除で置き換える（3 つ）、
+        // ほかの端末が書いた同じ文章に上書きする、途中まで書いたものを忘れる
+        agree_on_all((0..70).chain([81, 177, 237, 415, 422, 456, 5459, 7355]));
     }
 
     /// 種を増やして、手元で確かめる。`MEMORIS_SYNC_SEEDS=1000..6000`。
