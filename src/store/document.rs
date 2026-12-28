@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
@@ -189,7 +190,7 @@ pub(super) fn free_path(folder: &Path, base: &str, extension: Option<&OsStr>) ->
 }
 
 /// 別名で書いてから置き換え、書きかけで壊れないようにする。
-pub(super) fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let old = fs::metadata(target).ok().map(|m| m.permissions());
     if old.as_ref().is_some_and(fs::Permissions::readonly) {
         return Err(ErrorKind::PermissionDenied.into());
@@ -198,7 +199,10 @@ pub(super) fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
     if has_other_names(target) {
         return write_synced(target, bytes);
     }
-    let tmp = target.with_file_name(format!(".memoris-{}.memoris-tmp", std::process::id()));
+    // 同期は別のスレッドで同じフォルダに書く。書きかけのファイルが混ざらないよう、名前を毎回変える。
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let (process, n) = (std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+    let tmp = target.with_file_name(format!(".memoris-{process}-{n}.memoris-tmp"));
     // 写してから中身を入れ替え、Finder のタグ、作成日、権限を引き継ぐ。
     let copied = if old.is_some() { fs::copy(target, &tmp).map(drop) } else { Ok(()) };
     let written = copied.and_then(|()| write_synced(&tmp, bytes)).and_then(|()| fs::rename(&tmp, target));

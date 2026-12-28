@@ -1,14 +1,13 @@
 //! テスト用の、手元だけのサーバー。`cloudflare/src/index.ts` と `store.ts` と同じ答えを返す。
 use super::remote::is_hash;
-use super::{Kind, Method, Offline, Request, Response, Row, Transport};
+use super::scan::key;
+use super::{Kind, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Method, Offline, Request, Response, Row, Transport};
 use rune_json::{Value, json};
 use rune_sha::{hex_lower, sha256};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-pub const MAX_NOTE_BYTES: u64 = 4_000_000;
-pub const MAX_IMAGE_BYTES: u64 = 25_000_000;
 pub const MAX_IMAGES_TOTAL_BYTES: u64 = 9_500_000_000;
 pub const PAGE_ROWS: usize = 500;
 
@@ -31,7 +30,7 @@ struct State {
     fail: usize,
     lose: usize,
     seq: u64,
-    /// 鍵は、大文字と小文字をそろえたパス。
+    /// 鍵は、パスの `key`。
     files: HashMap<String, File>,
     /// 置いた画像の大きさと、中身を確かめたか。鍵は hash。消した画像も残る。
     pictures: HashMap<String, (u64, bool)>,
@@ -167,7 +166,7 @@ impl State {
             return Err(("bad-hash", None));
         }
 
-        let found = self.files.get(&path.to_lowercase()).map(|file| &file.row);
+        let found = self.files.get(&key(&path)).map(|file| &file.row);
         let live = found.filter(|row| !row.deleted);
         if live.is_some_and(|row| row.path != path) {
             return Err(("name-taken", None));
@@ -186,7 +185,7 @@ impl State {
         }
         self.seq += 1;
         let row = Row { path, seq: self.seq, hash: hash.to_owned(), size, kind, deleted: false };
-        self.files.insert(row.path.to_lowercase(), File { row: row.clone(), body: body.to_vec() });
+        self.files.insert(key(&row.path), File { row: row.clone(), body: body.to_vec() });
         Ok(row)
     }
 
@@ -204,7 +203,7 @@ impl State {
     }
 
     fn remove(&mut self, path: &str, base: Option<u64>) -> Result<Row, Refused> {
-        let file = self.files.get_mut(&path.to_lowercase()).ok_or(("not-found", None))?;
+        let file = self.files.get_mut(&key(path)).ok_or(("not-found", None))?;
         if file.row.deleted {
             return Ok(file.row.clone());
         }
@@ -221,7 +220,7 @@ impl State {
     }
 
     fn live(&self, path: &str) -> Option<&File> {
-        self.files.get(&path.to_lowercase()).filter(|file| file.row.path == path && !file.row.deleted)
+        self.files.get(&key(path)).filter(|file| file.row.path == path && !file.row.deleted)
     }
 
     fn rows(&self) -> Vec<Row> {
