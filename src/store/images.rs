@@ -1,12 +1,11 @@
 //! メモに貼る画像のファイル。
-use super::document::WRITES;
+use super::document::writing;
 use jiff::civil::DateTime;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
 
 /// 表示でき、同期もする画像の拡張子。
 pub const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
@@ -34,13 +33,16 @@ pub fn copy_image(folder: &Path, file: &Path) -> io::Result<String> {
 /// 同じ名前があれば番号を付ける。あるファイルは書き換えない。
 fn place(folder: &Path, stem: &str, extension: &str, bytes: &[u8]) -> io::Result<String> {
     fs::create_dir_all(folder)?;
-    // 作ってから書き終えるまでに、同期が同じ名前のファイルを置かないようにする
-    let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
     let mut n = 0;
     loop {
         let name = if n == 0 { format!("{stem}.{extension}") } else { format!("{stem} {n}.{extension}") };
         let path = folder.join(&name);
-        match File::create_new(&path) {
+        // 同期が、同じ名前がないと確かめてから置くまでの間には作らない。大きい画像もあるので、書く間は持たない
+        let created = {
+            let _writing = writing();
+            File::create_new(&path)
+        };
+        match created {
             Ok(mut file) => {
                 let written = file.write_all(bytes);
                 if written.is_err() {

@@ -110,6 +110,7 @@ pub mod flushed {
     }
 
     pub fn flush(folder: &Path) -> io::Result<()> {
+        crate::store::held::check();
         FOLDERS.with_borrow_mut(|folders| folders.insert(folder.to_owned()));
         let fails = FAILS.with_borrow(|fails| fails.as_deref() == Some(folder));
         if fails { Err(io::Error::other("届かない")) } else { Ok(()) }
@@ -158,20 +159,6 @@ pub fn removed_path(removed: &Path, path: &str, now: DateTime) -> io::Result<Pat
     unreachable!()
 }
 
-/// `to` に移す。別のディスクなら、写し終えてから消す。リンクは、先の中身を写す。
-pub fn put_away(file: &Path, body: &[u8], to: &Path) -> io::Result<()> {
-    if !fs::symlink_metadata(file)?.is_symlink() && fs::rename(file, to).is_ok() {
-        return Ok(());
-    }
-    write_durably(to, body)?;
-    let removed = fs::remove_file(file);
-    if removed.is_err() {
-        // 元のファイルが残っているので、写しは要らない
-        let _ = fs::remove_file(to);
-    }
-    removed
-}
-
 /// 名前に付けた日時。同期が付けた形の名前でなければ None。ファイルの更新日時は、メモを書いた時刻なので使わない。
 fn removed_at(name: &str) -> Option<DateTime> {
     let (stem, _) = name.rsplit_once('.')?;
@@ -216,7 +203,7 @@ mod tests {
         let put = |path: &str, text: &str| {
             let (file, to) = (dir.path().join("t.md"), removed_path(dir.path(), path, NOW).unwrap());
             fs::write(&file, text).unwrap();
-            put_away(&file, text.as_bytes(), &to).unwrap();
+            fs::rename(&file, &to).unwrap();
             assert_eq!((file.exists(), fs::read_to_string(&to).unwrap()), (false, text.to_owned()));
             to.strip_prefix(dir.path()).unwrap().to_str().unwrap().to_owned()
         };
@@ -253,23 +240,13 @@ mod tests {
         flushed::fail_at(None);
     }
 
-    /// 別のディスクへは、写してから消す。リンクも同じ道を通る。
-    #[cfg(unix)]
     #[test]
-    fn puts_away_by_copying_when_it_cannot_move() {
+    fn writes_only_new_files() {
         let dir = tempfile::tempdir().unwrap();
-        let at = |name: &str| dir.path().join(name);
-        fs::write(at("real.md"), "text").unwrap();
-        std::os::unix::fs::symlink("real.md", at("link.md")).unwrap();
-        put_away(&at("link.md"), b"text", &at("kept.md")).unwrap();
-        assert!(fs::symlink_metadata(at("link.md")).is_err());
-        assert!(fs::symlink_metadata(at("kept.md")).unwrap().is_file());
-        assert_eq!(
-            (fs::read(at("kept.md")).unwrap(), fs::read(at("real.md")).unwrap()),
-            (b"text".to_vec(), b"text".to_vec())
-        );
+        let file = dir.path().join("kept.md");
+        write_durably(&file, b"text").unwrap();
         // 先にあるファイルには書かない
-        assert!(write_durably(&at("kept.md"), b"other").is_err());
-        assert_eq!(fs::read(at("kept.md")).unwrap(), b"text");
+        assert!(write_durably(&file, b"other").is_err());
+        assert_eq!(fs::read(&file).unwrap(), b"text");
     }
 }

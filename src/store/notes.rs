@@ -1,10 +1,9 @@
 //! 新しいメモ、デイリーノート、一覧に出す題名、最近開いたファイル、ピン留め。
-use super::document::{Document, OpenError, WRITES, free_path, replace};
+use super::document::{Document, OpenError, free_path, replace, writing};
 use jiff::civil::{Date, DateTime};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
 
 const MOST_RECENT: usize = 20;
 /// 新しいメモの見出しの記号。
@@ -43,7 +42,7 @@ pub fn daily_note(folder: &Path, daily: &str, date: Date) -> Result<Document, Op
     let create = || -> io::Result<()> {
         fs::create_dir_all(folder.join(daily))?;
         // 作ってから書き終えるまでに、同期が同じ日のノートを置かないようにする
-        let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+        let _writing = writing();
         match fs::File::create_new(&path) {
             Ok(mut file) => file.write_all(daily_start(date).as_bytes()),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => Ok(()),

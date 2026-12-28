@@ -1,7 +1,7 @@
 //! 1 回の同期。フォルダを調べ、受け取り、端末に書き、削除を送り、追加と変更を送る。
 //! どこで止まっても、書いた文章が、フォルダか控えか `removed` かサーバーに残る順に行う。
 use super::files::{
-    clean_removed, file_name, flush, join, keys_in, name_on_disk, names_in, parent, put_away, removed_path,
+    clean_removed, file_name, flush, join, keys_in, name_on_disk, names_in, parent, removed_path,
     write_durably,
 };
 use super::remote::is_safe;
@@ -10,7 +10,7 @@ use super::{
     Action, Change, Doubt, Entry, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record, Remote, Row,
     Scan, Sending, Transport, Upload, Usage, decide, has_usable_name, key, scan, too_many,
 };
-use crate::store::{Stamp, WRITES, conflict_path, daily_start, replace};
+use crate::store::{Replacement, Stamp, conflict_path, daily_start, wait_for_disk, writing_after_others};
 use jiff::ToSpan as _;
 use jiff::civil::{Date, DateTime};
 use rune_sha::{hex_lower, sha256};
@@ -18,7 +18,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
-use std::sync::PoisonError;
 use std::time::SystemTime;
 
 /// サーバーが先に変わっていたときに、調べるところからやり直す回数。
@@ -84,7 +83,7 @@ pub enum Stopped {
 type Halted = Option<Stopped>;
 
 /// 同期の途中で、画面の側とやり取りすること。どれも、同期のスレッドで呼ぶ。
-/// `removing` と `renamed` は `WRITES` を持ったまま呼ぶので、その中でファイルを保存してはいけない。
+/// `removing` と `renamed` は書くための鍵（`store::writing`）を持ったまま呼ぶので、その中でファイルを保存してはいけない。
 pub struct Hooks<'a> {
     /// true を返したら、きりのよいところでやめる。
     pub stop: &'a dyn Fn() -> bool,
@@ -92,6 +91,8 @@ pub struct Hooks<'a> {
     pub removing: &'a dyn Fn(&Path),
     /// 大文字と小文字だけが違う名前に変えた。前のパスと、今のパス。
     pub renamed: &'a dyn Fn(&Path, &Path),
+    /// 手元の内容の控えを作った。この後、元のファイルを置き換える。置き換えられなければ、控えはなくなることがある。
+    pub copied: &'a dyn Fn(&Path),
 }
 
 /// 1 回の同期を行う。画面とは別のスレッドで呼ぶ。
@@ -161,6 +162,34 @@ fn new_record(server: String, folder: &Path) -> Record {
         waiting: Vec::new(),
         doubts: BTreeMap::new(),
     }
+}
+
+/// 1 つのファイルを書けなかった理由。
+enum Failed {
+    /// ほかのファイルは続ける。
+    One(io::Error),
+    All(Halted),
+}
+
+impl From<io::Error> for Failed {
+    fn from(e: io::Error) -> Failed {
+        Failed::One(e)
+    }
+}
+
+impl From<ErrorKind> for Failed {
+    fn from(kind: ErrorKind) -> Failed {
+        Failed::One(kind.into())
+    }
+}
+
+/// 鍵を取る前に読んだ、手元のファイル。
+struct Seen {
+    /// リンクをたどった先。
+    target: PathBuf,
+    body: Vec<u8>,
+    /// 同じなら中身も同じとみなせるときだけある。
+    stamp: Option<Stamp>,
 }
 
 /// 受け取る 1 つのファイル。
@@ -579,7 +608,7 @@ impl<T: Transport> Round<'_, T> {
                 }
                 (Action::Nothing | Action::Forget, ..) => self.forget(&key),
                 (Action::Remember, Some(local), _, Some(row)) => {
-                    let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+                    let _writing = writing_after_others();
                     self.check_root()?;
                     self.touch(&local.file);
                     let path = self.respell(&local, &row.path);
@@ -667,7 +696,6 @@ impl<T: Transport> Round<'_, T> {
     /// 控えを作ったら、送るものとして返す。
     fn take(&mut self, file: &Incoming, body: &[u8]) -> Result<Option<Outgoing>, Halted> {
         let local = self.scan.files.get(&file.key).cloned();
-        let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
         self.check_root()?;
         let mut copy = None;
         let written = match &local {
@@ -680,28 +708,32 @@ impl<T: Transport> Round<'_, T> {
                 self.remember(&file.key, path, &file.row, None);
             }
             Ok(None) => self.undoubt(&file.key, |doubt| doubt.change = None),
-            Err(e) => self.failed(&file.row.path, &e),
+            Err(Failed::One(e)) => self.failed(&file.row.path, &e),
+            Err(Failed::All(why)) => return Err(why),
         }
         Ok(copy)
     }
 
     /// 書いた後の、ディスクの上の名前を返す。書かなかったら None。
+    /// 時間のかかることは鍵を取る前に済ませ、鍵を持つ間は、中身がそのままかを確かめて名前を変えるだけにする。
     fn write_over(
         &mut self,
         local: &Local,
         file: &Incoming,
         body: &[u8],
         copy: &mut Option<Outgoing>,
-    ) -> io::Result<Option<String>> {
-        let Some((target, ours)) = self.read_unchanged(local)? else {
+    ) -> Result<Option<String>, Failed> {
+        let Some(seen) = self.read_unchanged(local)? else {
             self.work_left = true;
             return Ok(None);
         };
+        let new = Replacement::prepare(&seen.target, body)?;
         if file.keeps_both {
             let (kept, path) = self.copy_path(local);
-            write_durably(&kept, &ours)?;
+            write_durably(&kept, &seen.body)?;
             self.touch(&kept);
             self.report.conflicts.push(kept.clone());
+            (self.hooks.copied)(&kept);
             let key = key(&path);
             *copy = Some(Outgoing {
                 key,
@@ -709,18 +741,59 @@ impl<T: Transport> Round<'_, T> {
                 base: 0,
             });
         }
-        if let Err(e) = replace(&target, body) {
-            // 元のファイルに残っているなら、控えは要らない。残すと、次の回にもう 1 つできる
-            // 控えを消せなければ、ほかの控えと同じように知らせて、送る
-            let is_intact = || fs::read(&target).is_ok_and(|now| now == ours);
-            if copy.as_ref().is_some_and(|copy| is_intact() && fs::remove_file(&copy.local.file).is_ok()) {
-                self.report.conflicts.pop();
-                *copy = None;
+        let kept = copy.as_ref().map(|copy| copy.local.file.as_path());
+        match self.put_over(local, &seen, new, kept, &file.row.path) {
+            Ok(Some(path)) => Ok(Some(path)),
+            // 読んだ後に、人が変えた。今の中身とは、次の回に合わせる。
+            // 控えは、前の中身の最後の 1 つかもしれないので残す
+            Ok(None) => {
+                self.work_left = true;
+                Ok(None)
             }
-            return Err(e);
+            Err(e) => {
+                // 元のファイルに残っているなら、控えは要らない。残すと、次の回にもう 1 つできる
+                if fs::read(&seen.target).is_ok_and(|now| now == seen.body) {
+                    self.take_back(copy, &seen.body);
+                }
+                Err(e)
+            }
         }
-        self.touch(&target);
-        Ok(Some(self.respell(local, &file.row.path)))
+    }
+
+    /// 手元が `seen` のままで、作った控えの `kept` も残っていれば置き換えて、ディスクの上の名前を返す。
+    /// 変わっていれば None。
+    fn put_over(
+        &mut self,
+        local: &Local,
+        seen: &Seen,
+        new: Replacement,
+        kept: Option<&Path>,
+        wanted: &str,
+    ) -> Result<Option<String>, Failed> {
+        between();
+        let writing = writing_after_others();
+        self.check_root().map_err(Failed::All)?;
+        let is_kept = kept.is_none_or(|kept| has_same(kept, &seen.body, local.kind));
+        if !is_kept || !self.is_still(local, seen)? {
+            return Ok(None);
+        }
+        let written = new.commit()?;
+        self.touch(&seen.target);
+        let path = self.respell(local, wanted);
+        drop(writing);
+        written.map_or(Ok(()), |file| wait_for_disk(&file))?;
+        Ok(Some(path))
+    }
+
+    /// 要らなくなった控えを消す。消せないか、もう書き足されていれば、ほかの控えと同じように知らせて、送る。
+    fn take_back(&mut self, copy: &mut Option<Outgoing>, ours: &[u8]) {
+        let _writing = writing_after_others();
+        let is_removed =
+            |file: &Path| fs::read(file).is_ok_and(|now| now == ours) && fs::remove_file(file).is_ok();
+        if copy.as_ref().is_some_and(|copy| is_removed(&copy.local.file)) {
+            self.report.conflicts.pop();
+            *copy = None;
+        }
     }
 
     /// 控えのディスクの上のパスと、相対パス。
@@ -743,7 +816,7 @@ impl<T: Transport> Round<'_, T> {
     }
 
     /// 調べたときになかったファイルを作る。その後にできていたら、書かずに None。
-    fn write_new_file(&mut self, path: &str, body: &[u8]) -> io::Result<Option<String>> {
+    fn write_new_file(&mut self, path: &str, body: &[u8]) -> Result<Option<String>, Failed> {
         // 大文字と小文字を区別するディスクでは、違う書き方の名前があることもある
         match self.there.get(&key(path)) {
             Some(true) => return Err(ErrorKind::IsADirectory.into()),
@@ -756,27 +829,66 @@ impl<T: Transport> Round<'_, T> {
         let (folder, spelling) = self.enter(parent(path))?;
         let name = file_name(path);
         let file = folder.join(name);
-        match fs::symlink_metadata(&file) {
-            Ok(_) => {
-                // ディスクだけが同じとみなす、別の名前のファイルなら、いつまで待っても書けない
-                let is_same = names_in(&folder)?.iter().any(|(_, shown)| key(shown) == key(name));
-                self.work_left |= is_same;
-                return if is_same { Ok(None) } else { Err(ErrorKind::InvalidFilename.into()) };
-            }
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-            // iCloud が、中身を手元から外している
-            Err(_) if !is_gone(&file) => return Ok(None),
-            Err(_) => {}
+        if !self.is_free(&folder, name)? {
+            return Ok(None);
         }
-        replace(&file, body)?;
+        let new = Replacement::prepare(&file, body)?;
+        between();
+        let writing = writing_after_others();
+        self.check_root().map_err(Failed::All)?;
+        if !self.is_free(&folder, name)? {
+            return Ok(None);
+        }
+        let written = new.commit()?;
+        drop(writing);
+        written.map_or(Ok(()), |file| wait_for_disk(&file))?;
         self.touch(&file);
         Ok(Some(join(&spelling, name)))
     }
 
-    /// 中身が調べたときのままで、フォルダの外を指していなければ、リンクをたどった先と中身を返す。
-    fn read_unchanged(&self, local: &Local) -> io::Result<Option<(PathBuf, Vec<u8>)>> {
+    /// `folder` に `name` を作ってよいか。
+    fn is_free(&mut self, folder: &Path, name: &str) -> io::Result<bool> {
+        let file = folder.join(name);
+        match fs::symlink_metadata(&file) {
+            Ok(_) => {
+                // ディスクだけが同じとみなす、別の名前のファイルなら、いつまで待っても書けない
+                let is_same = names_in(folder)?.iter().any(|(_, shown)| key(shown) == key(name));
+                self.work_left |= is_same;
+                if is_same { Ok(false) } else { Err(ErrorKind::InvalidFilename.into()) }
+            }
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+            // iCloud が、中身を手元から外していれば false
+            Err(_) => Ok(is_gone(&file)),
+        }
+    }
+
+    /// 中身が調べたときのままで、フォルダの外を指していなければ、読んだもの。
+    fn read_unchanged(&self, local: &Local) -> io::Result<Option<Seen>> {
+        // 読んでいる間に変わっても分かるよう、先に見ておく
+        let now = SystemTime::now();
+        let stamp = fs::metadata(&local.file).ok().and_then(|meta| Stamp::settled(&meta, now));
         let Some((target, body)) = self.read(local)? else { return Ok(None) };
-        Ok((hash(&body) == local.hash).then_some((target, body)))
+        Ok((hash(&body) == local.hash).then_some(Seen { target, body, stamp }))
+    }
+
+    /// ファイルが、`seen` を読んだときのままか。鍵を持って呼ぶ。
+    /// 画像は 25 MB にもなるので、様子が同じなら読まない。変わったばかりの画像では様子に頼れないので、
+    /// そのときだけ読むが、直前にも読んでいるので、ディスクは待たない。
+    fn is_still(&self, local: &Local, seen: &Seen) -> io::Result<bool> {
+        let look = || {
+            if self.target(&local.file)?.as_ref() != Some(&seen.target) {
+                return Ok(false);
+            }
+            let meta = fs::metadata(&seen.target)?;
+            if meta.len() != seen.body.len() as u64 {
+                return Ok(false);
+            }
+            if local.kind == Kind::Image && seen.stamp.as_ref() == Some(&Stamp::new(&meta)) {
+                return Ok(true);
+            }
+            Ok(fs::read(&seen.target)? == seen.body)
+        };
+        look().or_else(|e: io::Error| if e.kind() == ErrorKind::NotFound { Ok(false) } else { Err(e) })
     }
 
     /// リンクをたどった先。フォルダの外なら None。途中のフォルダがリンクに変わっていても、たどって確かめる。
@@ -881,18 +993,8 @@ impl<T: Transport> Round<'_, T> {
 
     /// `removed` に移す。
     fn remove_local(&mut self, key: &str, local: &Local) -> Result<(), Halted> {
-        let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
         self.check_root()?;
-        let moved = self.read_unchanged(local).and_then(|found| {
-            let Some((_, body)) = found else { return Ok(false) };
-            let to = removed_path(&self.places.removed, &local.path, self.now)?;
-            (self.hooks.removing)(&local.file);
-            put_away(&local.file, &body, &to)?;
-            self.touch(&local.file);
-            self.touch(&to);
-            Ok(true)
-        });
-        match moved {
+        match self.put_away(local) {
             Ok(true) => {
                 self.forget(key);
                 self.report.removed.push(local.file.clone());
@@ -901,9 +1003,51 @@ impl<T: Transport> Round<'_, T> {
                 self.work_left = true;
                 self.undoubt(key, |doubt| doubt.change = None);
             }
-            Err(e) => self.failed(&local.path, &e),
+            Err(Failed::One(e)) => self.failed(&local.path, &e),
+            Err(Failed::All(why)) => return Err(why),
         }
         Ok(())
+    }
+
+    /// 調べたときのままなら移して true。別のディスクなら、写し終えてから消す。リンクは、先の中身を写す。
+    fn put_away(&mut self, local: &Local) -> Result<bool, Failed> {
+        let Some(seen) = self.read_unchanged(local)? else { return Ok(false) };
+        let to = removed_path(&self.places.removed, &local.path, self.now)?;
+        if !fs::symlink_metadata(&local.file)?.is_symlink() {
+            between();
+            let _writing = writing_after_others();
+            self.check_root().map_err(Failed::All)?;
+            if !self.is_still(local, &seen)? {
+                return Ok(false);
+            }
+            (self.hooks.removing)(&local.file);
+            if fs::rename(&local.file, &to).is_ok() {
+                self.touch(&local.file);
+                self.touch(&to);
+                return Ok(true);
+            }
+        }
+        write_durably(&to, &seen.body)?;
+        let removed = self.remove_copied(local, &seen);
+        if !matches!(removed, Ok(true)) {
+            // 元のファイルが残っているので、写しは要らない
+            let _ = fs::remove_file(&to);
+        }
+        removed
+    }
+
+    /// `removed` に写した後の、元のファイルを消す。写した後に変わっていれば false。
+    fn remove_copied(&mut self, local: &Local, seen: &Seen) -> Result<bool, Failed> {
+        between();
+        let _writing = writing_after_others();
+        self.check_root().map_err(Failed::All)?;
+        if !self.is_still(local, seen)? {
+            return Ok(false);
+        }
+        (self.hooks.removing)(&local.file);
+        fs::remove_file(&local.file)?;
+        self.touch(&local.file);
+        Ok(true)
     }
 
     /// 1 つのファイルを端末に書けなかった。行は待たせておき、ほかのファイルを続ける。
@@ -1094,6 +1238,39 @@ pub(crate) fn stopped(failure: Failure) -> Stopped {
     }
 }
 
+/// 読んだ後、鍵を取る前。テストでは、ここで人がファイルを変える。
+fn between() {
+    #[cfg(test)]
+    gap::pass();
+}
+
+#[cfg(test)]
+mod gap {
+    use std::cell::RefCell;
+
+    type Act = Box<dyn FnMut()>;
+    thread_local! {
+        static ACT: RefCell<Option<Act>> = const { RefCell::new(None) };
+    }
+
+    /// このスレッドで `between` を通るたびに、`act` を呼ぶ。
+    pub fn set(act: Option<Act>) {
+        ACT.replace(act);
+    }
+
+    pub fn pass() {
+        let Some(mut act) = ACT.take() else { return };
+        act();
+        ACT.replace(Some(act));
+    }
+}
+
+/// 今作った控えが、まだあるか。画像は大きいので、大きさだけを見る。
+fn has_same(kept: &Path, body: &[u8], kind: Kind) -> bool {
+    fs::metadata(kept).is_ok_and(|meta| meta.len() == body.len() as u64)
+        && (kind == Kind::Image || fs::read(kept).is_ok_and(|now| now == body))
+}
+
 /// 今のファイルの様子。リンクなら、その先のもの。
 fn stamp_now(local: &Local) -> Option<Stamp> {
     fs::metadata(&local.file).ok().map(|meta| Stamp::new(&meta))
@@ -1132,10 +1309,11 @@ mod tests {
     use super::super::files::flushed;
     use super::super::{Method, Offline, Request, Response, start_over};
     use super::*;
+    use crate::store::is_writing;
     use std::cell::Cell;
     use std::io::Write as _;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, SystemTime};
     use tempfile::TempDir;
 
@@ -1242,7 +1420,7 @@ mod tests {
 
     /// 画面に伝えることは、捨てる。
     fn hooks(stop: &dyn Fn() -> bool) -> Hooks<'_> {
-        Hooks { stop, removing: &|_| {}, renamed: &|_, _| {} }
+        Hooks { stop, removing: &|_| {}, renamed: &|_, _| {}, copied: &|_| {} }
     }
 
     fn tree(folder: &Path) -> BTreeMap<String, String> {
@@ -1618,13 +1796,17 @@ mod tests {
         b.write("x/a.md", "from b");
         b.sync_all(&server);
         chmod(&["+a", "everyone deny delete_child"], &a.at("x"));
-        let set_readonly = |readonly| {
-            let mut access = fs::metadata(a.at("x/a.md")).unwrap().permissions();
+        let note = a.at("x/a.md");
+        let set_readonly = move |readonly| {
+            let mut access = fs::metadata(&note).unwrap().permissions();
             access.set_readonly(readonly);
-            fs::set_permissions(a.at("x/a.md"), access).unwrap();
+            fs::set_permissions(&note, access).unwrap();
         };
-        set_readonly(true);
+        let lock = set_readonly.clone();
+        // 控えを作った後で、置き換えられなくなった
+        gap::set(Some(Box::new(move || lock(true))));
         let report = a.sync(&server);
+        gap::set(None);
         chmod(&["-N"], &a.at("x"));
         set_readonly(false);
         assert!(matches!(report.stopped, Some(Stopped::Disk(_))), "{report:?}");
@@ -2500,17 +2682,36 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn does_not_write_into_an_empty_mount_point() {
-        let (server, a, b) = pair(&[("a.md", "one")]);
-        a.write("new.md", "new");
-        a.write("other.md", "other");
-        a.sync_all(&server);
-        let (folder, moved) = (b.places.folder.clone(), b.dir.path().join("moved"));
-        let unmount = move || {
-            fs::rename(&folder, &moved).unwrap();
-            fs::create_dir(&folder).unwrap();
-        };
-        let report = b.run(just_before(&server, Method::Get, "new.md", unmount), None);
-        assert_eq!((report.stopped, b.files()), (Some(Stopped::FolderMissing), map(&[])));
+        for (is_late, is_deleted) in [(false, false), (true, false), (true, true)] {
+            let (server, a, b) = pair(&[("a.md", "one")]);
+            if is_deleted {
+                a.delete("a.md");
+            } else {
+                a.write("a.md", "two");
+            }
+            a.write("new.md", "new");
+            a.write("other.md", "other");
+            a.sync_all(&server);
+            let (folder, moved) = (b.places.folder.clone(), b.dir.path().join("moved"));
+            let unmount = move || {
+                if !moved.exists() {
+                    fs::rename(&folder, &moved).unwrap();
+                    fs::create_dir(&folder).unwrap();
+                    // 同じ中身のファイルがあっても、別のフォルダ
+                    fs::write(folder.join("a.md"), "one").unwrap();
+                }
+            };
+            let report = if is_late {
+                gap::set(Some(Box::new(unmount)));
+                b.run(server.clone(), None)
+            } else {
+                b.run(just_before(&server, Method::Get, "new.md", unmount), None)
+            };
+            gap::set(None);
+            assert_eq!(report.stopped, Some(Stopped::FolderMissing));
+            assert_eq!(b.files(), map(&[("a.md", "one")]), "{is_late} {is_deleted}");
+            assert_eq!(b.removed().len(), 0);
+        }
     }
 
     #[cfg(unix)]
@@ -3341,6 +3542,7 @@ mod tests {
                     fs::create_dir_all(new.parent().unwrap()).unwrap();
                     // 元の場所からは消した。新しい場所のほうを、ほかの端末が消すこともある
                     for mark in marks(&read(from)) {
+                        self.ever_dropped.insert(mark.into());
                         let devices = self.dropped.entry(mark.into()).or_default();
                         devices.entry(name).or_insert((0, true, "".into())).0 = self.steps.len();
                     }
@@ -3440,6 +3642,9 @@ mod tests {
         }
     }
 
+    /// ここからの種では、読んで確かめてから書くまでの間にも、人がファイルを変える。
+    const GAPS: u64 = 1_000_000;
+
     /// 種 `seed` の手順を行い、すべての端末が同じになり、書いた文章が残っていることを確かめる。
     fn agree(seed: u64) {
         let person = Person {
@@ -3467,6 +3672,7 @@ mod tests {
         let roll = |sides| person_now().dice.roll(sides);
         let log = |step: String| person_now().steps.push(step);
         let clock = Cell::new(NOW);
+        let person_for_gap = person.clone();
         // `limit` 回聞かれたところでやめる。`kills` なら、アプリが終わる。終わったら None
         let sync_one = |name: usize, odds: usize, limit: usize, kills: bool| {
             let device = &devices[name];
@@ -3493,7 +3699,22 @@ mod tests {
                 let run = || {
                     sync(&device.places, &remote, "競合", "daily", answer.clone(), clock.get(), &hooks(&stop))
                 };
-                let report = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+                if seed >= GAPS && odds > 0 {
+                    let (person, folder) = (person_for_gap.clone(), device.places.folder.clone());
+                    gap::set(Some(Box::new(move || {
+                        let mut person = person.lock().unwrap_or_else(PoisonError::into_inner);
+                        if person.dice.one_in(3) {
+                            let count = person.touched.len().max(1);
+                            let which = person.dice.roll(count);
+                            let path = person.touched.get(which).cloned().unwrap_or("a.md".into());
+                            person.steps.push(format!("    書く直前 {path}"));
+                            person.act_on(name, &folder, &path);
+                        }
+                    })));
+                }
+                let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+                gap::set(None);
+                let report = match finished {
                     Ok(report) => report,
                     Err(cause) => match cause.downcast_ref::<&str>() {
                         Some(end) if end.ends_with("終わる") => {
@@ -3634,7 +3855,7 @@ mod tests {
         // `removed` へ移さずに消す、印を付ける前に送る、遅れて届いた文章で置き換える、
         // 調べたときの中身を覚える、途中まで書いたものを忘れる、
         // 済んだ印を消さない
-        agree_on_all((0..70).chain([99, 607, 1277, 112, 369, 760, 2439, 6267, 343]));
+        agree_on_all((0..70).chain([99, 607, 1277, 112, 369, 760, 2439, 6267, 343]).chain(GAPS..GAPS + 30));
     }
 
     /// 種を増やして、手元で確かめる。`MEMORIS_SYNC_SEEDS=1000..6000`。
@@ -3646,6 +3867,95 @@ mod tests {
         agree_on_all(from.parse().unwrap()..to.parse().unwrap());
     }
 
+    /// 読んで確かめてから、名前を変えるまでの間の変更も、上書きしたり外したりしない。
+    #[test]
+    fn a_change_just_before_writing_is_kept() {
+        // 前の中身、手元の中身、ほかの端末の中身。空ならファイルがない
+        let ways = [("a", "a", "b"), ("a", "mine", "b"), ("a", "a", ""), ("", "", "b"), ("a", "mine!", "b")];
+        for kind in ["a.md", "a.png"] {
+            for (before, ours, theirs) in ways {
+                let (server, a, b) = pair(&[("x.md", "x")]);
+                let set = |device: &Device, text: &str| match text {
+                    "" => drop(fs::remove_file(device.at(kind))),
+                    text => {
+                        device.write(kind, text);
+                        make_old(&device.at(kind), 0);
+                    }
+                };
+                for device in [&a, &b] {
+                    set(device, before);
+                    device.sync_all(&server);
+                }
+                set(&a, theirs);
+                a.sync_all(&server);
+                set(&b, ours);
+                // 長さは同じで、更新日時も前のまま
+                let edited = "E".repeat(ours.len().max(1));
+                let (file, text) = (b.at(kind), edited.clone());
+                let mut is_first = true;
+                gap::set(Some(Box::new(move || {
+                    if std::mem::take(&mut is_first) {
+                        fs::write(&file, &text).unwrap();
+                        make_old(&file, 0);
+                    }
+                })));
+                let report = b.sync(&server);
+                gap::set(None);
+                let what = format!("{kind} {before} {ours} {theirs}");
+                assert_eq!((report.stopped, report.work_left), (None, true), "{what}");
+                let mut files = b.files();
+                assert_eq!(files.remove(kind), Some(edited.clone()), "{what}");
+                // 控えは、変える前の中身の最後の 1 つなので残る
+                let copies = if ours.starts_with("mine") { vec![ours.to_owned()] } else { vec![] };
+                assert_eq!(files.remove("x.md").as_deref(), Some("x"));
+                assert_eq!(files.into_values().collect::<Vec<_>>(), copies, "{what}");
+                assert_eq!((report.conflicts.len(), b.removed().len()), (copies.len(), 0), "{what}");
+                b.sync_all(&server);
+                assert!(b.files().values().any(|text| *text == edited), "{what}");
+                assert!(b.files().values().any(|text| text == theirs) || theirs.is_empty(), "{what}");
+            }
+        }
+    }
+
+    /// 別のディスクへ写す間の変更も、消さない。リンクは、いつも写してから消す。
+    #[cfg(unix)]
+    #[test]
+    fn a_change_while_copying_to_removed_is_kept() {
+        let (server, a, b) = pair(&[("real.md", "one"), ("link.md", "one")]);
+        b.delete("link.md");
+        std::os::unix::fs::symlink("real.md", b.at("link.md")).unwrap();
+        a.delete("link.md");
+        a.sync_all(&server);
+        let file = b.at("real.md");
+        gap::set(Some(Box::new(move || fs::write(&file, "two").unwrap())));
+        let report = b.sync(&server);
+        gap::set(None);
+        assert!(report.work_left && report.removed.is_empty());
+        assert_eq!((b.read("link.md"), b.removed().len()), (Some("two".into()), 0));
+    }
+
+    /// 置き換える直前に控えを消されたら、置き換えない。手元の内容の、最後の 1 つになっている。
+    #[test]
+    fn a_copy_that_is_gone_stops_the_replacement() {
+        for text in ["", "copy"] {
+            let (server, a, b) = pair(&[("a.md", "one")]);
+            a.write("a.md", "from a");
+            a.sync_all(&server);
+            b.write("a.md", "from b");
+            let copy = b.at(COPY);
+            gap::set(Some(Box::new(move || match text {
+                "" => fs::remove_file(&copy).unwrap(),
+                text => fs::write(&copy, text).unwrap(),
+            })));
+            let report = b.sync(&server);
+            gap::set(None);
+            assert_eq!((report.work_left, b.read("a.md")), (true, Some("from b".into())));
+            b.sync_all(&server);
+            assert!(b.files().values().any(|text| text == "from b"));
+            assert_eq!(b.read("a.md"), Some("from a".into()));
+        }
+    }
+
     /// 画面は、消えたと気づく前に、同期が外すと知っていなければならない。
     #[test]
     fn says_what_it_removes_before_it_does() {
@@ -3654,7 +3964,7 @@ mod tests {
         a.sync_all(&server);
         let told = Mutex::new(Vec::new());
         let removing = |file: &Path| {
-            let is_locked = WRITES.try_lock().is_err();
+            let is_locked = is_writing();
             told.lock().unwrap().push((file.to_owned(), file.exists(), is_locked));
         };
         let hooks = Hooks { removing: &removing, ..hooks(&|| false) };
