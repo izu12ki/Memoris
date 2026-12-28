@@ -1,10 +1,11 @@
 //! `config.toml`。設定の画面から書き換える。手で書いたコメントは残す。
 use super::document::replace;
+use crate::sync::clean_url;
 use std::io::{self, ErrorKind};
 use std::ops::RangeInclusive;
 use std::path::{Component, Path, PathBuf};
 use std::{env, fs};
-use toml_edit::{DocumentMut, Value};
+use toml_edit::{DocumentMut, Item, TableLike, Value};
 
 /// 明暗。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -57,6 +58,8 @@ pub struct Config {
     pub indent_width: u8,
     /// ほかのアプリを使っていても、手前に表示する。
     pub float_on_top: bool,
+    /// 同期するサーバーの住所。`[sync]` の `url`。鍵はここに書かない。
+    pub sync_url: Option<String>,
 }
 
 impl Default for Config {
@@ -78,6 +81,7 @@ impl Default for Config {
             indent_with_tabs: true,
             indent_width: 4,
             float_on_top: false,
+            sync_url: None,
         }
     }
 }
@@ -132,6 +136,7 @@ impl Config {
             indent_with_tabs: on("indent_with_tabs", default.indent_with_tabs)?,
             indent_width: number("indent_width", default.indent_width, INDENT_WIDTHS)?,
             float_on_top: on("float_on_top", default.float_on_top)?,
+            sync_url: sync_url(&doc)?,
         };
         let inside = |c| matches!(c, Component::Normal(_) | Component::CurDir);
         if !Path::new(&config.daily).components().all(inside) {
@@ -141,7 +146,7 @@ impl Config {
     }
 
     /// 画面で変えられる設定。None は、書かずに既定に任せるもの。
-    fn entries(&self) -> [(&'static str, Option<Value>); 14] {
+    fn entries(&self) -> [(&'static str, Option<Value>); 15] {
         let text = |v: &Option<String>| v.as_ref().map(Value::from);
         [
             ("language", text(&self.language)),
@@ -158,6 +163,7 @@ impl Config {
             ("indent_with_tabs", Some(self.indent_with_tabs.into())),
             ("indent_width", Some(i64::from(self.indent_width).into())),
             ("float_on_top", Some(self.float_on_top.into())),
+            (SYNC_URL, text(&self.sync_url)),
         ]
     }
 
@@ -176,6 +182,61 @@ impl Config {
     }
 }
 
+/// `[sync]` の `url` を指す名前。
+const SYNC_URL: &str = "sync.url";
+
+fn sync_url(doc: &DocumentMut) -> Result<Option<String>, String> {
+    let Some(sync) = doc.get("sync") else { return Ok(None) };
+    let sync = sync.as_table_like().ok_or("sync must be a section: [sync]")?;
+    let Some(url) = sync.get("url") else { return Ok(None) };
+    let url = url.as_str().ok_or("sync.url must be text in quotes")?;
+    if url.trim().is_empty() {
+        return Ok(None);
+    }
+    clean_url(url).map(Some).map_err(|_| "sync.url must be an https:// address".into())
+}
+
+/// `[sync]` の中のほかの項目とコメントは残す。何もなくなった `[sync]` は消す。
+fn write_sync_url(doc: &mut DocumentMut, value: Option<Value>) -> io::Result<()> {
+    let sync = doc.entry("sync").or_insert_with(toml_edit::table);
+    let sync = sync.as_table_like_mut().ok_or(ErrorKind::InvalidData)?;
+    match value {
+        Some(value) => set(sync, "url", value),
+        None => {
+            sync.remove("url");
+            if sync.is_empty() {
+                remove_sync(doc);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 見出しの上に書いたコメントは、ファイルの終わりに移して残す。
+fn remove_sync(doc: &mut DocumentMut) {
+    let Some(Item::Table(table)) = doc.remove("sync") else { return };
+    let above = table.decor().prefix().and_then(|p| p.as_str()).unwrap_or_default();
+    if above.contains('#') {
+        let rest = doc.trailing().as_str().unwrap_or_default();
+        doc.set_trailing(format!("{above}{rest}"));
+    }
+}
+
+/// 値を置き換える。行の前と後ろのコメントは残す。
+fn set(table: &mut dyn TableLike, key: &str, mut value: Value) {
+    match table.get_mut(key) {
+        Some(item) => {
+            if let Some(old) = item.as_value() {
+                *value.decor_mut() = old.decor().clone();
+            }
+            *item = Item::Value(value);
+        }
+        None => {
+            table.insert(key, Item::Value(value));
+        }
+    }
+}
+
 /// 値だけを置き換える。None なら消す。読めない設定ファイルは上書きしない。
 fn write(file: &Path, entries: impl IntoIterator<Item = (&'static str, Option<Value>)>) -> io::Result<()> {
     let text = match fs::read_to_string(file) {
@@ -184,15 +245,16 @@ fn write(file: &Path, entries: impl IntoIterator<Item = (&'static str, Option<Va
     };
     let mut doc: DocumentMut = text.parse().map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
     for (key, value) in entries {
-        let Some(mut value) = value else {
-            doc.remove(key);
+        if key == SYNC_URL {
+            write_sync_url(&mut doc, value)?;
             continue;
-        };
-        // 行の後ろのコメントを残す。
-        if let Some(old) = doc.get(key).and_then(|v| v.as_value()) {
-            *value.decor_mut() = old.decor().clone();
         }
-        doc[key] = toml_edit::Item::Value(value);
+        match value {
+            Some(value) => set(doc.as_table_mut(), key, value),
+            None => {
+                doc.remove(key);
+            }
+        }
     }
     fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
     replace(file, doc.to_string().as_bytes())
@@ -343,6 +405,105 @@ mod tests {
         carry_over(old, new.clone());
         assert_eq!(fs::read_to_string(new.join("pinned.txt")).unwrap(), "", "上書きしない");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "途中のフォルダを残さない");
+    }
+
+    /// `[sync]` の書き方が違っても読める。住所は整えて使う。
+    #[test]
+    fn the_sync_address_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        for text in [
+            "[sync]\nurl = \"https://memo.me.workers.dev\"\n",
+            "sync = { url = \"https://memo.me.workers.dev\" }\n",
+            "sync.url = \"https://memo.me.workers.dev\"\n",
+            "[sync]\nurl = \"Memo.me.workers.dev/\"\n",
+        ] {
+            fs::write(&file, text).unwrap();
+            let url = Config::load(&file).unwrap().sync_url;
+            assert_eq!(url.as_deref(), Some("https://memo.me.workers.dev"), "{text}");
+        }
+        for text in ["", "[sync]\n", "[sync]\nurl = \"\"\n"] {
+            fs::write(&file, text).unwrap();
+            assert_eq!(Config::load(&file).unwrap().sync_url, None, "{text}");
+        }
+        for text in [
+            "[sync]\nurl = 3\n",
+            "[sync]\nurl = \"http://memo.me.workers.dev\"\n",
+            "[sync]\nurl = \"メモ\"\n",
+            "sync = \"https://memo.me.workers.dev\"\n",
+            "[[sync]]\n",
+        ] {
+            fs::write(&file, text).unwrap();
+            assert!(Config::load(&file).unwrap_err().contains("sync"), "{text}");
+        }
+    }
+
+    /// `file` の住所を書き換えて、書いた中身を返す。
+    fn set_sync_url(file: &Path, url: Option<&str>) -> String {
+        let old = Config::load(file).unwrap();
+        let new = Config { sync_url: url.map(str::to_owned), ..old.clone() };
+        new.save_changes(&old, file).unwrap();
+        assert_eq!(Config::load(file).unwrap(), new);
+        fs::read_to_string(file).unwrap()
+    }
+
+    #[test]
+    fn a_commented_sync_section_survives_other_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let section = "# 同期\n[sync] # 自分の\n# 住所\nurl = \"https://a.example.com\" # 家\nmine = 1\n";
+        fs::write(&file, format!("font_size = 14\n\n{section}")).unwrap();
+        let old = Config::load(&file).unwrap();
+        Config { font_size: 20, spellcheck: false, ..old.clone() }.save_changes(&old, &file).unwrap();
+        Config::set_folder(&file, Path::new("/n")).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.ends_with(&format!("\n\n{section}")), "{text}");
+        let text = set_sync_url(&file, Some("https://b.example.com"));
+        assert!(text.ends_with(&section.replace("//a.", "//b.")), "{text}");
+    }
+
+    #[test]
+    fn the_sync_address_is_added_and_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        fs::write(&file, "font_size = 14\n").unwrap();
+        let text = set_sync_url(&file, Some("https://a.example.com"));
+        assert_eq!(text, "font_size = 14\n\n[sync]\nurl = \"https://a.example.com\"\n");
+        assert_eq!(set_sync_url(&file, None), "font_size = 14\n");
+
+        // 見出しの上のコメントは、区切りがなくなっても残す
+        fs::write(&file, "# 自分用\n\n[sync]\nurl = \"https://a.example.com\"\n").unwrap();
+        let text = set_sync_url(&file, None);
+        assert!(text.contains("# 自分用") && !text.contains("sync"), "{text}");
+
+        // 手で足したほかの項目があれば、区切りは残す
+        fs::write(&file, "[sync]\nurl = \"https://a.example.com\"\n# 私の\nmine = 1\n").unwrap();
+        assert_eq!(set_sync_url(&file, None), "[sync]\n# 私の\nmine = 1\n");
+    }
+
+    /// 1 行の書き方でも、書いた後に読める。ほかの項目は残る。
+    #[test]
+    fn inline_and_dotted_sync_addresses_stay_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        for (text, others) in [
+            ("sync = { url = \"https://a.example.com\" }\n", false),
+            ("sync = { url = \"https://a.example.com\", mine = 1 }\n", true),
+            ("sync = { mine = 1 }\n", true),
+            ("sync = {}\n", false),
+            ("sync.url = \"https://a.example.com\"\n", false),
+            ("sync.url = \"https://a.example.com\"\nsync.mine = 1\nfont_size = 14\n", true),
+            ("sync.mine = 1\n", true),
+            ("[sync.mine]\nx = 1\n", true),
+        ] {
+            fs::write(&file, text).unwrap();
+            let written = set_sync_url(&file, Some("https://b.example.com"));
+            assert_eq!(written.contains("mine"), others, "{text} → {written}");
+            let removed = set_sync_url(&file, None);
+            assert!(!removed.contains("url"), "{text} → {removed}");
+            assert_eq!(removed.contains("mine"), others, "{text} → {removed}");
+            assert_eq!(removed.contains("sync"), others, "{text} → {removed}");
+        }
     }
 
     #[test]
