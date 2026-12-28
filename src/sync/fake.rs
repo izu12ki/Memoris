@@ -30,8 +30,10 @@ struct State {
     fail: usize,
     lose: usize,
     hold: usize,
-    /// まだ途中にある要求。
-    held: Vec<Request>,
+    /// 止める要求を送る端末。
+    holder: usize,
+    /// まだ途中にある要求と、送った端末。
+    held: Vec<(usize, Request)>,
     seq: u64,
     /// 鍵は、パスの `key`。
     files: HashMap<String, File>,
@@ -59,22 +61,23 @@ impl FakeServer {
         self.state().lose = n;
     }
 
-    /// 次の `n` 件の要求を途中で止め、答えは届かなかったことにする。
-    pub fn hold_next(&self, n: usize) {
-        self.state().hold = n;
+    /// 端末 `from` が送る次の `n` 件の要求を途中で止め、答えは届かなかったことにする。
+    pub fn hold_next(&self, n: usize, from: usize) {
+        let mut state = self.state();
+        (state.hold, state.holder) = (n, from);
     }
 
     /// 止めておいた要求を、今になって行う。
     pub fn deliver_late(&self) {
         let mut state = self.state();
-        for request in std::mem::take(&mut state.held) {
+        for (_, request) in std::mem::take(&mut state.held) {
             state.answer(&request);
         }
     }
 
-    /// 止めておいた要求を、もう届かないことにする。
-    pub fn drop_held(&self) {
-        self.state().held.clear();
+    /// `from` が true を返す端末の、止めておいた要求を、もう届かないことにする。
+    pub fn drop_held(&self, from: impl Fn(usize) -> bool) {
+        self.state().held.retain(|(name, _)| !from(*name));
     }
 
     /// 消した印も入れた、すべての行。`seq` の順。
@@ -104,7 +107,8 @@ impl Transport for FakeServer {
                 state.hold -= 1;
                 let Request { method, target, headers, body } = request;
                 let (target, headers, body) = (target.clone(), headers.clone(), body.clone());
-                state.held.push(Request { method: *method, target, headers, body });
+                let from = state.holder;
+                state.held.push((from, Request { method: *method, target, headers, body }));
                 return Err(Offline);
             }
             let reply = state.answer(request);
