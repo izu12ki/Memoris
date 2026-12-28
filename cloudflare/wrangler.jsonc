@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "memoris-sync",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-28",
+  "durable_objects": {
+    "bindings": [{ "name": "NOTES", "class_name": "Notes" }]
+  },
+  "exports": {
+    "Notes": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "r2_buckets": [{ "binding": "IMAGES", "bucket_name": "memoris-images" }]
+}

@@ -1,0 +1,111 @@
+import { kindOf, normalizePath } from "./path";
+import { MAX_NOTE_BYTES, Notes, type Usage, type Written } from "./store";
+
+export { Notes };
+
+const MIN_KEY_CHARS = 32;
+
+const STATUS = {
+  "bad-path": 400,
+  "bad-hash": 400,
+  "not-found": 404,
+  stale: 409,
+  "name-taken": 409,
+  "too-large": 413,
+  "not-ready": 501,
+  full: 507,
+  unauthorized: 401,
+  misconfigured: 500,
+} as const;
+
+function reply(body: BodyInit, usage: Usage | null, init: ResponseInit = {}): Response {
+  const headers = new Headers(init.headers);
+  headers.set("Memoris-Api", "1");
+  if (usage) headers.set("Memoris-Usage", usage);
+  return new Response(body, { ...init, headers });
+}
+
+const json = (value: unknown, usage: Usage | null, status = 200) =>
+  reply(JSON.stringify(value), usage, { status, headers: { "Content-Type": "application/json" } });
+
+const failure = (error: keyof typeof STATUS, usage: Usage | null, row?: unknown) =>
+  json({ error, row }, usage, STATUS[error]);
+
+const written = (result: Written) =>
+  "error" in result ? failure(result.error, result.usage, result.row) : json(result.row, result.usage);
+
+const sha256 = (data: BufferSource) => crypto.subtle.digest("SHA-256", data);
+
+const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+// 長さの違いも漏れないように、SHA-256 どうしを一定時間で比べる
+async function authorized(header: string | null, key: string): Promise<boolean> {
+  const encoder = new TextEncoder();
+  const [given, expected] = await Promise.all(
+    [header ?? "", `Bearer ${key}`].map((value) => sha256(encoder.encode(value))),
+  );
+  return crypto.subtle.timingSafeEqual(given, expected);
+}
+
+function filePath(encoded: string): string | null {
+  try {
+    const parts = encoded.split("/").map(decodeURIComponent);
+    // %2F で区切りを作らせない
+    return parts.some((part) => part.includes("/")) ? null : normalizePath(parts.join("/"));
+  } catch {
+    return null;
+  }
+}
+
+export default {
+  async fetch(request: Request, env: Cloudflare.Env): Promise<Response> {
+    if ((env.MEMORIS_KEY?.length ?? 0) < MIN_KEY_CHARS) return failure("misconfigured", null);
+    if (!(await authorized(request.headers.get("Authorization"), env.MEMORIS_KEY))) return failure("unauthorized", null);
+
+    const notes = env.NOTES.get(env.NOTES.idFromName("notes"));
+    const url = new URL(request.url);
+    const route = `${request.method} ${url.pathname}`;
+
+    if (route === "GET /v1/status") {
+      const { server, usage } = await notes.status();
+      return json({ server, api: 1 }, usage);
+    }
+    if (route === "GET /v1/changes") {
+      const { usage, ...page } = await notes.changes(Number(url.searchParams.get("since")) || 0);
+      return json(page, usage);
+    }
+
+    const encoded = /^\/v1\/files\/(.*)$/.exec(url.pathname)?.[1];
+    if (encoded === undefined || !["GET", "PUT", "DELETE"].includes(request.method))
+      return failure("not-found", await notes.usage());
+    const path = filePath(encoded);
+    const kind = path === null ? null : kindOf(path);
+    if (path === null || kind === null) return failure("bad-path", await notes.usage());
+
+    if (request.method === "GET") {
+      const { file, usage } = await notes.read(path, url.searchParams.get("deleted") === "1");
+      if (!file) return failure("not-found", usage);
+      return reply(file.body, usage, {
+        headers: {
+          // 今はメモだけを返す
+          "Content-Type": "text/markdown; charset=utf-8",
+          "Memoris-Seq": String(file.seq),
+          "Memoris-Hash": file.hash,
+        },
+      });
+    }
+
+    // base がない、数でないときは、どの seq とも合わない値にする
+    const base = Number(request.headers.get("Memoris-Base") || -1);
+    if (request.method === "DELETE") return written(await notes.remove(path, base));
+
+    if (kind === "image") return failure("not-ready", await notes.usage());
+    // 大きすぎるものは、読む前に断る
+    if (Number(request.headers.get("Content-Length")) > MAX_NOTE_BYTES) return failure("too-large", await notes.usage());
+    const body = await request.arrayBuffer();
+    if (body.byteLength > MAX_NOTE_BYTES) return failure("too-large", await notes.usage());
+    const hash = hex(await sha256(body));
+    if (request.headers.get("Memoris-Hash") !== hash) return failure("bad-hash", await notes.usage());
+    return written(await notes.put(path, kind, hash, base, body));
+  },
+} satisfies ExportedHandler<Cloudflare.Env>;
