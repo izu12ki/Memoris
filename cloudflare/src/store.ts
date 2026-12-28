@@ -112,6 +112,18 @@ export class Notes extends DurableObject<Cloudflare.Env> {
       CREATE INDEX IF NOT EXISTS files_hash ON files (hash);
       CREATE INDEX IF NOT EXISTS deleted_hash ON deleted (hash);
       CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value NOT NULL);
+      -- 画像の合計。無料プランは読む行の数に上限があるので、要求のたびに数えない。
+      -- blobs の変更と同じ処理の中で、トリガーが合わせる（取り消しや失敗でもずれない）
+      INSERT OR IGNORE INTO meta (name, value) VALUES ('image_bytes', 0);
+      CREATE TRIGGER IF NOT EXISTS blobs_added AFTER INSERT ON blobs BEGIN
+        UPDATE meta SET value = value + NEW.size WHERE name = 'image_bytes';
+      END;
+      CREATE TRIGGER IF NOT EXISTS blobs_resized AFTER UPDATE OF size ON blobs BEGIN
+        UPDATE meta SET value = value + NEW.size - OLD.size WHERE name = 'image_bytes';
+      END;
+      CREATE TRIGGER IF NOT EXISTS blobs_removed AFTER DELETE ON blobs BEGIN
+        UPDATE meta SET value = value - OLD.size WHERE name = 'image_bytes';
+      END;
     `);
     this.server = this.meta("server") ?? this.setMeta("server", crypto.randomUUID());
   }
@@ -268,7 +280,11 @@ export class Notes extends DurableObject<Cloudflare.Env> {
         this.deleting = null;
       }
     }
-    await this.schedule();
+    // 消した中身か、使っていない画像が残っていれば、次の回を入れる。全部を読むので、ここでだけ調べる
+    const pending = this.sql
+      .exec(`SELECT 1 WHERE EXISTS (SELECT 1 FROM deleted) OR EXISTS (${UNUSED_BLOBS})`, Number.MAX_SAFE_INTEGER)
+      .toArray();
+    if (pending.length > 0) await this.schedule();
   }
 
   /** R2 で消せたものだけ、行も消す。失敗したら残して、次の回にやり直す */
@@ -285,12 +301,12 @@ export class Notes extends DurableObject<Cloudflare.Env> {
     }
   }
 
-  /** 片付けるものがあって、alarm がなければ、次の回を入れる */
+  /**
+   * alarm がなければ、次の回を入れる。要求のたびに呼ぶので、表は読まない。
+   * 片付けるものがなかったときは、その回で終わる
+   */
   private async schedule(): Promise<void> {
-    const pending = this.sql
-      .exec(`SELECT 1 WHERE EXISTS (SELECT 1 FROM deleted) OR EXISTS (${UNUSED_BLOBS})`, Number.MAX_SAFE_INTEGER)
-      .toArray();
-    if (pending.length === 0 || (await this.ctx.storage.getAlarm()) !== null) return;
+    if ((await this.ctx.storage.getAlarm()) !== null) return;
     await this.ctx.storage.setAlarm(Date.now() + CLEANUP_EVERY_DAYS * DAY_MS);
   }
 
@@ -341,7 +357,7 @@ export class Notes extends DurableObject<Cloudflare.Env> {
   }
 
   private imageBytes(): number {
-    return this.sql.exec<{ total: number }>("SELECT COALESCE(SUM(size), 0) AS total FROM blobs").one().total;
+    return this.meta<number>("image_bytes")!;
   }
 
   private find(path: string): Stored | undefined {
