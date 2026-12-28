@@ -12,7 +12,7 @@ pub mod record;
 pub mod remote;
 pub mod scan;
 
-pub use account::{Account, BadUrl, clean_url, forget_key, load_key, new_key, save_key};
+pub use account::{Account, BadUrl, clean_url, forget_key, load_key, new_key, save_key, use_system_store};
 pub use curl::Curl;
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
 pub use engine::{Answer, Places, Report, Stopped, sync};

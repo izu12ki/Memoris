@@ -86,6 +86,8 @@ fn families(state: &State) -> (&'static str, &'static str) {
 
 /// 設定を読み、窓を出すだけになったアプリ。`scripts/measure-use` も使う。
 pub fn start() -> App<State> {
+    // 本物の保管場所は、アプリを起動したときだけ使う。
+    crate::sync::use_system_store();
     let languages = rune::system_languages();
     let state = settings::with_updates(State::start(config_dir(), &languages));
     // 伝えないと、かなのない行の漢字が中国語の字形になる。

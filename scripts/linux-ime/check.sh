@@ -2,7 +2,7 @@
 # コンテナの中で、本物の Mozc を使って日本語を入力する。引数: fcitx | ibus | wayland
 set -u
 KIND=$1; T=$(mktemp -d); NOTE=$T/notes/t.md; OUT=${OUT:-/tmp/out}
-export LANG=ja_JP.UTF-8 MEMORIS_CONFIG_DIR=$T/cfg XDG_RUNTIME_DIR=$T/run
+export LANG=ja_JP.UTF-8 MEMORIS_CONFIG_DIR=$T/cfg RUNE_CREDENTIALS=memory XDG_RUNTIME_DIR=$T/run
 mkdir -p "$T/cfg" "$T/notes" "$XDG_RUNTIME_DIR" "$OUT"; chmod 700 "$XDG_RUNTIME_DIR"
 printf 'A\n' > "$NOTE"
 printf 'folder = "%s"\n' "$T/notes" > "$T/cfg/config.toml"
