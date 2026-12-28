@@ -2,10 +2,10 @@
 //! いつ同期するかは画面の側の `Timing` が決め、通信とファイルと鍵は、1 つのスレッドが頼まれた順に扱う。
 //! スレッドがあるのは、つないでいる間だけ。
 use super::state::{Notice, State, now};
-use crate::store::{Config, link_target, writing};
+use crate::store::{Config, link_target, read_paths, write_paths, writing};
 use crate::sync::{
     self, Account, Answer, Cancel, Curl, Hooks, Kind, Places, Remote, Report, Stopped, Transport, Usage,
-    start_over, stopped,
+    is_inside, start_over, stopped,
 };
 use jiff::civil::DateTime;
 use rune::{QuitCleanup, Waker};
@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -27,6 +27,8 @@ const EVERY: f64 = 60.0;
 /// うまくいかなかった後に待つ秒数。失敗が続けば、倍にしていく。
 const RETRY: f64 = 5.0;
 const LONGEST_RETRY: f64 = 300.0;
+/// 窓を離れてから、この時間のうちに別の窓に移れば、アプリから離れたとはみなさない。
+const MOVING: Duration = Duration::from_secs(1);
 /// 終了するときに、同期が済むのを待つ時間の全体。
 pub(super) const LAST_CHANCE: Duration = Duration::from_secs(2);
 /// そのうち、curl を終わらせて片付けるための時間。
@@ -43,6 +45,8 @@ pub enum Phase {
     /// 次の同期を待っている。
     Ready,
     Syncing,
+    /// 同期のスレッドが、途中で終わってしまった。間をあけて、新しいスレッドで試す。
+    Broken,
     /// 鍵を読めない。読むたびに OS が許可を求めることがあるので、`sync_now` まで試さない。
     NoKey(KeyProblem),
     Stopped(Stopped),
@@ -56,6 +60,10 @@ pub enum NotConnected {
     Key(KeyProblem),
     /// 設定フォルダに書けない。
     Settings(String),
+    /// 設定フォルダが、メモのフォルダの中にある。
+    SettingsInside,
+    /// 確かめている途中で、同期のスレッドが終わってしまった。
+    Broken,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -137,8 +145,8 @@ pub struct Syncing {
     /// 使っている接続先。鍵を読んだ後だけある。
     account: Option<Account>,
     link: Option<Link>,
-    /// スレッドの答えを待っている。
-    is_busy: bool,
+    /// スレッドの答えを待っていること。
+    doing: Option<Doing>,
     /// つなぐか、やめるたびに増やす。前に頼んだことの答えを見分ける。
     turn: u64,
     timing: Timing,
@@ -147,7 +155,20 @@ pub struct Syncing {
     /// 次の 1 回にだけ使う。
     answer: Option<Answer>,
     fates: Fates,
+    /// `ManyGone` の問いを、画面に出しているか。
+    asks: bool,
+    /// まだ知らせていない控え。
+    copies: Vec<PathBuf>,
     waker: Option<Waker>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Doing {
+    Sync,
+    Connect,
+    Forget,
+    /// アプリを終えるので、もう何も始めない。
+    Quit,
 }
 
 impl Syncing {
@@ -157,7 +178,15 @@ impl Syncing {
 
     /// 裏で、同期か、つなぐことか、鍵を消すことをしている。
     pub fn is_busy(&self) -> bool {
-        self.is_busy
+        self.doing.is_some()
+    }
+
+    /// たくさんなくなったことを尋ねているなら、その数。
+    pub fn question(&self) -> Option<usize> {
+        match self.phase {
+            Phase::Stopped(Stopped::ManyGone(count)) if self.asks => Some(count),
+            _ => None,
+        }
     }
 
     /// 同期のためのスレッドがあるか。
@@ -175,12 +204,12 @@ impl Syncing {
     }
 
     /// 前に頼んだことをやめ、新しく頼み直せるようにする。
-    fn turn_over(&mut self) {
+    fn turn_over(&mut self, clock: f64) {
         if let Some(link) = &mut self.link {
             std::mem::take(&mut link.cancel).cancel();
         }
         self.turn += 1;
-        self.timing.interrupted();
+        self.timing.interrupted(clock);
     }
 
     /// 前のサーバーのことを忘れる。
@@ -188,31 +217,41 @@ impl Syncing {
         (self.usage, self.last, self.account, self.answer) = (None, None, None, None);
         self.skipped.clear();
         self.gone.clear();
-        self.timing = Timing { in_front: self.timing.in_front, soon: None, ..Timing::default() };
+        self.timing =
+            Timing { front: self.timing.front, left: self.timing.left, soon: None, ..Timing::default() };
     }
 
     fn order(&mut self, config_dir: &Path, job: Job) {
-        let link = self.link.get_or_insert_with(|| {
-            let worker = Worker {
-                outside: self.outside.clone(),
-                config_dir: config_dir.to_owned(),
-                key: None,
-                fates: self.fates.clone(),
-            };
-            Link::new(worker, self.waker.clone())
+        self.doing = Some(match &job {
+            Job::Sync(_) => Doing::Sync,
+            Job::Connect { .. } => Doing::Connect,
+            Job::Forget => Doing::Forget,
         });
+        let link =
+            self.link.get_or_insert_with(|| Link::new(config_dir, &self.outside, &self.fates, &self.waker));
         let order = Order { turn: self.turn, cancel: link.cancel.clone(), job };
-        if let Some(orders) = &link.orders {
-            // スレッドは、`link` を捨てるまで終わらない
-            let _ = orders.send(order);
-        }
-        self.is_busy = true;
+        let Err(order) = link.send(order) else { return };
+        // スレッドが終わってしまっていた
+        let link = Link::new(config_dir, &self.outside, &self.fates, &self.waker);
+        let sent = link.send(Order { cancel: link.cancel.clone(), ..*order });
+        debug_assert!(sent.is_ok(), "始めたばかりのスレッドは、頼みを待っている");
+        self.link = Some(link);
     }
+}
+
+/// アプリの窓。どれかが前にあれば、使っている。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Window {
+    Main,
+    Settings,
 }
 
 /// いつ同期するか。時刻は `State::tick` の秒数。
 struct Timing {
-    in_front: bool,
+    /// 前にある窓。
+    front: Option<Window>,
+    /// どの窓も前になくなったときの、最後の窓と時刻。
+    left: Option<(Window, SystemTime)>,
     /// 使う人が頼んだ。何があっても、すぐに試す。
     asked: bool,
     /// 窓に戻った。
@@ -247,7 +286,8 @@ enum Hold {
 impl Default for Timing {
     fn default() -> Timing {
         Timing {
-            in_front: true,
+            front: Some(Window::Main),
+            left: None,
             asked: false,
             returned: false,
             soon: Some(START),
@@ -268,10 +308,11 @@ impl Timing {
         if self.asked || self.returned && matches!(self.hold, Hold::No | Hold::Until(_)) {
             return Some(clock);
         }
-        let is_wanted = self.in_front || self.unsent;
+        let in_front = self.front.is_some();
+        let is_wanted = in_front || self.unsent;
         match self.hold {
             Hold::No => {
-                let regular = self.in_front.then_some(self.regular);
+                let regular = in_front.then_some(self.regular);
                 [self.soon, self.after_save, regular].into_iter().flatten().reduce(f64::min)
             }
             Hold::Until(at) => is_wanted.then_some(at),
@@ -283,10 +324,20 @@ impl Timing {
         }
     }
 
-    fn focused(&mut self, in_front: bool, clock: f64) {
+    fn focused(&mut self, window: Window, in_front: bool, clock: f64, time: SystemTime) {
+        if !in_front {
+            // 先に別の窓が前に出ていれば、離れたのではない
+            if self.front == Some(window) {
+                (self.front, self.left) = (None, Some((window, time)));
+            }
+            return;
+        }
+        let is_moving = self.left.is_some_and(|(from, at)| {
+            from != window && time.duration_since(at).is_ok_and(|away| away < MOVING)
+        });
         // 起動したときに前に出たのは、戻ったのではない
-        self.returned |= in_front && !self.in_front && clock >= START;
-        self.in_front = in_front;
+        self.returned |= self.front.is_none() && !is_moving && clock >= START;
+        self.front = Some(window);
     }
 
     fn saved(&mut self, clock: f64) {
@@ -300,45 +351,66 @@ impl Timing {
     }
 
     /// 始めた回の答えを、受け取らないことにした。
-    fn interrupted(&mut self) {
-        self.unsent |= std::mem::take(&mut self.sending);
+    fn interrupted(&mut self, clock: f64) {
+        if std::mem::take(&mut self.sending) {
+            // 裏にあると、ほかに起きるきっかけがない
+            (self.unsent, self.soon) = (true, Some(clock));
+        }
+    }
+
+    /// つなげなかった。理由を読む間は、前の接続に戻らない。
+    /// `was_working` なら、止まっていた理由が今もあるかを、その後で 1 度確かめる。
+    fn not_connected(&mut self, was_working: bool, clock: f64) {
+        if was_working && self.hold == Hold::Person {
+            self.hold = Hold::No;
+        }
+        self.regular = clock + EVERY;
+        self.soon = self.soon.map(|at| at.max(clock + EVERY));
+    }
+
+    /// 待てば直るかもしれない失敗。続けば、待つ時間を延ばす。
+    fn failed(&mut self, clock: f64) {
+        self.hold = Hold::Until(clock + delay(self.failures, LONGEST_RETRY));
+        self.failures += 1;
     }
 
     fn finished(&mut self, stopped: Option<&Stopped>, work_left: bool, clock: f64, time: SystemTime) {
         let was_sending = std::mem::take(&mut self.sending);
         self.unsent |= work_left || was_sending && stopped.is_some();
         self.regular = clock + EVERY;
-        let delay = |times: u32, longest: f64| (RETRY * f64::from(1 << times.min(10))).min(longest);
-        self.hold = match stopped {
+        match stopped {
             None => {
                 self.failures = 0;
                 self.soon = work_left.then(|| clock + delay(self.leftovers, EVERY));
                 self.leftovers = if work_left { self.leftovers + 1 } else { 0 };
-                Hold::No
+                self.hold = Hold::No;
             }
             // 待てば直るかもしれないが、急いでも変わらない
             Some(Stopped::Full | Stopped::FolderMissing) => {
                 self.failures = 0;
-                Hold::No
+                self.hold = Hold::No;
             }
-            Some(Stopped::Offline | Stopped::Disk(_) | Stopped::Server(_)) => {
-                self.failures += 1;
-                Hold::Until(clock + delay(self.failures - 1, LONGEST_RETRY))
-            }
-            Some(Stopped::DailyLimit) => Hold::Midnight(next_midnight(time)),
+            Some(Stopped::Offline | Stopped::Disk(_) | Stopped::Server(_)) => self.failed(clock),
+            Some(Stopped::DailyLimit) => self.hold = Hold::Midnight(next_midnight(time)),
             Some(
                 Stopped::Unauthorized
                 | Stopped::Misconfigured
                 | Stopped::FolderChanged
+                | Stopped::SettingsInside
                 | Stopped::ManyGone(_),
-            ) => Hold::Person,
-        };
+            ) => self.hold = Hold::Person,
+        }
     }
 
-    fn without_key(&mut self) {
-        self.interrupted();
+    fn without_key(&mut self, clock: f64) {
+        self.interrupted(clock);
         self.hold = Hold::Person;
     }
+}
+
+/// 続けて `times` 回起きた後に待つ秒数。
+fn delay(times: u32, longest: f64) -> f64 {
+    (RETRY * f64::from(1 << times.min(10))).min(longest)
 }
 
 /// 次の UTC 0 時。
@@ -393,6 +465,32 @@ fn place(file: &Path) -> String {
     sync::key(&file.to_string_lossy())
 }
 
+/// まだ知らせていない控えのパスを書いておくファイル。知らせる前に終わっても、次の起動で知らせる。
+const COPIES: &str = "copies.txt";
+/// 画面と同期のスレッドの両方が `COPIES` を書く。
+static KEEPING: Mutex<()> = Mutex::new(());
+
+fn unseen_copies(config_dir: &Path) -> Vec<PathBuf> {
+    read_paths(&config_dir.join(COPIES)).unwrap_or_default()
+}
+
+/// 控えを作ってすぐ、元のファイルを置き換える前に書く。書けなくても、終わる前なら `Report` で伝わる。
+fn keep_copy(config_dir: &Path, copy: &Path) {
+    let _keeping = KEEPING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut copies = unseen_copies(config_dir);
+    copies.push(copy.to_owned());
+    let _ = write_paths(&config_dir.join(COPIES), &copies);
+}
+
+fn forget_copies(config_dir: &Path, seen: &[PathBuf]) {
+    let _keeping = KEEPING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut copies = unseen_copies(config_dir);
+    copies.retain(|copy| !seen.contains(copy));
+    let file = config_dir.join(COPIES);
+    // 残っていても、次の起動でもう 1 度知らせるだけ
+    let _ = if copies.is_empty() { fs::remove_file(file) } else { write_paths(&file, &copies) };
+}
+
 /// スレッドとのやり取り。捨てると、していることをやめて、スレッドは終わる。
 struct Link {
     /// 終了するときだけ None。
@@ -408,20 +506,35 @@ impl Drop for Link {
 }
 
 impl Link {
-    fn new(mut worker: Worker, waker: Option<Waker>) -> Link {
+    fn new(config_dir: &Path, outside: &Outside, fates: &Fates, waker: &Option<Waker>) -> Link {
+        let mut worker = Worker {
+            outside: outside.clone(),
+            config_dir: config_dir.to_owned(),
+            key: None,
+            fates: fates.clone(),
+        };
         let ((orders, next), (answers, replies)) = (mpsc::channel::<Order>(), mpsc::channel());
+        let alarm = Alarm(waker.clone());
         thread::spawn(move || {
+            // 途中で終わってしまったら、`answers` を捨ててから画面を起こす
+            let (alarm, answers) = (alarm, answers);
             for Order { turn, cancel, job } in next {
                 let reply = worker.work(job, &cancel);
                 if answers.send((turn, reply)).is_err() {
                     return;
                 }
-                if let Some(wake) = &waker {
-                    wake();
-                }
+                alarm.ring();
             }
         });
         Link { orders: Some(orders), replies, cancel: Cancel::default() }
+    }
+
+    /// スレッドが終わってしまっていたら、頼みを返す。
+    fn send(&self, order: Order) -> Result<(), Box<Order>> {
+        match &self.orders {
+            Some(orders) => orders.send(order).map_err(|e| Box::new(e.0)),
+            None => Err(Box::new(order)),
+        }
     }
 
     /// 頼んだことがすべて済み、スレッドが終わるのを待つ。
@@ -431,6 +544,25 @@ impl Link {
             self.replies.recv_timeout(until.saturating_duration_since(Instant::now())),
             Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout)
         ) {}
+    }
+}
+
+/// 画面を起こして、答えを受け取らせる。
+struct Alarm(Option<Waker>);
+
+impl Alarm {
+    fn ring(&self) {
+        if let Some(wake) = &self.0 {
+            wake();
+        }
+    }
+}
+
+impl Drop for Alarm {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            self.ring();
+        }
     }
 }
 
@@ -526,7 +658,7 @@ impl Worker {
             stop: &|| cancel.is_cancelled(),
             removing: &|file| self.fates.put(file, Fate::Removed),
             renamed: &|old, new| self.fates.put(old, Fate::Renamed(new.to_owned())),
-            copied: &|_| {},
+            copied: &|copy| keep_copy(&self.config_dir, copy),
         };
         let report =
             sync::sync(&places, &remote, round.conflict_label, &round.daily, round.answer, now(), &hooks);
@@ -541,13 +673,23 @@ impl Worker {
         old_url: Option<&str>,
         cancel: &Cancel,
     ) -> Result<(), NotConnected> {
+        if folder.is_some_and(|folder| is_inside(&self.config_dir, folder)) {
+            return Err(NotConnected::SettingsInside);
+        }
         let remote = Remote::new((self.outside.transport)(account, cancel));
         remote.status().map_err(|e| NotConnected::Server(stopped(e)))?;
         if cancel.is_cancelled() {
             return Err(NotConnected::Server(Stopped::Offline));
         }
         let (keys, dir) = (&self.outside.keys, &self.config_dir);
-        let old_key = self.key.clone().or_else(|| keys.load(dir).ok().flatten());
+        let old_key = match self.key.clone().map_or_else(|| keys.load(dir), |key| Ok(Some(key))) {
+            Ok(key) => key,
+            // 前の鍵を読めないまま上書きすると、この後でうまくいかなかったときに、前の接続に戻せない
+            Err(e) if old_url.is_some() && e.kind() != ErrorKind::InvalidData => {
+                return Err(NotConnected::Key(e.into()));
+            }
+            Err(_) => None,
+        };
         keys.save(dir, &account.key).map_err(|e| NotConnected::Key(e.into()))?;
         let file = self.config_file();
         let written = Config::set_sync_url(&file, Some(&account.url)).and_then(|()| {
@@ -578,7 +720,7 @@ impl State {
         if self.syncing.phase == Phase::Connecting {
             return;
         }
-        self.syncing.turn_over();
+        self.syncing.turn_over(self.clock);
         self.syncing.phase = Phase::Connecting;
         let (folder, old_url) = (self.config.folder.clone(), self.config.sync_url.clone());
         self.syncing.order(&self.config_dir, Job::Connect { account, folder, old_url });
@@ -592,51 +734,67 @@ impl State {
             return;
         }
         self.config.sync_url = None;
-        self.syncing.turn_over();
+        self.syncing.turn_over(self.clock);
         self.syncing.forget_server();
         self.syncing.phase = Phase::Off;
         self.syncing.order(&self.config_dir, Job::Forget);
-        self.end_many_gone();
     }
 
     /// `ManyGone` への答え。次の 1 回にだけ効く。
     pub fn answer_many_gone(&mut self, answer: Answer) {
+        if let Answer::DeleteEverywhere(keys) = &answer {
+            self.let_go_of(keys);
+        }
         self.syncing.answer = Some(answer);
-        self.end_many_gone();
+        self.syncing.asks = false;
+        // 答えた後すぐに終了しても、送るまで待つ
+        self.syncing.timing.unsent = true;
         self.sync_now();
     }
 
-    fn end_many_gone(&mut self) {
-        if matches!(self.notice, Some(Notice::ManyGone(_))) {
-            self.notice = None;
-        }
+    /// 閉じた `ManyGone` の問いを、もう一度出す。
+    pub fn ask_many_gone(&mut self) {
+        self.syncing.asks = true;
     }
 
-    pub(super) fn sync_focus(&mut self, in_front: bool) {
-        self.syncing.timing.focused(in_front, self.clock);
+    /// 答えないまま、`ManyGone` の問いを閉じる。同期は止まったまま。
+    pub(super) fn close_question(&mut self) {
+        self.syncing.asks = false;
+    }
+
+    /// 前に出ている窓が変わった。
+    pub(super) fn sync_focus(&mut self, window: Window, in_front: bool) {
+        let time = (self.syncing.outside.time)();
+        self.syncing.timing.focused(window, in_front, self.clock, time);
     }
 
     /// 次に同期する時刻。同期していなければ、起きる理由を作らない。
     pub(super) fn sync_due(&self) -> Option<f64> {
         let s = &self.syncing;
-        let can_sync = self.config.sync_url.is_some() && self.config.folder.is_some() && !s.is_busy;
+        let can_sync = self.config.sync_url.is_some() && self.config.folder.is_some() && s.doing.is_none();
         can_sync.then(|| s.timing.due(self.clock, (s.outside.time)())).flatten()
     }
 
     /// 届いた答えを画面に出し、時刻が来ていれば次の同期を始める。
     pub(super) fn take_synced(&mut self) -> bool {
-        if self.config.sync_url.is_none() && self.syncing.link.is_none() {
+        let s = &self.syncing;
+        if self.config.sync_url.is_none() && s.link.is_none() && s.copies.is_empty() {
             return false;
         }
         self.count_save();
-        if self.is_composing() || self.field().is_some_and(|field| field.is_composing()) {
+        if self.is_composing_anywhere() {
             return false;
         }
         let mut redraw = false;
-        while let Some((turn, reply)) = self.syncing.link.as_ref().and_then(|l| l.replies.try_recv().ok()) {
-            self.take_reply(turn == self.syncing.turn, reply);
+        while let Some(link) = &self.syncing.link {
+            match link.replies.try_recv() {
+                Ok((turn, reply)) => self.take_reply(turn == self.syncing.turn, reply),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => self.thread_died(),
+            }
             redraw = true;
         }
+        redraw |= self.show_copies();
         // 取り込むときに保存することもある
         self.count_save();
         if self.sync_due().is_some_and(|at| at <= self.clock) {
@@ -669,17 +827,16 @@ impl State {
     }
 
     fn take_reply(&mut self, is_current: bool, reply: Reply) {
-        if let Reply::Forgotten(url, key) = &reply {
-            if let Err(e) = url {
-                self.notice = Some(Notice::ConfigNotSaved(e.to_string()));
-            } else if let Err(e) = key {
-                self.notice = Some(Notice::KeyNotForgotten(e.to_string()));
-            }
-        }
         if !is_current {
+            // 頼み直した後でも、したことは伝える
+            match reply {
+                Reply::Synced(_, report) => self.take_copies(report.conflicts),
+                Reply::Forgotten(url, key) => self.say_forgotten(url, key),
+                _ => {}
+            }
             return;
         }
-        self.syncing.is_busy = false;
+        self.syncing.doing = None;
         match reply {
             Reply::Synced(account, report) => {
                 self.syncing.account = Some(account);
@@ -687,7 +844,7 @@ impl State {
             }
             Reply::NoKey(problem) => {
                 self.syncing.phase = Phase::NoKey(problem);
-                self.syncing.timing.without_key();
+                self.syncing.timing.without_key(self.clock);
             }
             Reply::Connected(account) => {
                 self.config.sync_url = Some(account.url.clone());
@@ -696,35 +853,134 @@ impl State {
                 self.syncing.phase = Phase::Ready;
                 // 裏にあっても、始めたことは済ませる
                 (self.syncing.timing.asked, self.syncing.timing.unsent) = (true, true);
-                self.end_many_gone();
             }
-            Reply::NotConnected(why) => {
-                self.syncing.phase = Phase::NotConnected(why);
-                if self.config.sync_url.is_none() {
-                    self.syncing.link = None;
-                } else {
-                    // 理由を読む間は、前の接続に戻らない
-                    self.syncing.timing.regular = self.clock + EVERY;
-                }
+            Reply::NotConnected(why) => self.not_connected(why),
+            Reply::Forgotten(url, key) => {
+                self.syncing.link = None;
+                self.say_forgotten(url, key);
             }
-            Reply::Forgotten(..) => self.syncing.link = None,
         }
+    }
+
+    fn not_connected(&mut self, why: NotConnected) {
+        self.syncing.phase = Phase::NotConnected(why);
+        // 鍵を読めなかったのなら、読み直すと、また OS に許可を求められる
+        let was_working = self.syncing.account.is_some();
+        self.syncing.timing.not_connected(was_working, self.clock);
+        if self.config.sync_url.is_none() {
+            self.syncing.link = None;
+        }
+    }
+
+    fn say_forgotten(&mut self, url: io::Result<()>, key: io::Result<()>) {
+        let notice = match (url.err().map(|e| e.to_string()), key.err().map(|e| e.to_string())) {
+            (None, None) => return,
+            (Some(url), None) => Notice::ConfigNotSaved(url),
+            (None, Some(key)) => Notice::KeyNotForgotten(key),
+            (Some(url), Some(key)) => Notice::NotDisconnected { url, key },
+        };
+        self.notice = Some(notice);
+    }
+
+    /// スレッドが、頼んだことの途中で終わってしまった。次に頼むときは、新しいスレッドで行う。
+    fn thread_died(&mut self) {
+        self.syncing.link = None;
+        self.take_copies(unseen_copies(&self.config_dir));
+        let timing = &mut self.syncing.timing;
+        timing.interrupted(self.clock);
+        match self.syncing.doing.take() {
+            Some(Doing::Connect) => {
+                // どこまで進んだか分からないので、設定を今の接続に戻す
+                let _ = Config::set_sync_url(&self.config_file(), self.config.sync_url.as_deref());
+                self.not_connected(NotConnected::Broken);
+            }
+            Some(Doing::Forget) => {
+                let url = Config::set_sync_url(&self.config_file(), None);
+                self.say_forgotten(url, Err(io::Error::other("the sync thread stopped")));
+            }
+            _ => {
+                timing.failed(self.clock);
+                self.syncing.phase = Phase::Broken;
+            }
+        }
+    }
+
+    /// 同期が作った控えを、知らせるまで覚えておく。
+    pub(super) fn take_copies(&mut self, copies: Vec<PathBuf>) {
+        let (copies, gone): (Vec<_>, Vec<_>) = copies.into_iter().partition(|copy| copy.is_file());
+        if !gone.is_empty() {
+            forget_copies(&self.config_dir, &gone);
+        }
+        if copies.is_empty() {
+            return;
+        }
+        for copy in copies {
+            // 知らせを見た後でも、一覧から見つけられるようにする
+            let _ = self.recent.touch(&copy);
+            if !self.syncing.copies.contains(&copy) {
+                self.syncing.copies.push(copy);
+            }
+        }
+        if self.doc.as_ref().is_some_and(|doc| doc.path.is_file()) {
+            self.remember();
+        }
+        self.prune_list();
+    }
+
+    /// 前の起動で知らせられなかった控え。
+    pub(super) fn take_unseen_copies(&mut self) {
+        if self.config.sync_url.is_some() {
+            self.take_copies(unseen_copies(&self.config_dir));
+        }
+    }
+
+    /// 控えを作ったことを知らせる。ほかの知らせは隠さずに、閉じるのを待つ。
+    fn show_copies(&mut self) -> bool {
+        if !matches!(self.notice, None | Some(Notice::Conflict(_))) {
+            return false;
+        }
+        let Some(last) = self.syncing.copies.last().cloned() else { return false };
+        self.notice = Some(Notice::Conflict(last));
+        forget_copies(&self.config_dir, &std::mem::take(&mut self.syncing.copies));
+        true
+    }
+
+    /// 使う人が、すべての端末から消すと答えた。開いているメモも入っていて、書きかけがなければ、作り直さない。
+    fn let_go_of(&mut self, keys: &BTreeSet<String>) {
+        let is_asked = self.note_key().is_some_and(|key| keys.contains(&key));
+        if is_asked && self.is_missing() && !self.has_unsaved_text() {
+            self.let_go = true;
+            if self.notice == Some(Notice::Deleted) {
+                self.notice = None;
+            }
+        }
+    }
+
+    /// 開いているメモの、同期での `key`。メモのフォルダの外なら None。
+    fn note_key(&self) -> Option<String> {
+        let (doc, folder) = (self.doc.as_ref()?, self.config.folder.as_ref()?);
+        let path = match doc.path.strip_prefix(folder) {
+            Ok(path) => path.to_owned(),
+            Err(_) => {
+                let above = fs::canonicalize(doc.path.parent()?).ok()?.join(doc.path.file_name()?);
+                above.strip_prefix(fs::canonicalize(folder).ok()?).ok()?.to_owned()
+            }
+        };
+        let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
+        Some(sync::key(&parts.join("/")))
     }
 
     fn take_report(&mut self, report: Report) {
         let time = (self.syncing.outside.time)();
-        let Syncing { usage, last, skipped, gone, timing, phase, .. } = &mut self.syncing;
+        let Syncing { usage, last, skipped, gone, timing, .. } = &mut self.syncing;
         timing.finished(report.stopped.as_ref(), report.work_left, self.clock, time);
         *usage = report.usage.or(*usage);
         *gone = report.gone;
         if report.stopped.is_none() {
             (*last, *skipped) = (Some(now()), report.skipped);
         }
-        let many_gone = match report.stopped {
-            Some(Stopped::ManyGone(count)) => Some(count),
-            _ => None,
-        };
-        *phase = report.stopped.map_or(Phase::Ready, Phase::Stopped);
+        self.syncing.asks = matches!(report.stopped, Some(Stopped::ManyGone(_)));
+        self.syncing.phase = report.stopped.map_or(Phase::Ready, Phase::Stopped);
 
         // 監視しているのは、開いているメモのフォルダだけ
         if report.written.iter().any(|file| Kind::of(&file.to_string_lossy()) == Some(Kind::Image)) {
@@ -732,28 +988,15 @@ impl State {
         }
         self.check_disk();
         self.follow_rename();
-        if let Some(copy) = report.conflicts.last() {
-            // 知らせを見る前に終了しても、一覧から見つけられるようにする。
-            let _ = self.recent.touch(copy);
-            if self.doc.as_ref().is_some_and(|doc| doc.path.is_file()) {
-                self.remember();
-            }
-        }
         if !report.written.is_empty() {
             self.read_titles();
         }
         self.prune_list();
+        self.take_copies(report.conflicts);
 
         // ほかのメモは、開くときにはファイルがあるので、覚えておかなくてよい
         let open = self.doc.as_ref().map(|doc| (place(&doc.path), doc.path.exists()));
         self.syncing.fates.lock().retain(|file, _| open == Some((file.clone(), false)));
-
-        self.end_many_gone();
-        // 文章をなくすかもしれない知らせは、隠さない
-        if !matches!(self.notice, Some(Notice::SaveFailed(_) | Notice::RemovedElsewhere)) {
-            let copy = report.conflicts.into_iter().next_back().map(Notice::Conflict);
-            self.notice = many_gone.map(Notice::ManyGone).or(copy).or(self.notice.take());
-        }
     }
 
     /// 開いているメモのファイルがない。同期が外したか、名前を変えたのなら true。
@@ -815,8 +1058,14 @@ impl State {
             self.start_round();
         }
         // この後の `tick` で、もう 1 度始めない
-        let is_busy = std::mem::replace(&mut self.syncing.is_busy, true);
-        let Some(mut link) = self.syncing.link.take().filter(|_| is_busy) else { return cleanup.finish() };
+        let doing = self.syncing.doing.replace(Doing::Quit);
+        let Some(mut link) = self.syncing.link.take().filter(|_| doing.is_some()) else {
+            return cleanup.finish();
+        };
+        if doing == Some(Doing::Sync) && !self.syncing.timing.sending {
+            // 受け取っているだけなら、次の起動の後でよい
+            link.cancel.cancel();
+        }
         link.orders = None;
         thread::spawn(move || {
             link.wait(LAST_CHANCE - CLEAN_UP);
@@ -829,7 +1078,7 @@ impl State {
     /// 待たずに、すぐにやめる。
     pub(super) fn stop_sync(&mut self) {
         self.syncing.link = None;
-        self.syncing.is_busy = true;
+        self.syncing.doing = Some(Doing::Quit);
     }
 }
 
@@ -845,6 +1094,10 @@ mod tests {
 
     fn next(timing: &Timing, clock: f64) -> Option<f64> {
         timing.due(clock, at(0))
+    }
+
+    fn leave(timing: &mut Timing, clock: f64) {
+        timing.focused(Window::Main, false, clock, at(0));
     }
 
     /// `clock` に始めて、すぐに終わった回。
@@ -868,7 +1121,7 @@ mod tests {
     #[test]
     fn work_that_is_left_is_continued_soon_but_not_in_a_tight_loop() {
         let mut timing = Timing::default();
-        timing.focused(false, 5.0);
+        leave(&mut timing, 5.0);
         for delay in [5.0, 10.0, 20.0, 40.0, 60.0, 60.0] {
             round(&mut timing, None, true, 100.0);
             assert_eq!(next(&timing, 100.0), Some(100.0 + delay));
@@ -885,13 +1138,13 @@ mod tests {
         let mut timing = Timing::default();
         round(&mut timing, Some(Stopped::Offline), false, 10.0);
         assert_eq!(next(&timing, 10.0), Some(15.0));
-        timing.focused(false, 10.0);
+        leave(&mut timing, 10.0);
         assert_eq!(next(&timing, 10.0), None);
         timing.saved(10.0);
         assert_eq!(next(&timing, 10.0), Some(15.0));
         // 送っている途中でやめたら、まだ送っていない
         timing.started();
-        timing.interrupted();
+        timing.interrupted(10.0);
         assert!(timing.unsent);
         // 送っている間の保存は、この回では送っていないかもしれない
         timing.started();
@@ -907,8 +1160,8 @@ mod tests {
         assert_eq!(timing.hold, Hold::Midnight(at(2 * DAY)));
         assert_eq!(timing.due(10.0, at(2 * DAY - 30)), Some(40.0));
         assert_eq!(timing.due(10.0, at(2 * DAY + 5)), Some(10.0));
-        timing.focused(false, 10.0);
-        timing.focused(true, 11.0);
+        leave(&mut timing, 10.0);
+        timing.focused(Window::Main, true, 11.0, at(0));
         assert_eq!(timing.due(11.0, at(2 * DAY - 30)), Some(41.0), "窓に戻っても早くならない");
         timing.asked = true;
         assert_eq!(timing.due(11.0, at(2 * DAY - 30)), Some(11.0));
@@ -923,11 +1176,61 @@ mod tests {
             let mut timing = Timing::default();
             round(&mut timing, Some(stopped), true, 10.0);
             timing.saved(10.0);
-            timing.focused(false, 10.0);
-            timing.focused(true, 11.0);
+            leave(&mut timing, 10.0);
+            timing.focused(Window::Main, true, 11.0, at(0));
             assert_eq!(next(&timing, 11.0), None);
             timing.asked = true;
             assert_eq!(next(&timing, 11.0), Some(11.0));
         }
+    }
+
+    /// 設定の窓との間を移っても、戻ったことにはならない。
+    #[test]
+    fn moving_between_windows_is_not_a_return() {
+        let mut timing = Timing::default();
+        round(&mut timing, None, false, 10.0);
+        // 先に離れる OS と、先に次の窓が前に出る OS がある
+        timing.focused(Window::Main, false, 11.0, at(100));
+        timing.focused(Window::Settings, true, 11.0, at(100));
+        assert_eq!(next(&timing, 11.0), Some(70.0));
+        timing.focused(Window::Main, true, 12.0, at(101));
+        timing.focused(Window::Settings, false, 12.0, at(101));
+        assert_eq!(next(&timing, 12.0), Some(70.0));
+        // ほかのアプリに移り、しばらくして、別の窓に戻った
+        timing.focused(Window::Main, false, 13.0, at(102));
+        assert_eq!(next(&timing, 13.0), None);
+        timing.focused(Window::Settings, true, 13.0, at(110));
+        assert_eq!(next(&timing, 13.0), Some(13.0));
+    }
+
+    /// 保存する直前に同期が名前を変えても、前の名前のファイルを作らない。
+    #[test]
+    fn a_rename_just_before_saving_is_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (notes, config) = (dir.path().join("notes"), dir.path().join("cfg"));
+        fs::create_dir_all(&notes).unwrap();
+        Config::set_folder(&config.join("config.toml"), &notes).unwrap();
+        fs::write(notes.join("t.md"), "a").unwrap();
+        let mut state = State::start(config, &["ja".to_owned()]);
+        state.open_path(&notes.join("t.md"));
+        let (old, new) = (notes.join("t.md"), notes.join("T.md"));
+        let (fates, renamed) = (state.syncing.fates.clone(), new.clone());
+        let (started, start) = mpsc::channel();
+        let sync = thread::spawn(move || {
+            let _writing = crate::store::writing_after_others();
+            started.send(()).unwrap();
+            while !crate::store::is_waiting() {
+                thread::yield_now();
+            }
+            fs::rename(&old, &renamed).unwrap();
+            fates.put(&old, Fate::Renamed(renamed));
+        });
+        start.recv().unwrap();
+        state.edit = rune::TextEdit::new("ab");
+        state.flush();
+        sync.join().unwrap();
+        assert_eq!(state.doc.as_ref().unwrap().path, new);
+        assert_eq!(fs::read_to_string(&new).unwrap(), "ab");
+        assert_eq!(fs::read_dir(&notes).unwrap().count(), 1);
     }
 }

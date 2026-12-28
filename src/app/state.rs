@@ -33,10 +33,13 @@ pub enum Notice {
     ImageNotCopied(String),
     /// 開いているメモが、ほかの端末で消された。
     RemovedElsewhere,
-    /// たくさんのメモが一度になくなった。削除を送る前に尋ねる。
-    ManyGone(usize),
     /// 同期はやめたが、鍵が保管場所に残っているかもしれない。
     KeyNotForgotten(String),
+    /// 接続先も鍵も、消せなかった。
+    NotDisconnected {
+        url: String,
+        key: String,
+    },
 }
 
 pub struct State {
@@ -76,7 +79,7 @@ pub struct State {
     /// 保存せずに終了すると決めた。
     discard: bool,
     /// 外で消されたことを受け入れた。離れるときに作り直さない。
-    let_go: bool,
+    pub(super) let_go: bool,
     pub sidebar_open: bool,
     pub find: Find,
     pub within: Within,
@@ -174,6 +177,7 @@ impl State {
             Some(_) => s.resume(),
             None => {}
         }
+        s.take_unseen_copies();
         s
     }
 
@@ -266,8 +270,8 @@ impl State {
                 false
             }
             Ok(doc) => {
-                // 控えを残した知らせは、読んで閉じるまで出しておく。答えを待つ知らせも同じ。
-                if !matches!(self.notice, Some(Notice::Conflict(_) | Notice::ManyGone(_))) {
+                // 控えを残した知らせは、読んで閉じるまで出しておく。
+                if !matches!(self.notice, Some(Notice::Conflict(_))) {
                     self.notice = None;
                 }
                 let moved = self.doc.as_ref().is_none_or(|d| d.path != doc.path);
@@ -304,6 +308,15 @@ impl State {
     pub(super) fn field(&mut self) -> Option<&mut TextEdit> {
         let Within { query, replacement, .. } = &mut self.within;
         [&mut self.find.query, query, replacement].into_iter().find(|query| query.focused)
+    }
+
+    /// どこかで文字を変換している。確定するまで、開いているメモを変えない。
+    pub(super) fn is_composing_anywhere(&self) -> bool {
+        let popup = self.popup.as_ref().and_then(Popup::query);
+        let fields = [&self.find.query, &self.within.query, &self.within.replacement];
+        self.is_composing()
+            || fields.into_iter().chain(popup).any(TextEdit::is_composing)
+            || self.fonts.as_ref().is_some_and(FontPage::is_composing)
     }
 
     fn show(&mut self, mut doc: Document) {
@@ -452,14 +465,9 @@ impl State {
     /// メモを離れる前の保存。外で消されていたら、手元の内容が最後の 1 つかもしれないので作り直す。
     fn leave(&mut self) {
         self.finish_typing();
-        self.check_disk();
-        // たくさんなくなったことを尋ねている間は、`Deleted` の代わりにその知らせが出ている。
-        let is_deleted = match self.notice {
-            Some(Notice::Deleted) => true,
-            Some(Notice::ManyGone(_)) => !self.let_go && self.is_missing(),
-            _ => false,
-        };
-        if is_deleted
+        // 検索の欄などで変換中でも、離れる前には必ず確かめる。
+        self.look_at_disk();
+        if self.notice == Some(Notice::Deleted)
             && !self.edit.text.is_empty()
             && let Some(doc) = &mut self.doc
         {
@@ -538,7 +546,7 @@ impl State {
 
     fn keep_in_sync(&mut self, clock: f64, tx: &mut Tx) -> bool {
         self.check |= self.watch.as_ref().is_some_and(Watch::take_changed);
-        let checked = self.check && !self.is_composing();
+        let checked = self.check && !self.is_composing_anywhere();
         if checked {
             self.check_disk();
             self.prune_list();
@@ -551,7 +559,7 @@ impl State {
         self.touched = false;
         match self.next_save() {
             // 外でも変わっていると画面が入れ替わるので、変換が終わるまで待つ。
-            Some(due) if clock >= due && self.is_composing() && self.changed_outside() => {
+            Some(due) if clock >= due && self.is_composing_anywhere() && self.changed_outside() => {
                 self.check = true;
                 checked
             }
@@ -571,16 +579,19 @@ impl State {
     }
 
     /// あったファイルが、なくなっているか。
-    fn is_missing(&self) -> bool {
+    pub(super) fn is_missing(&self) -> bool {
         self.doc.as_ref().is_some_and(|d| matches!(d.disk_state(), Ok(DiskState::Missing)))
     }
 
     /// 外での変更を取り込む。変換中なら、確定してから次の `tick` で行う。
     pub fn check_disk(&mut self) {
-        self.check = self.is_composing();
-        if self.check {
-            return;
+        self.check = self.is_composing_anywhere();
+        if !self.check {
+            self.look_at_disk();
         }
+    }
+
+    fn look_at_disk(&mut self) {
         let Some(doc) = &mut self.doc else { return };
         match doc.disk_state() {
             Ok(DiskState::Changed) => {
@@ -595,7 +606,7 @@ impl State {
             // 保存できない知らせのほうが大事。保存できれば、ファイルも元に戻る。
             Ok(DiskState::Missing) if matches!(self.notice, Some(Notice::SaveFailed(_))) => {}
             Ok(DiskState::Missing) => {
-                if !self.sync_took_note() && !matches!(self.notice, Some(Notice::ManyGone(_))) {
+                if !self.sync_took_note() {
                     self.notice = Some(Notice::Deleted);
                 }
             }
@@ -614,11 +625,16 @@ impl State {
         }
     }
 
+    /// 画面にある本文が、ディスクで最後に見たものと違うか。
+    pub(super) fn has_unsaved_text(&mut self) -> bool {
+        let Some(doc) = &mut self.doc else { return false };
+        doc.text.clone_from(&self.edit.text);
+        doc.is_dirty()
+    }
+
     /// 開いているメモを、同期が外した。ほかの端末で消したことに従い、書いていなければ作り直さない。
     pub(super) fn note_removed_elsewhere(&mut self) {
-        let Some(doc) = &mut self.doc else { return };
-        doc.text.clone_from(&self.edit.text);
-        if doc.is_dirty() {
+        if self.has_unsaved_text() {
             // 外される前に書いた、まだ保存していない文章がある。
             self.save();
         } else {
@@ -692,10 +708,14 @@ impl State {
         self.autosave.saved();
         self.retry = None;
         self.touched = false;
+        // 名前を確かめてから書き終えるまでに、同期が名前を変えると、前の名前のファイルができてしまう。
+        let writing = store::writing();
         self.follow_rename();
         let Some(doc) = &mut self.doc else { return };
         doc.text.clone_from(&self.edit.text);
-        match doc.save(now()) {
+        let saved = doc.save_while(&writing, now());
+        drop(writing);
+        match saved {
             Ok(SaveOutcome::Unchanged) => {
                 if matches!(self.notice, Some(Notice::SaveFailed(_))) {
                     self.notice = None;

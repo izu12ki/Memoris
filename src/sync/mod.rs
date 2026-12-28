@@ -17,6 +17,7 @@ pub use curl::{Cancel, Curl};
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
 pub(crate) use engine::stopped;
 pub use engine::{Answer, Hooks, Places, Report, Stopped, sync};
+pub(crate) use files::is_inside;
 pub use record::{Change, Doubt, Entry, Record, Sending, start_over};
 pub use remote::{
     Failure, Kind, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Remote, Row, Upload, Usage, has_usable_name,

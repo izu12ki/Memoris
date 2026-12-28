@@ -5,7 +5,7 @@ use super::state::State;
 use super::switcher::{self, Switcher};
 use super::within;
 use rune::tok::{self, type_};
-use rune::{Align, Color, El, Icon, Key, KeyEvent, ScrollSpec, Side, Tx, col, el, icon, row, text};
+use rune::{Align, Color, El, Icon, Key, KeyEvent, ScrollSpec, Side, TextEdit, Tx, col, el, icon, row, text};
 
 const HELP: &str = "shortcuts";
 
@@ -35,6 +35,15 @@ pub(super) enum Kind {
 }
 
 impl Popup {
+    /// 探す言葉の欄。
+    pub(super) fn query(&self) -> Option<&TextEdit> {
+        match &self.kind {
+            Kind::Emoji(picker) => Some(&picker.query),
+            Kind::Switcher(switcher) => Some(&switcher.query),
+            Kind::Shortcuts => None,
+        }
+    }
+
     pub(super) fn view(&self, s: &State, window: f32, dark: bool) -> El {
         match &self.kind {
             Kind::Emoji(picker) => emoji::view(s, picker, window, dark),
@@ -107,12 +116,7 @@ impl State {
     /// 開いている間のキー。ほかのショートカットは、閉じてから動かす。
     pub(super) fn popup_key(&mut self, ev: &KeyEvent, command: Option<Command>, tx: &mut Tx) -> bool {
         let Some(popup) = &self.popup else { return false };
-        let query = match &popup.kind {
-            Kind::Emoji(picker) => Some(&picker.query),
-            Kind::Switcher(switcher) => Some(&switcher.query),
-            Kind::Shortcuts => None,
-        };
-        if query.is_some_and(rune::TextEdit::is_composing) {
+        if popup.query().is_some_and(TextEdit::is_composing) {
             return false;
         }
         match command {
