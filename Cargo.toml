@@ -11,6 +11,9 @@ description = "A resource-efficient, Obsidian-like Markdown editor built with Ru
 
 [dependencies]
 rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-json = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-sha = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-unicode = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 dirs = "7"
 htmd = "0.8"
 # 今の日時を、OS の時間帯で知るためだけに使う。`tzdb-bundle-platform` は、時間帯の一覧を持たない Windows だけで入る。
