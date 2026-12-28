@@ -2,7 +2,7 @@ import { reset, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { MAX_NOTE_BYTES, type Row } from "../src/store";
+import { MAX_NOTE_BYTES, type Deleted, type Row } from "../src/store";
 
 const KEY = "test-key-0123456789abcdef0123456789";
 
@@ -35,8 +35,12 @@ async function put(path: string, body: string, base: number, hash?: string): Pro
 const del = (path: string, base: number) =>
   call(file(path), { method: "DELETE", headers: { "Memoris-Base": String(base) } });
 
-async function changes(since = 0): Promise<{ rows: Row[]; next: number; more: boolean }> {
+async function changes(since: number | string = 0): Promise<{ rows: Row[]; next: number; more: boolean }> {
   return (await call(`/v1/changes?since=${since}`)).json();
+}
+
+async function deleted(after: number | string = 0): Promise<{ files: Deleted[]; next: number; more: boolean }> {
+  return (await call(`/v1/deleted?after=${after}`)).json();
 }
 
 const notes = () => env.NOTES.get(env.NOTES.idFromName("notes"));
@@ -199,16 +203,120 @@ describe("/v1", () => {
     expect(await missing.json()).toEqual({ error: "not-found" });
   });
 
-  it("消した後の GET は 404、?deleted=1 は 30 日の間だけ中身", async () => {
+  it("消した後の GET は 404 で、中身は /v1/deleted から取れる", async () => {
+    await put("a.md", "one", 0);
+    const before = Date.now();
+    await del("a.md", 1);
+    for (const query of ["", "?deleted=1"]) expect((await call(`${file("a.md")}${query}`)).status).toBe(404);
+
+    const list = await deleted();
+    expect(list).toEqual({
+      files: [{ id: 1, path: "a.md", hash: await sha256("one"), size: 3, kind: "note", deletedAt: expect.any(Number) }],
+      next: 1,
+      more: false,
+    });
+    expect(list.files[0].deletedAt).toBeGreaterThanOrEqual(before);
+
+    const got = await call("/v1/deleted/1");
+    expect(got.status).toBe(200);
+    expect(got.headers.get("Content-Type")).toBe("text/markdown; charset=utf-8");
+    expect(got.headers.get("Memoris-Usage")).not.toBeNull();
+    expect(await got.text()).toBe("one");
+  });
+
+  it.each(["a.md", "A.md"])("消した名前を %s で作り直しても、前の中身を取れる", async (path) => {
     await put("a.md", "one", 0);
     await del("a.md", 1);
-    expect((await call(file("a.md"))).status).toBe(404);
-    expect(await (await call(`${file("a.md")}?deleted=1`)).text()).toBe("one");
+    await put(path, "two", 0);
+    expect((await deleted()).files).toMatchObject([{ id: 1, path: "a.md" }]);
+    expect(await (await call("/v1/deleted/1")).text()).toBe("one");
 
+    // 2 回目の削除は、別の 1 件になる
+    await del(path, 3);
+    expect((await deleted()).files).toMatchObject([{ id: 1 }, { id: 2, path }]);
+    expect(await (await call("/v1/deleted/2")).text()).toBe("two");
+  });
+
+  it("同じ削除をもう一度送っても、消した中身は増えない", async () => {
+    await put("a.md", "one", 0);
+    await del("a.md", 1);
+    await del("a.md", 1);
+    expect((await deleted()).files).toHaveLength(1);
+  });
+
+  it("消した中身は 30 日を過ぎると出さない", async () => {
+    await put("a.md", "one", 0);
+    await del("a.md", 1);
+    const age = (days: number) =>
+      runInDurableObject(notes(), (_, state) => {
+        state.storage.sql.exec("UPDATE deleted SET deleted_at = ?", Date.now() - days * 86_400_000);
+      });
+    await age(29);
+    expect((await deleted()).files).toHaveLength(1);
+    expect((await call("/v1/deleted/1")).status).toBe(200);
+    await age(31);
+    expect((await deleted()).files).toEqual([]);
+    const res = await call("/v1/deleted/1");
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "not-found" });
+  });
+
+  it("印を付けられなければ、中身も移さない", async () => {
+    await put("a.md", "one", 0);
     await runInDurableObject(notes(), (_, state) => {
-      state.storage.sql.exec("UPDATE files SET deleted_at = ?", Date.now() - 31 * 86_400_000);
+      const exec = state.storage.sql.exec.bind(state.storage.sql);
+      vi.spyOn(state.storage.sql, "exec").mockImplementation((query: string, ...values: unknown[]) => {
+        if (query.startsWith("UPDATE files")) throw new Error("database or disk is full: SQLITE_FULL");
+        return exec(query, ...values);
+      });
     });
-    expect((await call(`${file("a.md")}?deleted=1`)).status).toBe(404);
+    expect((await del("a.md", 1)).status).toBe(507);
+    vi.restoreAllMocks();
+    expect((await deleted()).files).toEqual([]);
+    expect(await (await call(file("a.md"))).text()).toBe("one");
+  });
+
+  it("消した中身の一覧は id の順に 500 件ずつ返す", async () => {
+    await runInDurableObject(notes(), (instance) => {
+      for (let i = 0; i < 501; i++) {
+        instance.put(`n${i}.md`, "note", "h", 0, new ArrayBuffer(0));
+        instance.remove(`n${i}.md`, 2 * i + 1);
+      }
+    });
+    const first = await deleted();
+    expect(first.files.map((f) => f.id)).toEqual(Array.from({ length: 500 }, (_, i) => i + 1));
+    expect(first).toMatchObject({ next: 500, more: true });
+    const second = await deleted(first.next);
+    expect(second.files).toHaveLength(1);
+    expect(second).toMatchObject({ next: 501, more: false });
+    expect(await deleted(501)).toEqual({ files: [], next: 501, more: false });
+  });
+
+  it("since と after が 0 以上の整数でなければ 0 とみなす", async () => {
+    await put("a.md", "one", 0);
+    await del("a.md", 1);
+    for (const value of ["Infinity", "1e999", "-1", "1.5", "abc", "9007199254740993"]) {
+      expect(await changes(value)).toMatchObject({ rows: [{ seq: 2 }], next: 2 });
+      expect(await deleted(value)).toMatchObject({ files: [{ id: 1 }], next: 1 });
+    }
+    await reset();
+    expect(await changes("Infinity")).toEqual({ rows: [], next: 0, more: false });
+    expect(await deleted("1e999")).toEqual({ files: [], next: 0, more: false });
+  });
+
+  it("ドットの区切りは、たたまずに 400", async () => {
+    await put("b.md", "one", 0);
+    for (const path of ["a/../b.md", "a/%2E%2E/b.md", "%2e/b.md", "./b.md", "a\\..\\b.md", "../status"]) {
+      // Request は作るときに URL をたたむので、届いたままの URL を持たせる
+      const request = new Request("https://example.com/", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${KEY}`, "Memoris-Base": "1" },
+      });
+      Object.defineProperty(request, "url", { value: `https://example.com/v1/files/${path}` });
+      const res = await worker.fetch(request, env);
+      expect([path, res.status, await res.json()]).toEqual([path, 400, { error: "bad-path" }]);
+    }
+    expect((await call(file("b.md"))).status).toBe(200);
   });
 
   it("changes は seq の順に 500 行ずつ返す", async () => {
