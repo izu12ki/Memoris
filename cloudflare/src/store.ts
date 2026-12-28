@@ -3,6 +3,11 @@ import type { Kind } from "./path";
 
 // Rust のテストがこのファイルを読むので、数はそのまま書く
 export const MAX_NOTE_BYTES = 4_000_000;
+export const MAX_IMAGE_BYTES = 25_000_000;
+export const MAX_IMAGES_TOTAL_BYTES = 9_500_000_000;
+/** どの行も使わない画像を、置いてから残す日数。PUT の途中の画像を消さないため */
+export const KEEP_UNUSED_DAYS = 1;
+export const CLEANUP_EVERY_DAYS = 1;
 export const KEEP_DELETED_DAYS = 30;
 export const PAGE_ROWS = 500;
 
@@ -28,6 +33,8 @@ export type Written =
   | { row: Row; usage: Usage }
   | { error: "stale" | "name-taken" | "not-found" | "full"; row?: Row; usage: Usage };
 
+export type Reserved = { usage: Usage; error?: "full" };
+
 type Stored = {
   path: string;
   seq: number;
@@ -41,16 +48,28 @@ const COLUMNS = "path, seq, hash, size, kind, deleted_at";
 
 const toRow = ({ deleted_at, ...row }: Stored): Row => ({ ...row, deleted: deleted_at !== null });
 
+const DAY_MS = 86_400_000;
+
+// R2 の delete に一度に渡せる数
+const R2_DELETE_KEYS = 1000;
+
+// どの行も（消した中身も）使っていない画像。? より後に置いたものは除く
+const UNUSED_BLOBS = `SELECT hash FROM blobs WHERE added_at <= ?
+  AND NOT EXISTS (SELECT 1 FROM files WHERE files.hash = blobs.hash AND kind = 'image' AND deleted_at IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM deleted WHERE deleted.hash = blobs.hash AND kind = 'image')`;
+
 // 大文字と小文字だけが違うパスは、同じ場所とみなす
 const keyOf = (path: string) => path.toLowerCase();
 
 // これより前に消したものは出さない
-const keptSince = () => Date.now() - KEEP_DELETED_DAYS * 86_400_000;
+const keptSince = () => Date.now() - KEEP_DELETED_DAYS * DAY_MS;
 
-// どのメソッドも await を挟まない。検査と書き込みの間に、ほかの要求は入らない
+// 検査と書き込みは transactionSync の中で行い、間に await を挟まない。ほかの要求は入らない
 export class Notes extends DurableObject<Cloudflare.Env> {
   private sql: SqlStorage;
   private server: string;
+  // R2 から消している間だけある。その間は画像を予約させない
+  private deleting: Promise<void> | null = null;
 
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
@@ -64,8 +83,12 @@ export class Notes extends DurableObject<Cloudflare.Env> {
         size INTEGER NOT NULL,
         kind TEXT NOT NULL,
         deleted_at INTEGER,
-        body BLOB
+        body_id INTEGER
       );
+      -- メモの本文。削除では写さず、body_id を deleted に移すだけにする
+      CREATE TABLE IF NOT EXISTS bodies (id INTEGER PRIMARY KEY, body BLOB NOT NULL);
+      -- R2 に置いた（置こうとしている）画像。R2 のキーは hash
+      CREATE TABLE IF NOT EXISTS blobs (hash TEXT PRIMARY KEY, size INTEGER NOT NULL, added_at INTEGER NOT NULL);
       -- 消した中身。削除 1 回で 1 行。同じ名前で作り直しても残る
       CREATE TABLE IF NOT EXISTS deleted (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -74,16 +97,17 @@ export class Notes extends DurableObject<Cloudflare.Env> {
         size INTEGER NOT NULL,
         kind TEXT NOT NULL,
         deleted_at INTEGER NOT NULL,
-        body BLOB
+        body_id INTEGER
       );
+      CREATE INDEX IF NOT EXISTS files_hash ON files (hash);
+      CREATE INDEX IF NOT EXISTS deleted_hash ON deleted (hash);
       CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value NOT NULL);
     `);
     this.server = this.meta("server") ?? this.setMeta("server", crypto.randomUUID());
   }
 
   usage(): Usage {
-    // 画像はまだ置けないので 0
-    return `${this.sql.databaseSize} 0`;
+    return `${this.sql.databaseSize} ${this.imageBytes()}`;
   }
 
   status() {
@@ -99,12 +123,20 @@ export class Notes extends DurableObject<Cloudflare.Env> {
     return { rows, next: rows.at(-1)?.seq ?? since, more: found.length > PAGE_ROWS, usage: this.usage() };
   }
 
+  /** 画像の body は null。中身は R2 にある */
   read(path: string) {
     const found = this.find(path);
-    let file: { seq: number; hash: string; body: ArrayBuffer } | null = null;
+    let file: { seq: number; hash: string; kind: Kind; body: ArrayBuffer | null } | null = null;
     if (found?.path === path && found.deleted_at === null) {
-      const { body } = this.sql.exec<{ body: ArrayBuffer }>("SELECT body FROM files WHERE key = ?", keyOf(path)).one();
-      file = { seq: found.seq, hash: found.hash, body };
+      const { seq, hash, kind } = found;
+      const body =
+        this.sql
+          .exec<{ body: ArrayBuffer }>(
+            "SELECT bodies.body FROM files JOIN bodies ON bodies.id = files.body_id WHERE key = ?",
+            keyOf(path),
+          )
+          .toArray()[0]?.body ?? null;
+      file = { seq, hash, kind, body };
     }
     return { file, usage: this.usage() };
   }
@@ -123,41 +155,60 @@ export class Notes extends DurableObject<Cloudflare.Env> {
   }
 
   deletedBody(id: number) {
-    const found = this.sql
-      .exec<{ body: ArrayBuffer | null }>("SELECT body FROM deleted WHERE id = ? AND deleted_at > ?", id, keptSince())
-      .toArray()[0];
-    return { body: found?.body ?? null, usage: this.usage() };
+    const file =
+      this.sql
+        .exec<{ path: string; hash: string; kind: Kind; body: ArrayBuffer | null }>(
+          `SELECT path, hash, kind, bodies.body FROM deleted LEFT JOIN bodies ON bodies.id = deleted.body_id
+           WHERE deleted.id = ? AND deleted_at > ?`,
+          id,
+          keptSince(),
+        )
+        .toArray()[0] ?? null;
+    return { file, usage: this.usage() };
   }
 
-  put(path: string, kind: Kind, hash: string, base: number, body: ArrayBuffer): Written {
-    return this.write(() => {
-      const found = this.find(path);
-      const live = found?.deleted_at === null;
-      if (live && found.path !== path) return { error: "name-taken" };
-      // 送り直しを競合にしない
-      if (live && found.hash === hash) return { row: toRow(found) };
-      // 消した行には、新規（0）としても、その行の続きとしても書ける
-      const fresh = base === 0 && !live;
-      if (!fresh && base !== found?.seq)
-        return found ? { error: "stale", row: toRow(found) } : { error: "not-found" };
+  put(path: string, kind: "note", hash: string, base: number, body: ArrayBuffer): Written {
+    return this.write(() =>
+      this.save(path, kind, hash, body.byteLength, base, () =>
+        this.sql.exec<{ id: number }>("INSERT INTO bodies (body) VALUES (?) RETURNING id", body).one().id,
+      ),
+    );
+  }
 
-      const row: Row = { path, seq: this.nextSeq(), hash, size: body.byteLength, kind, deleted: false };
+  /** 画像を R2 に置く前に呼ぶ。合計の上限を確かめて、場所を取る */
+  async reserve(hash: string, size: number): Promise<Reserved> {
+    // 消している最中の R2 に書くと、後から消されることがある
+    while (this.deleting) await this.deleting;
+    const result = this.write<object, "full">(() => {
+      const known = this.sql.exec("SELECT 1 FROM blobs WHERE hash = ?", hash).toArray().length > 0;
+      if (!known && this.imageBytes() + size > MAX_IMAGES_TOTAL_BYTES) return { error: "full" };
       this.sql.exec(
-        "INSERT OR REPLACE INTO files (key, path, seq, hash, size, kind, deleted_at, body) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
-        keyOf(path),
-        path,
-        row.seq,
+        "INSERT INTO blobs (hash, size, added_at) VALUES (?, ?, ?) ON CONFLICT (hash) DO UPDATE SET added_at = excluded.added_at",
         hash,
-        row.size,
-        kind,
-        body,
+        size,
+        Date.now(),
       );
-      return { row };
+      return {};
     });
+    await this.schedule();
+    return result;
   }
 
-  remove(path: string, base: number): Written {
-    return this.write(() => {
+  /** R2 に置いた後に、行を書く */
+  async putImage(path: string, hash: string, size: number, base: number): Promise<Written> {
+    const result = this.write(() => {
+      // 予約から 1 日を超えると、片付けられていることがある。ない中身の行は作らない
+      if (this.sql.exec("SELECT 1 FROM blobs WHERE hash = ?", hash).toArray().length === 0)
+        throw new Error("the reserved picture is gone");
+      return this.save(path, "image", hash, size, base, () => null);
+    });
+    // 書き換えた前の画像や、拒んだ画像が残る
+    await this.schedule();
+    return result;
+  }
+
+  async remove(path: string, base: number): Promise<Written> {
+    const result = this.write<{ row: Row }, "stale" | "not-found">(() => {
       const found = this.find(path);
       if (!found) return { error: "not-found" };
       if (found.deleted_at !== null) return { row: toRow(found) };
@@ -165,19 +216,101 @@ export class Notes extends DurableObject<Cloudflare.Env> {
 
       const seq = this.nextSeq();
       const now = Date.now();
-      // 中身は deleted に移し、files には印だけを残す
+      // 中身の参照を deleted に移し、files には印だけを残す
       this.sql.exec(
-        "INSERT INTO deleted (path, hash, size, kind, deleted_at, body) SELECT path, hash, size, kind, ?, body FROM files WHERE key = ?",
+        "INSERT INTO deleted (path, hash, size, kind, deleted_at, body_id) SELECT path, hash, size, kind, ?, body_id FROM files WHERE key = ?",
         now,
         keyOf(path),
       );
-      this.sql.exec("UPDATE files SET seq = ?, deleted_at = ?, body = NULL WHERE key = ?", seq, now, keyOf(path));
+      this.sql.exec("UPDATE files SET seq = ?, deleted_at = ?, body_id = NULL WHERE key = ?", seq, now, keyOf(path));
       return { row: { ...toRow(found), seq, deleted: true } };
     });
+    await this.schedule();
+    return result;
+  }
+
+  /** 30 日を過ぎた消した中身と、使っていない画像を消す */
+  async alarm(): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      const until = keptSince();
+      this.sql.exec("DELETE FROM bodies WHERE id IN (SELECT body_id FROM deleted WHERE deleted_at <= ?)", until);
+      this.sql.exec("DELETE FROM deleted WHERE deleted_at <= ?", until);
+    });
+    const unused = this.sql
+      .exec<{ hash: string }>(UNUSED_BLOBS, Date.now() - KEEP_UNUSED_DAYS * DAY_MS)
+      .toArray()
+      .map(({ hash }) => hash);
+    if (unused.length > 0) {
+      this.deleting = this.deleteBlobs(unused);
+      try {
+        await this.deleting;
+      } finally {
+        this.deleting = null;
+      }
+    }
+    await this.schedule();
+  }
+
+  /** R2 で消せたものだけ、行も消す。失敗したら残して、次の回にやり直す */
+  private async deleteBlobs(hashes: string[]): Promise<void> {
+    try {
+      for (let i = 0; i < hashes.length; i += R2_DELETE_KEYS) {
+        const batch = hashes.slice(i, i + R2_DELETE_KEYS);
+        await this.env.IMAGES.delete(batch);
+        for (const hash of batch) this.sql.exec("DELETE FROM blobs WHERE hash = ?", hash);
+      }
+    } catch (e) {
+      // 投げると alarm の再試行は 6 回で終わるので、次の回に任せる
+      console.error("cleanup failed", e);
+    }
+  }
+
+  /** 片付けるものがあって、alarm がなければ、次の回を入れる */
+  private async schedule(): Promise<void> {
+    const pending = this.sql
+      .exec(`SELECT 1 WHERE EXISTS (SELECT 1 FROM deleted) OR EXISTS (${UNUSED_BLOBS})`, Number.MAX_SAFE_INTEGER)
+      .toArray();
+    if (pending.length === 0 || (await this.ctx.storage.getAlarm()) !== null) return;
+    await this.ctx.storage.setAlarm(Date.now() + CLEANUP_EVERY_DAYS * DAY_MS);
+  }
+
+  private save(
+    path: string,
+    kind: Kind,
+    hash: string,
+    size: number,
+    base: number,
+    // 書くと決まってから本文を入れる
+    addBody: () => number | null,
+  ): { row: Row } | { error: "stale" | "name-taken" | "not-found"; row?: Row } {
+    const found = this.find(path);
+    const live = found?.deleted_at === null;
+    if (live && found.path !== path) return { error: "name-taken" };
+    // 送り直しを競合にしない
+    if (live && found.hash === hash) return { row: toRow(found) };
+    // 消した行には、新規（0）としても、その行の続きとしても書ける
+    const fresh = base === 0 && !live;
+    if (!fresh && base !== found?.seq) return found ? { error: "stale", row: toRow(found) } : { error: "not-found" };
+
+    const row: Row = { path, seq: this.nextSeq(), hash, size, kind, deleted: false };
+    this.sql.exec("DELETE FROM bodies WHERE id = (SELECT body_id FROM files WHERE key = ?)", keyOf(path));
+    this.sql.exec(
+      "INSERT OR REPLACE INTO files (key, path, seq, hash, size, kind, deleted_at, body_id) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
+      keyOf(path),
+      path,
+      row.seq,
+      hash,
+      size,
+      kind,
+      addBody(),
+    );
+    return { row };
   }
 
   /** 途中で失敗したら全部戻し、保存場所がいっぱいなら full にする */
-  private write(change: () => { row: Row } | { error: "stale" | "name-taken" | "not-found"; row?: Row }): Written {
+  private write<T extends object, E extends string>(
+    change: () => T | { error: E; row?: Row },
+  ): (T | { error: E | "full"; row?: Row }) & { usage: Usage } {
     try {
       const result = this.ctx.storage.transactionSync(change);
       return { ...result, usage: this.usage() };
@@ -185,6 +318,10 @@ export class Notes extends DurableObject<Cloudflare.Env> {
       if (e instanceof Error && e.message.includes("SQLITE_FULL")) return { error: "full", usage: this.usage() };
       throw e;
     }
+  }
+
+  private imageBytes(): number {
+    return this.sql.exec<{ total: number }>("SELECT COALESCE(SUM(size), 0) AS total FROM blobs").one().total;
   }
 
   private find(path: string): Stored | undefined {

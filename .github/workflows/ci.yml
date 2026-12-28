@@ -38,3 +38,18 @@ jobs:
       # テスト用の依存を外した、配布版と同じ機能の組でビルドできるかを見る。
       # 最適化したビルドは時間がかかるので、release.yml だけで行う。
       - run: cargo build --locked
+  # Cloudflare に置く Worker。ローカルの実行環境で試すので、アカウントは要らない。
+  cloudflare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: cloudflare
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx vitest run
