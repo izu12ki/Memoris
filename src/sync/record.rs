@@ -59,13 +59,16 @@ pub struct Doubt {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Sending {
     pub at: SystemTime,
+    /// 送ったときの行の `seq`。サーバーの行がこれより新しくなれば、もう届いても受け付けられない。
+    /// 新しいファイルなら 0。
+    pub base: u64,
     /// その後の要求に、サーバーが、前の行のままだと答えた。それでも、まだ途中にあって、これから届くことがある。
     pub is_answered: bool,
 }
 
 impl Sending {
-    pub fn now() -> Sending {
-        Sending { at: SystemTime::now(), is_answered: false }
+    pub fn now(base: u64) -> Sending {
+        Sending { at: SystemTime::now(), base, is_answered: false }
     }
 
     /// `now` までに届いていなければ、もう届かないか。
@@ -85,11 +88,18 @@ impl Doubt {
         self.sent.values().chain(&self.deletion).any(|sending| !sending.is_answered)
     }
 
-    /// サーバーは前の行のままで、手元と同じ。届いていない要求だけを、届くことがなくなるまで覚えておく。
-    pub fn answer(&mut self, now: SystemTime) {
+    /// サーバーの行は `seq` で、手元と同じ。その上にまだ届くことがある要求だけを、覚えておく。
+    pub fn answer(&mut self, seq: u64, now: SystemTime) {
+        *self = self.split_late(seq);
         (self.is_edited, self.change) = (false, None);
         self.sent.values_mut().chain(&mut self.deletion).for_each(|sending| sending.is_answered = true);
         self.expire(now);
+    }
+
+    /// サーバーの行が `seq` でも、まだ届くことがある要求を取り出す。行がなければ 0 を渡す。
+    pub fn split_late(&mut self, seq: u64) -> Doubt {
+        let sent = self.sent.extract_if(.., |_, sending| sending.base >= seq).collect();
+        Doubt { sent, deletion: self.deletion.take_if(|sending| sending.base >= seq), ..Doubt::default() }
     }
 
     /// `now` に受け取った変更に、新しい行がなかった。
@@ -218,12 +228,17 @@ fn write_sending(hash: Option<&String>, sending: &Sending) -> Value {
     json!({
         "hash": (hash.map_or(Value::Null, |hash| json!(hash.as_str()))),
         "at": (write_time(sending.at)),
+        "base": (sending.base),
         "answered": (sending.is_answered),
     })
 }
 
 fn read_sending(value: &Value) -> Option<Sending> {
-    Some(Sending { at: read_time(value.get("at")?)?, is_answered: value.get("answered")?.as_bool()? })
+    Some(Sending {
+        at: read_time(value.get("at")?)?,
+        base: value.get("base")?.as_u64()?,
+        is_answered: value.get("answered")?.as_bool()?,
+    })
 }
 
 fn read_doubts(value: &Value) -> Option<BTreeMap<String, Doubt>> {
@@ -342,7 +357,7 @@ mod tests {
     }
 
     fn doubts() -> [(&'static str, Doubt); 5] {
-        let sending = |is_answered| Sending { at: SystemTime::UNIX_EPOCH + LATE, is_answered };
+        let sending = |is_answered| Sending { at: SystemTime::UNIX_EPOCH + LATE, base: 9, is_answered };
         let before = Some(stamp(SystemTime::UNIX_EPOCH));
         let hash = Some(HASH.to_owned());
         [
@@ -454,6 +469,7 @@ mod tests {
             with(r#""doubts":["#, r#""x":["#),
             with(r#""doubts":["#, r#""doubts":[null,"#),
             with(r#""edited":true"#, r#""edited":1"#),
+            with(r#""base":9"#, r#""base":-9"#),
             with(r#""answered":true"#, r#""answered":null"#),
             with(r#""deletion":null"#, r#""x":null"#),
             with(&"f".repeat(64), "h"),
