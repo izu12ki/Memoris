@@ -4,11 +4,15 @@ use super::remote::is_safe;
 use super::{Entry, Kind, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record};
 use crate::store::Stamp;
 use rune_sha::{hex_lower, sha256};
-use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// iCloud が中身を手元から外したファイルの、目印の名前の終わり。
+const EVICTED: &str = ".icloud";
 
 /// 大文字小文字と濁点の書き方をそろえた、同じ場所を表す名前。サーバーの `normalizePath` と `keyOf` に合わせる。
 pub fn key(path: &str) -> String {
@@ -21,25 +25,29 @@ pub struct Local {
     pub path: String,
     /// ディスクの上の名前のままのパス。
     pub file: PathBuf,
-    /// 中身を読む前のもの。読んでいる間に変わったファイルは、次に調べたときに違って見える。
-    pub stamp: Stamp,
+    /// 中身を読む前のもの。変わったばかりのファイルは、更新日時の刻みが粗いと次の変更を見分けられないので None。
+    /// None のファイルが調べたときのままかは、`hash` を比べて確かめる。
+    pub stamp: Option<Stamp>,
     pub hash: String,
     pub size: u64,
     pub kind: Kind,
 }
 
-/// `unknown`、`too_large`、`clashing` は、どれもディスクにある。記録にあって `files` にないだけで、
-/// 消えたと数えてはいけない。その名前に書き込んでもいけない。比べるときは `key` を通す。
+/// 消えたのは、記録にあって、どの一覧にもなく、`unknown` のフォルダの下でもないものだけ。
+/// `unknown`、`too_large`、`clashing` は、どれもディスクにある。その名前に書き込んでもいけない。
+/// 比べるときは `key` を通す。`files` にある `key` は、ほかの一覧にもあっても `files` のほうを使う。
 #[derive(Debug, Default)]
 pub struct Scan {
     /// 鍵は `path` の `key`。
     pub files: BTreeMap<String, Local>,
-    /// 中が分からないか、サーバーが受け取れない名前のもの。フォルダの外を指すリンクと、リンクされたフォルダも入る。
+    /// 中が分からないか、サーバーが受け取れない名前のもの。フォルダの外を指すリンク、リンクされたフォルダ、
+    /// iCloud が中身を手元から外したもの、一覧に出なかったのに名前が残っているものも入る。
     /// フォルダなら、その下のすべてを含む。UTF-8 でない名前は、読めない文字を置き換えてある。
     pub unknown: Vec<String>,
     /// サーバーが受け取る大きさを超えるもの。
     pub too_large: Vec<String>,
-    /// `key` が同じファイルが 2 つ以上あり、選ばなかったほう。
+    /// `key` が同じファイルが 2 つ以上あり、選ばなかったほう。選んだほうは、ふつう `files` にある。
+    /// 濁点の書き方だけが違えば、`files` と同じパスになる。
     pub clashing: Vec<String>,
 }
 
@@ -63,6 +71,7 @@ enum Looked {
 pub fn scan(folder: &Path, record: &Record) -> io::Result<Scan> {
     let root = fs::canonicalize(folder)?;
     let before = fs::metadata(folder)?;
+    let now = SystemTime::now();
     let mut scan = Scan::default();
     let mut same_key: BTreeMap<String, Vec<Found>> = BTreeMap::new();
     let mut folders = vec![(folder.to_owned(), String::new())];
@@ -78,12 +87,15 @@ pub fn scan(folder: &Path, record: &Record) -> io::Result<Scan> {
                 continue;
             }
         };
+        let (mut here, mut evicted) = (BTreeSet::new(), vec![]);
         for entry in entries {
             let (name, file) = (entry.file_name(), entry.path());
             if name.as_encoded_bytes().starts_with(b".") {
+                evicted.extend(evicted_name(&name).map(|name| path_in(&parent, OsStr::new(&name)).0));
                 continue;
             }
             let (path, usable) = path_in(&parent, &name);
+            here.insert(key(&path));
             let syncs = Kind::of(&path).is_some();
             let Ok(kind) = entry.file_type() else {
                 if !is_gone(&file) {
@@ -101,6 +113,8 @@ pub fn scan(folder: &Path, record: &Record) -> io::Result<Scan> {
                 scan.unknown.push(path);
             }
         }
+        // 本物も並んでいれば、そちらを使う
+        scan.unknown.extend(evicted.into_iter().filter(|path| !here.contains(&key(path))));
     }
     for (key, mut same) in same_key {
         let entry = record.files.get(&key);
@@ -109,13 +123,14 @@ pub fn scan(folder: &Path, record: &Record) -> io::Result<Scan> {
         let Some(chosen) = same.next() else { continue };
         scan.clashing.extend(same.map(|other| other.path));
         let path = chosen.path.clone();
-        match look(chosen, &root, entry) {
+        match look(chosen, &root, entry, now) {
             Looked::File(local) => drop(scan.files.insert(key, local)),
             Looked::TooLarge => scan.too_large.push(path),
             Looked::Unknown => scan.unknown.push(path),
             Looked::Gone => {}
         }
     }
+    keep_missed(&mut scan, folder, record);
     for list in [&mut scan.unknown, &mut scan.too_large, &mut scan.clashing] {
         list.sort_unstable();
     }
@@ -124,6 +139,20 @@ pub fn scan(folder: &Path, record: &Record) -> io::Result<Scan> {
         return Err(ErrorKind::NotFound.into());
     }
     Ok(scan)
+}
+
+/// 記録にあって、どの一覧にもないファイルを、名前でもう一度確かめる。
+/// 調べている間に置き換えられたファイルは、一覧に出ないことがある。
+fn keep_missed(scan: &mut Scan, folder: &Path, record: &Record) {
+    let lists = [&scan.unknown, &scan.too_large, &scan.clashing];
+    let there: BTreeSet<String> = lists.into_iter().flatten().map(|path| key(path)).collect();
+    let is_below = |path: &str| path.match_indices('/').any(|(at, _)| there.contains(&path[..at]));
+    for (key, entry) in &record.files {
+        let is_listed = scan.files.contains_key(key) || there.contains(key) || is_below(key);
+        if !is_listed && !is_gone(&folder.join(&entry.path)) {
+            scan.unknown.push(entry.path.clone());
+        }
+    }
 }
 
 /// ディスクが外れて、つなぐ場所だけの空のフォルダに変わっていないか。
@@ -139,13 +168,25 @@ fn is_same_folder(before: &fs::Metadata, after: &fs::Metadata) -> bool {
     before.created().ok() == after.created().ok()
 }
 
-/// もうないと、はっきり分かるか。リンクの先ではなく、その名前そのものを見る。
+/// もうないと、はっきり分かるか。リンクの先ではなく、その名前そのものを見る。iCloud の目印があれば、まだある。
 fn is_gone(file: &Path) -> bool {
+    let mut mark = OsString::from(".");
+    mark.push(file.file_name().unwrap_or_default());
+    mark.push(EVICTED);
+    // 目印の名前は長すぎることがあるので、どんな失敗でも、ないとみなす
     fs::symlink_metadata(file).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        && fs::symlink_metadata(file.with_file_name(mark)).is_err()
+}
+
+/// iCloud が中身を手元から外し、`.名前.icloud` という目印に置き換えたものの、元の名前。
+fn evicted_name(name: &OsStr) -> Option<String> {
+    let name = name.to_string_lossy();
+    let name = name.strip_prefix('.')?.strip_suffix(EVICTED)?;
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// 選んだファイルを読む。`root` は、リンクを含まない形のフォルダのパス。
-fn look(found: Found, root: &Path, entry: Option<&Entry>) -> Looked {
+fn look(found: Found, root: &Path, entry: Option<&Entry>, now: SystemTime) -> Looked {
     let failed = |file: &Path| if is_gone(file) { Looked::Gone } else { Looked::Unknown };
     let Found { path, file, is_link } = found;
     let Some(kind) = Kind::of(&path) else { return Looked::Unknown };
@@ -157,8 +198,8 @@ fn look(found: Found, root: &Path, entry: Option<&Entry>) -> Looked {
     if meta.len() > most {
         return Looked::TooLarge;
     }
-    let stamp = Stamp::new(&meta);
-    if let Some(entry) = entry.filter(|e| e.stamp.as_ref() == Some(&stamp)) {
+    let stamp = Stamp::settled(&meta, now);
+    if let Some(entry) = entry.filter(|e| stamp.is_some() && e.stamp == stamp) {
         let hash = entry.hash.clone();
         return Looked::File(Local { path, file, stamp, hash, size: meta.len(), kind });
     }
@@ -196,6 +237,7 @@ fn put_chosen_first(same: &mut [Found], folder: &Path, recorded: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     use tempfile::TempDir;
 
     const WRONG: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -210,18 +252,23 @@ mod tests {
         dir
     }
 
+    /// ずっと前に書いたことにする。
+    fn make_old(file: &Path) {
+        set_time(file, SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000));
+    }
+
+    fn set_time(file: &Path, time: SystemTime) {
+        fs::File::options().write(true).open(file).unwrap().set_modified(time).unwrap();
+    }
+
     fn empty() -> Record {
         Record { server: String::new(), folder: PathBuf::new(), since: 0, files: BTreeMap::new() }
     }
 
     /// 今の様子を覚えた記録。`hash` はわざと違うものにし、読んだかどうかを見分ける。
     fn remember(scan: &Scan) -> Record {
-        let entry = |l: &Local| Entry {
-            path: l.path.clone(),
-            seq: 1,
-            hash: WRONG.into(),
-            stamp: Some(l.stamp.clone()),
-        };
+        let entry =
+            |l: &Local| Entry { path: l.path.clone(), seq: 1, hash: WRONG.into(), stamp: l.stamp.clone() };
         Record { files: scan.files.iter().map(|(k, l)| (k.clone(), entry(l))).collect(), ..empty() }
     }
 
@@ -290,6 +337,8 @@ mod tests {
     #[test]
     fn does_not_read_a_file_that_has_not_changed() {
         let dir = folder(&[("a.md", "one"), ("b.md", "two")]);
+        make_old(&dir.path().join("a.md"));
+        make_old(&dir.path().join("b.md"));
         let mut record = remember(&scan(dir.path(), &empty()).unwrap());
         record.files.get_mut("b.md").unwrap().stamp = None;
         let again = scan(dir.path(), &record).unwrap();
@@ -299,25 +348,99 @@ mod tests {
         fs::write(dir.path().join("a.md"), "three").unwrap();
         let changed = scan(dir.path(), &record).unwrap();
         assert_eq!(changed.files["a.md"].hash, hex_lower(&sha256(b"three")));
-        assert_ne!(Some(&changed.files["a.md"].stamp), record.files["a.md"].stamp.as_ref());
+        assert_ne!(changed.files["a.md"].stamp, record.files["a.md"].stamp);
+    }
+
+    #[test]
+    fn a_file_written_just_now_is_read_again() {
+        let dir = folder(&[("new.md", "one"), ("future.md", "one"), ("old.md", "one")]);
+        make_old(&dir.path().join("old.md"));
+        set_time(&dir.path().join("future.md"), SystemTime::now() + Duration::from_secs(86_400));
+        let first = scan(dir.path(), &empty()).unwrap();
+        let has_stamp = |name: &str| first.files[name].stamp.is_some();
+        assert_eq!(["new.md", "future.md", "old.md"].map(has_stamp), [false, false, true]);
+
+        let again = scan(dir.path(), &remember(&first)).unwrap();
+        let read = |name: &str| again.files[name].hash == hex_lower(&sha256(b"one"));
+        assert_eq!(["new.md", "future.md", "old.md"].map(read), [true, true, false]);
+    }
+
+    #[test]
+    fn a_note_evicted_by_icloud_is_unknown() {
+        let dir = folder(&[
+            (".gone.md.icloud", ""),
+            (".photos.icloud", ""),
+            ("daily/.か\u{3099}.md.icloud", ""),
+            (".both.md.icloud", ""),
+            ("both.md", "text"),
+            (".full.icloud", ""),
+            ("full/a.md", ""),
+            (".icloud", ""),
+            ("..icloud", ""),
+            (".other.md", ""),
+        ]);
+        let scan = scan(dir.path(), &empty()).unwrap();
+        assert_eq!(paths(&scan), ["both.md", "full/a.md"]);
+        assert_eq!(scan.unknown, ["daily/が.md", "gone.md", "photos"]);
+    }
+
+    #[test]
+    fn a_note_evicted_after_the_listing_is_unknown() {
+        let dir = folder(&[(".a.md.icloud", "")]);
+        let found = Found { path: "a.md".into(), file: dir.path().join("a.md"), is_link: false };
+        assert!(matches!(look(found, dir.path(), None, SystemTime::now()), Looked::Unknown));
+    }
+
+    #[test]
+    fn looks_again_for_files_the_listing_missed() {
+        let dir =
+            folder(&[("missed.md", ""), ("Case.md", ""), ("big.md", ""), ("two.md", ""), ("sub/a.md", "")]);
+        let entry =
+            |path: &str| (key(path), Entry { path: path.into(), seq: 1, hash: WRONG.into(), stamp: None });
+        let recorded = ["missed.md", "gone.md", "none/a.md", "case.md", "big.md", "two.md", "Sub/a.md"];
+        let record = Record { files: recorded.into_iter().map(entry).collect(), ..empty() };
+        let mut found = scan(dir.path(), &empty()).unwrap();
+        // 名前の大文字と小文字だけを変えたファイルは、`files` にある
+        found.files.retain(|key, _| key == "case.md");
+        found.unknown.push("sub".into());
+        found.too_large.push("big.md".into());
+        found.clashing.push("Two.md".into());
+        keep_missed(&mut found, dir.path(), &record);
+        assert_eq!(found.unknown, ["sub", "missed.md"]);
+
+        // 目印にすると長すぎる名前でも、消えたと分かる
+        let long = format!("{}.md", "a".repeat(250));
+        let record_of_long = Record { files: [entry(&long)].into(), ..empty() };
+        assert_eq!(scan(dir.path(), &record_of_long).unwrap().unknown, [""; 0]);
+
+        // 実際に調べても、消えたものと名前を変えたものは `unknown` に入らない
+        let found = scan(dir.path(), &record).unwrap();
+        assert_eq!(found.unknown, [""; 0]);
+        assert_eq!(found.files["case.md"].path, "Case.md");
     }
 
     #[cfg(unix)]
     #[test]
     fn reads_a_changed_file_even_if_its_time_was_put_back() {
-        use std::time::{Duration, SystemTime};
+        use std::os::unix::fs::MetadataExt as _;
         let dir = folder(&[("a.md", "one")]);
         let file = dir.path().join("a.md");
-        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-        let set = || fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
-        set();
+        let changed = || fs::metadata(&file).map(|m| (m.ctime(), m.ctime_nsec())).unwrap();
+        make_old(&file);
+        let before = changed();
         let record = remember(&scan(dir.path(), &empty()).unwrap());
-        // 属性の変わった時刻の刻みが粗いディスクでも、違いが出るまで待つ
-        std::thread::sleep(Duration::from_millis(20));
-        fs::write(&file, "two").unwrap();
-        set();
+        // 属性の変わった時刻の刻みが粗くても、違いが出るまで書く
+        for _ in 0..100_000 {
+            fs::write(&file, "two").unwrap();
+            make_old(&file);
+            if changed() != before {
+                break;
+            }
+        }
         let local = scan(dir.path(), &record).unwrap().files.remove("a.md").unwrap();
-        assert_eq!((local.stamp.modified, local.size), (time, 3));
+        let known = record.files["a.md"].stamp.as_ref().unwrap();
+        let now = local.stamp.unwrap();
+        assert_eq!((now.modified, now.len), (known.modified, known.len));
         assert_eq!(local.hash, hex_lower(&sha256(b"two")));
     }
 
@@ -454,6 +577,6 @@ mod tests {
     fn a_file_that_vanished_after_the_listing_is_absent() {
         let dir = folder(&[]);
         let found = Found { path: "a.md".into(), file: dir.path().join("a.md"), is_link: false };
-        assert!(matches!(look(found, dir.path(), None), Looked::Gone));
+        assert!(matches!(look(found, dir.path(), None, SystemTime::now()), Looked::Gone));
     }
 }
