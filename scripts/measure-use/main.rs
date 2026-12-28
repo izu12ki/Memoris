@@ -35,6 +35,8 @@ fn main() {
 
     // SAFETY: まだほかのスレッドはない。
     unsafe { std::env::set_var("MEMORIS_CONFIG_DIR", &config) };
+    // 本物の鍵の保管場所に触れない
+    unsafe { std::env::set_var("RUNE_CREDENTIALS", "memory") };
     let app = memoris::app::start();
     let handle = app.handle();
     thread::spawn(move || {

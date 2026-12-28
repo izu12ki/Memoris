@@ -16,7 +16,7 @@ now() { /usr/bin/perl -MTime::HiRes=time -e 'printf "%.6f", time'; }
 launch() { # 窓が出るまでの秒数を $TOOK に入れる
   : > "$T/out"
   local from; from=$(now)
-  MEMORIS_CONFIG_DIR="$T/cfg" MEMORIS_TIMING=1 "$BIN" > "$T/out" 2>/dev/null & PID=$!
+  MEMORIS_CONFIG_DIR="$T/cfg" RUNE_CREDENTIALS=memory MEMORIS_TIMING=1 "$BIN" > "$T/out" 2>/dev/null & PID=$!
   for _ in $(seq 100); do grep -q '^ready' "$T/out" && break; sleep 0.05; done
   TOOK=$(awk -v a="$from" '/^ready/ { printf "%.3f", $2 - a }' "$T/out")
   [ -n "$TOOK" ] || { echo "The window did not appear" >&2; exit 1; }

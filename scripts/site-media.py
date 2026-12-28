@@ -171,7 +171,7 @@ def setup(tmp, lang, note, sidebar, scheme):
 
 
 def run(cfg, *args):
-    env = {**os.environ, "MEMORIS_CONFIG_DIR": str(cfg), "RUNE_PERF_WARN": "0"}
+    env = {**os.environ, "MEMORIS_CONFIG_DIR": str(cfg), "RUNE_CREDENTIALS": "memory", "RUNE_PERF_WARN": "0"}
     done = subprocess.run([SHOT, *map(str, args)], env=env, capture_output=True, text=True)
     if done.returncode:
         raise SystemExit(f"{args}: {done.stderr[-1500:]}")
