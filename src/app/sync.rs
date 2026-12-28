@@ -2,7 +2,7 @@
 //! いつ同期するかは画面の側の `Timing` が決め、通信とファイルと鍵は、1 つのスレッドが頼まれた順に扱う。
 //! スレッドがあるのは、つないでいる間だけ。
 use super::state::{Notice, State, now};
-use crate::store::{Config, WRITES, link_target};
+use crate::store::{Config, link_target, writing};
 use crate::sync::{
     self, Account, Answer, Cancel, Curl, Hooks, Kind, Places, Remote, Report, Stopped, Transport, Usage,
     start_over, stopped,
@@ -375,7 +375,7 @@ impl Fates {
             return;
         }
         // 外すと伝えてから外すまでの間に、忘れてはいけない
-        let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+        let _writing = writing();
         let mut fates = self.lock();
         if file.exists() && matches!(fates.get(&place(file)), Some(Fate::Removed)) {
             fates.remove(&place(file));
@@ -526,6 +526,7 @@ impl Worker {
             stop: &|| cancel.is_cancelled(),
             removing: &|file| self.fates.put(file, Fate::Removed),
             renamed: &|old, new| self.fates.put(old, Fate::Renamed(new.to_owned())),
+            copied: &|_| {},
         };
         let report =
             sync::sync(&places, &remote, round.conflict_label, &round.daily, round.answer, now(), &hooks);
@@ -763,7 +764,7 @@ impl State {
         }
         let fate = {
             // 名前を変えている途中なら、終わるまで待つ
-            let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+            let _writing = writing();
             let mut fates = self.syncing.fates.lock();
             fates.remove(&place(&path)).or_else(|| fates.remove(&place(&link_target(&path))))
         };

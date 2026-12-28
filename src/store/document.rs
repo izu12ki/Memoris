@@ -4,12 +4,69 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 /// ファイルが前に見たときのままかを確かめてから、書き終えるまで持つ。
 /// 同期は別のスレッドで同じファイルを置き換えるので、間に入ると、どちらかの内容が消える。
-pub(crate) static WRITES: Mutex<()> = Mutex::new(());
+/// 画面が待たされるので、持ったままディスクに届くのを待ったり、大きいファイルを読んだりしない。
+static WRITES: Mutex<()> = Mutex::new(());
+/// `writing` で待っている数。
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+/// 書くための鍵を持っている間だけある。
+pub(crate) struct Writing(#[expect(dead_code, reason = "捨てるときに鍵を返す")] MutexGuard<'static, ()>);
+
+/// 画面の側が、書く前に取る。
+pub(crate) fn writing() -> Writing {
+    WAITING.fetch_add(1, Ordering::SeqCst);
+    let writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
+    WAITING.fetch_sub(1, Ordering::SeqCst);
+    Writing(writing)
+}
+
+/// 同期の側が、書く前に取る。続けて何度も取るので、画面が待っていれば先に譲る。
+pub(crate) fn writing_after_others() -> Writing {
+    while WAITING.load(Ordering::SeqCst) > 0 {
+        std::thread::sleep(Duration::from_micros(50));
+    }
+    let writing = Writing(WRITES.lock().unwrap_or_else(PoisonError::into_inner));
+    #[cfg(test)]
+    held::set(true);
+    writing
+}
+
+#[cfg(test)]
+impl Drop for Writing {
+    fn drop(&mut self) {
+        held::set(false);
+    }
+}
+
+/// テストで、同期が鍵を持ったままディスクを待っていないかを確かめる。
+#[cfg(test)]
+pub(crate) mod held {
+    use std::cell::Cell;
+
+    thread_local! {
+        static BY_SYNC: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn set(is_held: bool) {
+        BY_SYNC.set(is_held);
+    }
+
+    pub(crate) fn check() {
+        assert!(!BY_SYNC.get(), "鍵を持ったまま、ディスクを待っている");
+    }
+}
+
+/// 今、誰かが書いているか。
+#[cfg(test)]
+pub(crate) fn is_writing() -> bool {
+    WRITES.try_lock().is_err()
+}
 
 const BOM: &[u8] = b"\xef\xbb\xbf";
 
@@ -76,8 +133,15 @@ impl Document {
         if !self.is_dirty() {
             return Ok(SaveOutcome::Unchanged);
         }
+        self.save_while(&writing(), now)
+    }
+
+    /// もう `writing` を取っているときの `save`。
+    pub(crate) fn save_while(&mut self, _: &Writing, now: DateTime) -> io::Result<SaveOutcome> {
+        if !self.is_dirty() {
+            return Ok(SaveOutcome::Unchanged);
+        }
         let ours = self.encode();
-        let _writing = WRITES.lock().unwrap_or_else(PoisonError::into_inner);
         let theirs = self.read_disk()?;
         if theirs.as_ref() == Some(&ours) {
             self.disk = Some(ours);
@@ -89,8 +153,15 @@ impl Document {
             if std::str::from_utf8(&theirs).is_err() {
                 return Err(io::Error::new(ErrorKind::InvalidData, "the file on disk is no longer UTF-8"));
             }
-            let copy = conflict_path(&self.path, self.conflict_label, now);
-            fs::File::create_new(&copy)?.write_all(&ours)?;
+            let (copy, mut file) = loop {
+                let copy = conflict_path(&self.path, self.conflict_label, now);
+                match fs::File::create_new(&copy) {
+                    // 同期が、同じ秒に控えを作った。
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists && copy.exists() => {}
+                    file => break (copy, file?),
+                }
+            };
+            file.write_all(&ours)?;
             self.adopt(theirs);
             return Ok(SaveOutcome::Conflict { copy });
         }
@@ -213,41 +284,87 @@ pub(crate) fn fit_name(stem: &str, end: &str) -> String {
 
 /// 別名で書いてから置き換え、書きかけで壊れないようにする。
 pub(crate) fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
-    let old = fs::metadata(target).ok().map(|m| m.permissions());
-    if old.as_ref().is_some_and(fs::Permissions::readonly) {
-        return Err(ErrorKind::PermissionDenied.into());
-    }
-    // 置き換えると、ほかの名前（ハードリンク）とのつながりが切れる。
-    if has_other_names(target) {
-        return write_synced(target, bytes);
-    }
-    // 写してから中身を入れ替え、Finder のタグ、作成日、権限を引き継ぐ。
-    let Err(e) = write_beside(target, bytes, old.is_some()) else { return Ok(()) };
-    // フォルダに新しいファイルを作れないだけなら、直接書く。
-    if e.kind() == ErrorKind::PermissionDenied && old.is_some() {
-        write_synced(target, bytes)
-    } else {
-        Err(e)
-    }
+    Replacement::prepare(target, bytes)?.commit()?.map_or(Ok(()), |file| wait_for_disk(&file))
 }
 
 /// アプリだけが使うファイルを置き換える。前のファイルの属性は引き継がない。
 pub(crate) fn replace_own(target: &Path, bytes: &[u8]) -> io::Result<()> {
-    write_beside(target, bytes, false)
+    fs::rename(&Beside::write(target, bytes, false)?.0, target)
 }
 
-/// 隣に書き終えてから、`target` の名前にする。`copies` なら、前のファイルの属性を引き継ぐ。
-fn write_beside(target: &Path, bytes: &[u8], copies: bool) -> io::Result<()> {
-    // 同期は別のスレッドで同じフォルダに書く。書きかけのファイルが混ざらないよう、名前を毎回変える。
-    static COUNT: AtomicU64 = AtomicU64::new(0);
-    let (process, n) = (std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
-    let tmp = target.with_file_name(format!(".memoris-{process}-{n}.memoris-tmp"));
-    let copied = if copies { fs::copy(target, &tmp).map(drop) } else { Ok(()) };
-    let written = copied.and_then(|()| write_synced(&tmp, bytes)).and_then(|()| fs::rename(&tmp, target));
-    if written.is_err() {
-        let _ = fs::remove_file(&tmp);
+/// ディスクに届くところまで隣に書いてあり、名前を変えるだけになった、`target` の新しい中身。
+/// `commit` しなければ、何も変わらない。
+pub(crate) struct Replacement<'a> {
+    target: &'a Path,
+    bytes: &'a [u8],
+    /// なければ、`target` に直接書く。
+    beside: Option<Beside>,
+}
+
+impl<'a> Replacement<'a> {
+    pub(crate) fn prepare(target: &'a Path, bytes: &'a [u8]) -> io::Result<Replacement<'a>> {
+        let there = is_there(target)?;
+        // 置き換えると、ほかの名前（ハードリンク）とのつながりが切れる。
+        if has_other_names(target) {
+            return Ok(Replacement { target, bytes, beside: None });
+        }
+        // 写してから中身を入れ替え、Finder のタグ、作成日、権限を引き継ぐ。
+        let beside = match Beside::write(target, bytes, there) {
+            Ok(beside) => Some(beside),
+            // フォルダに新しいファイルを作れないだけなら、直接書く。
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && there => None,
+            Err(e) => return Err(e),
+        };
+        Ok(Replacement { target, bytes, beside })
     }
-    written
+
+    /// `target` をこの中身にする。直接書いたなら、ディスクに届くまで待つためのファイルを返す。
+    pub(crate) fn commit(self) -> io::Result<Option<fs::File>> {
+        let there = is_there(self.target)?;
+        if let Some(beside) = &self.beside {
+            match fs::rename(&beside.0, self.target) {
+                Err(e) if e.kind() == ErrorKind::PermissionDenied && there => {}
+                renamed => return renamed.map(|()| None),
+            }
+        }
+        let mut file = fs::File::create(self.target)?;
+        file.write_all(self.bytes)?;
+        Ok(Some(file))
+    }
+}
+
+/// ファイルがあるか。読み取り専用なら、置き換えてはいけないので失敗にする。
+fn is_there(target: &Path) -> io::Result<bool> {
+    let old = fs::metadata(target).ok().map(|m| m.permissions());
+    if old.as_ref().is_some_and(fs::Permissions::readonly) {
+        return Err(ErrorKind::PermissionDenied.into());
+    }
+    Ok(old.is_some())
+}
+
+/// 隣に書いた、別名のファイル。名前を変えないまま捨てると、消える。
+struct Beside(PathBuf);
+
+impl Beside {
+    /// `copies` なら、前のファイルの属性を引き継ぐ。
+    fn write(target: &Path, bytes: &[u8], copies: bool) -> io::Result<Beside> {
+        // 同期は別のスレッドで同じフォルダに書く。書きかけのファイルが混ざらないよう、名前を毎回変える。
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let (process, n) = (std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+        let beside = Beside(target.with_file_name(format!(".memoris-{process}-{n}.memoris-tmp")));
+        if copies {
+            fs::copy(target, &beside.0)?;
+        }
+        write_synced(&beside.0, bytes)?;
+        Ok(beside)
+    }
+}
+
+impl Drop for Beside {
+    fn drop(&mut self) {
+        // 名前を変えた後なら、もうない
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 /// 停電しても空のファイルが残らないよう、ディスクに届くまで待つ。
@@ -259,6 +376,8 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// ディスクに届くまで待つ。単体テストでは待たない。停電は試せず、何万回も書くと遅いため。
 pub(crate) fn wait_for_disk(file: &fs::File) -> io::Result<()> {
+    #[cfg(test)]
+    held::check();
     if cfg!(test) { Ok(()) } else { file.sync_all() }
 }
 
@@ -277,6 +396,35 @@ fn has_other_names(_: &Path) -> bool {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    /// 同期は続けて何度も鍵を取る。待っている保存を、いつまでも後回しにしない。
+    #[test]
+    fn a_waiting_save_goes_before_the_next_file_of_sync() {
+        let (count, is_over) = (AtomicUsize::new(0), std::sync::atomic::AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !is_over.load(Ordering::SeqCst) {
+                    let _writing = writing_after_others();
+                    count.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            });
+            let mut most = 0;
+            for _ in 0..50 {
+                while count.load(Ordering::SeqCst) == 0 {
+                    std::thread::yield_now();
+                }
+                let before = count.load(Ordering::SeqCst);
+                let writing = writing();
+                most = most.max(count.load(Ordering::SeqCst) - before);
+                drop(writing);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            is_over.store(true, Ordering::SeqCst);
+            // 待ち始める直前に取られた 1 つは、待つしかない
+            assert!(most <= 2, "{most}");
+        });
+    }
 
     fn now() -> DateTime {
         DateTime::constant(2026, 12, 22, 15, 30, 45, 0)
