@@ -441,15 +441,33 @@ fn a_removed_heading_changes_neither_text_nor_name() {
             "上\n# Foo\nbody",
         ),
     ];
+    // ⌘O で名前を付けて作ったメモは、作ったときに題名が決まっている。
+    let starts: [fn() -> Ui; 2] = [
+        || Ui::named("Foo.md", "# Foo\nbody"),
+        || {
+            let mut ui = Ui::named("t.md", "");
+            ui.go_to("Foo");
+            ui.key(Key::Enter);
+            fs::remove_file(ui.notes().join("t.md")).unwrap();
+            ui.typed("body");
+            assert_eq!(ui.text(), "# Foo\nbody");
+            ui
+        },
+    ];
     let leaves: [Act; 2] = [|ui| ui.command('n'), |ui| ui.rt.window_focus(false)];
-    for (edit, want) in edits {
-        for leave in leaves {
-            let mut ui = Ui::named("Foo.md", "# Foo\nbody");
-            edit(&mut ui);
-            assert_eq!(ui.text(), want);
-            leave(&mut ui);
-            ui.wait(1.0);
-            assert_eq!((ui.files_there(), ui.read("Foo.md")), (vec!["Foo.md".to_owned()], want.to_owned()));
+    for start in starts {
+        for (edit, want) in edits {
+            for leave in leaves {
+                let mut ui = start();
+                edit(&mut ui);
+                assert_eq!(ui.text(), want);
+                leave(&mut ui);
+                ui.wait(1.0);
+                assert_eq!(
+                    (ui.files_there(), ui.read("Foo.md")),
+                    (vec!["Foo.md".to_owned()], want.to_owned())
+                );
+            }
         }
     }
 
@@ -465,6 +483,27 @@ fn a_removed_heading_changes_neither_text_nor_name() {
     ui.rt.window_focus(false);
     assert_eq!((ui.text(), ui.read("買い物.md")), ("卵", "卵".to_owned()));
     assert_eq!(ui.files_there(), ["t.md", "買い物.md"]);
+}
+
+/// ⌘O で付けた名前は、初めの保存ができなくても残す。
+#[cfg(unix)]
+#[test]
+fn a_name_given_to_a_new_note_stays_when_it_cannot_be_saved() {
+    let mut ui = Ui::with("a");
+    set_mode(&ui.notes(), 0o555);
+    if fs::write(ui.notes().join("x"), "").is_ok() {
+        return set_mode(&ui.notes(), 0o755); // root
+    }
+    ui.go_to("Foo");
+    ui.key(Key::Enter);
+    let failed = matches!(ui.rt.state.notice, Some(Notice::SaveFailed(_)));
+    set_mode(&ui.notes(), 0o755);
+    assert!(failed && !ui.notes().join("Foo.md").exists());
+    ui.typed("body");
+    ui.rt.state.edit.set_selection(0, "# Foo\n".len());
+    ui.key(Key::Backspace);
+    ui.rt.window_focus(false);
+    assert_eq!((ui.files_there(), ui.read("Foo.md")), (vec!["Foo.md".into(), "t.md".into()], "body".into()));
 }
 
 /// 題名の行がない間に窓を離れても、外で本文が変わっても、後で打った題名には付いていく。
