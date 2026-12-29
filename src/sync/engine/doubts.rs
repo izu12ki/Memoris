@@ -63,11 +63,9 @@ impl<T: Transport> Round<'_, T> {
                 if is_ours && !row.deleted {
                     // 自分が送ったもの。手元の中身は、その後のもの
                     if local.is_some() || entry.is_some() {
-                        // 移した先がもうサーバーにあるのに、前の名前へ文章を送っていた。空いた名前を使った別のメモなので、
-                        // `renames.txt` の行は、そのメモの行き先ではない
-                        if self.moves.get(key).is_some_and(|to| self.live_hash(to).is_some())
-                            && !self.marked.contains(&row.hash)
-                        {
+                        // 空いた名前を使った別のメモが届いていた。`renames.txt` の行は、そのメモの行き先ではない。
+                        // 送るときに覚えたものだけを信じる。初めのメモの文章なら、行がまだ要る
+                        if doubt.sent.get(&row.hash).is_some_and(|sending| sending.is_reused) {
                             self.reused.insert(key.to_owned(), row.hash.clone());
                         }
                         let entry = Entry { path: row.path, seq: row.seq, hash: row.hash, stamp: None };

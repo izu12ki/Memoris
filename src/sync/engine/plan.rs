@@ -24,20 +24,22 @@ pub(super) struct Plan {
 
 impl<T: Transport> Round<'_, T> {
     /// ディスクにあるかもしれないが、中を知らない。消えたことにも、書き込むこともしない。
-    fn is_hidden(&self, hidden: &BTreeSet<String>, key: &str) -> bool {
+    pub(super) fn is_hidden(&self, hidden: &BTreeSet<String>, key: &str) -> bool {
         !self.scan.files.contains_key(key)
             && (hidden.contains(key) || key.match_indices('/').any(|(at, _)| hidden.contains(&key[..at])))
     }
 
-    fn hidden(&self) -> BTreeSet<String> {
+    pub(super) fn hidden(&self) -> BTreeSet<String> {
         let lists = [&self.scan.unknown, &self.scan.too_large, &self.scan.clashing];
         lists.into_iter().flatten().map(|path| key(path)).collect()
     }
 
-    /// 覚えているのに、端末にないもの。
+    /// 覚えているのに、端末にないもの。移した先を送れないメモの、前の名前は入れない。
     pub(super) fn gone(&self) -> BTreeSet<String> {
         let hidden = self.hidden();
-        let is_gone = |key: &&String| !self.scan.files.contains_key(*key) && !self.is_hidden(&hidden, key);
+        let is_gone = |key: &&String| {
+            !self.scan.files.contains_key(*key) && !self.is_hidden(&hidden, key) && !self.is_held(key)
+        };
         self.record.files.keys().filter(is_gone).cloned().collect()
     }
 
@@ -192,6 +194,8 @@ impl<T: Transport> Round<'_, T> {
                 (Action::Upload { base }, Some(local), ..) => {
                     plan.outgoing.push(Outgoing { key, local, base, text: None })
                 }
+                // 移した先が送れるようになるまで、サーバーには前の名前で残す。待っても済まないので、`work_left` にはしない
+                (Action::RemoveRemote { .. }, ..) if self.is_held(&key) => {}
                 (Action::RemoveRemote { base }, _, Some(entry), _) => {
                     plan.deletions.push((key, entry.path, base));
                 }

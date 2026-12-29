@@ -201,7 +201,9 @@ impl<T: Transport> Round<'_, T> {
                     continue;
                 }
                 let hash = hash(&body);
-                let before = self.doubt(&file.key).sent.insert(hash.clone(), Sending::now(file.base));
+                let is_reused = file.text.is_none() && self.reused.contains_key(&file.key);
+                let sending = Sending { is_reused, ..Sending::now(file.base) };
+                let before = self.doubt(&file.key).sent.insert(hash.clone(), sending);
                 sent.push((file, hash.clone(), before));
                 uploads.push(Upload {
                     path: path.clone(),
