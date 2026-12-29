@@ -3,7 +3,7 @@
 use super::files::names_in;
 use super::remote::is_safe;
 use super::{Entry, Kind, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record};
-use crate::store::Stamp;
+use crate::store::{Stamp, is_beside};
 use rune_sha::{hex_lower, sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -50,6 +50,8 @@ pub struct Scan {
     /// `key` が同じファイルが 2 つ以上あり、選ばなかったほう。選んだほうは、ふつう `files` にある。
     /// 濁点の書き方だけが違えば、`files` と同じパスになる。
     pub clashing: Vec<String>,
+    /// 前に書きかけたまま残った、このアプリのファイル。
+    pub(super) left_over: Vec<PathBuf>,
 }
 
 /// 見つけたファイル。中はまだ見ていない。
@@ -92,6 +94,9 @@ pub fn scan(folder: &Path, record: &Record) -> io::Result<Scan> {
         for entry in entries {
             let (name, file) = (entry.file_name(), entry.path());
             if name.as_encoded_bytes().starts_with(b".") {
+                if is_beside(&name) {
+                    scan.left_over.push(file);
+                }
                 evicted.extend(evicted_name(&name).map(|name| path_in(&parent, OsStr::new(&name)).0));
                 continue;
             }

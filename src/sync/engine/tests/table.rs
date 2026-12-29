@@ -181,6 +181,25 @@ fn a_file_with_a_decomposed_name_put_back_is_not_deleted() {
     assert_eq!((a.files().len(), last_seq(&server)), (2, 2));
 }
 
+/// 書いている間にフォルダの名前が変わると、書きかけのファイルは、そこで消せない。次の回に消す。
+#[test]
+fn a_half_written_file_in_a_renamed_folder_does_not_stay() {
+    let (server, a, b) = pair(&[("old/a.md", "a")]);
+    a.write("old/a.md", "a2");
+    a.sync_all(&server);
+    let (old, new) = (b.at("old"), b.at("new"));
+    gap::set(Some(Box::new(move || drop(fs::rename(&old, &new)))));
+    b.sync(&server);
+    gap::set(None);
+    // 同じ名前でも、ほかのアプリが書いているものには触らない
+    let other = ".memoris-0-0.memoris-tmp";
+    b.write(other, "");
+    b.sync(&server);
+    b.sync(&server);
+    let hidden: Vec<_> = b.files().into_keys().filter(|path| path.contains(".memoris-")).collect();
+    assert_eq!(hidden, [other]);
+}
+
 #[cfg(unix)]
 #[test]
 fn what_could_not_be_written_waits_without_blocking_the_rest() {
