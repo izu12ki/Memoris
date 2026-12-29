@@ -207,8 +207,8 @@ struct Outgoing {
     base: u64,
 }
 
-/// 送る中身の `hash` ごとの、送る先の `key`。
-type NewNames = BTreeMap<String, Vec<String>>;
+/// この回の後もフォルダに残る中身の `hash` ごとの、その `key`。
+type Kept = BTreeMap<String, BTreeSet<String>>;
 
 /// 調べた結果から決めた、ファイルかサーバーを変える仕事。始める前に、記録の `doubts` に入れて保存する。
 #[derive(Default)]
@@ -303,15 +303,22 @@ impl<T: Transport> Round<'_, T> {
             if attempt == 0 && answer == Some(Answer::RestoreFromServer) {
                 self.forget_to_restore()?;
             }
-            self.refuse_many_gone(&answer)?;
+            let gone = self.gone();
+            let known = self.record.files.keys().filter(|key| !self.is_deleted(key)).count();
+            let kept = self.kept(&Plan::default());
+            self.refuse_many_gone(known, self.lost(gone.clone(), &kept), &answer)?;
             if attempt == 0 {
                 self.meet_server()?;
             }
             self.receive()?;
             let mut plan = self.settle()?;
+            // 受け取った変更が、残っていたほうを外すか置き換えるなら、それは残っていることにならない
+            let kept = self.kept(&plan);
+            let lost = self.lost(plan.deletions.iter().map(|(key, ..)| key.clone()).collect(), &kept);
+            self.refuse_many_gone(known, &lost & &gone, &answer)?;
             self.remove(std::mem::take(&mut plan.removals))?;
             let mut again = self.download(&mut plan)?;
-            again |= self.send(plan.deletions, plan.outgoing)?;
+            again |= self.send(plan.deletions, plan.outgoing, &lost, kept)?;
             if !self.sent.is_empty() {
                 // ほかの端末の行が間にある。それを受け取れば、自分の行も過ぎる
                 again |= self.receive()?;
@@ -325,25 +332,27 @@ impl<T: Transport> Round<'_, T> {
     }
 
     /// 削除と、追加や変更を送る。
-    /// サーバーにある中身を別の名前でも送るなら、移したもの。新しい名前が届くまで、前の名前を消さず、上書きもしない。
-    /// 容量がいっぱいで送れないときも、ほかの端末には前の名前のまま残る。
+    /// サーバーにある中身が、フォルダに別の名前で残っているなら、移したもの。それがサーバーに届くまで、
+    /// 前の名前を消さず、上書きもしない。容量がいっぱいで送れないときも、ほかの端末には前の名前のまま残る。
+    /// `lost` の削除は、待たずに送る。
     fn send(
         &mut self,
         deletions: Vec<(String, String, u64)>,
         outgoing: Vec<Outgoing>,
+        lost: &BTreeSet<String>,
+        mut kept: Kept,
     ) -> Result<bool, Halted> {
-        let mut names = NewNames::new();
+        // 受け取るときに作った控え
         for file in &outgoing {
-            names.entry(file.local.hash.clone()).or_default().push(file.key.clone());
+            kept.entry(file.local.hash.clone()).or_default().insert(file.key.clone());
         }
-        let (mut moved, gone): (Vec<_>, Vec<_>) = deletions
-            .into_iter()
-            .partition(|(key, ..)| self.live_hash(key).is_some_and(|hash| names.contains_key(hash)));
+        let (gone, mut moved): (Vec<_>, Vec<_>) =
+            deletions.into_iter().partition(|(key, ..)| lost.contains(key));
         let mut again = self.delete(gone)?;
         let mut waiting = outgoing;
         while !waiting.is_empty() {
             let (ready, rest): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|file| {
-                self.live_hash(&file.key) == Some(&file.local.hash) || self.may_replace(&file.key, &names)
+                self.live_hash(&file.key) == Some(&file.local.hash) || self.may_replace(&file.key, &kept)
             });
             waiting = rest;
             if !ready.is_empty() {
@@ -358,21 +367,21 @@ impl<T: Transport> Round<'_, T> {
             // ほかのファイルに空きを使われないように、1 つの輪だけを、終わりまで順に送る
             let mut files: Vec<_> = waiting.into_iter().map(Some).collect();
             for (step, at) in circle.into_iter().enumerate() {
-                if step == 0 || files[at].as_ref().is_some_and(|file| self.may_replace(&file.key, &names)) {
+                if step == 0 || files[at].as_ref().is_some_and(|file| self.may_replace(&file.key, &kept)) {
                     again |= self.upload(files[at].take().into_iter().collect())?;
                 }
             }
             waiting = files.into_iter().flatten().collect();
         }
-        moved.retain(|(key, ..)| self.may_replace(key, &names));
+        moved.retain(|(key, ..)| self.may_replace(key, &kept));
         again |= self.delete(moved)?;
         Ok(again)
     }
 
-    /// `key` のサーバーの中身を、なくしてよいか。別の名前でも送るなら、それが届いた後だけ。
-    fn may_replace(&self, key: &str, names: &NewNames) -> bool {
+    /// `key` のサーバーの中身を、なくしてよいか。フォルダに別の名前で残っているなら、それが届いた後だけ。
+    fn may_replace(&self, key: &str, kept: &Kept) -> bool {
         let Some(hash) = self.live_hash(key) else { return true };
-        names.get(hash).is_none_or(|names| names.iter().any(|name| self.live_hash(name) == Some(hash)))
+        kept.get(hash).is_none_or(|names| names.iter().any(|name| self.live_hash(name) == Some(hash)))
     }
 
     /// 名前の入れ替えのように、互いに待ち合うものの輪を 1 つ、送る順の番号で返す。なければ空。
@@ -502,34 +511,46 @@ impl<T: Transport> Round<'_, T> {
         self.waiting.get(key).is_some_and(|row| row.deleted)
     }
 
-    /// `gone` から、中身が別の名前で残っているものを除く。新しい名前が届くまで前の名前を消さないので、なくならない。
-    /// 残っている 1 件で除くのは、同じ中身の 1 件だけ。
-    fn lost(&self) -> BTreeSet<String> {
-        let mut left: BTreeMap<&String, usize> = BTreeMap::new();
-        for local in self.scan.files.values().filter(|local| self.is_usable(&local.path)) {
-            *left.entry(&local.hash).or_default() += 1;
+    /// 端末に残る中身。`plan` で外すものと、サーバーの中身に置き換わるものは入れない。
+    /// 控えを残して置き換わるものは入れる。
+    fn kept(&self, plan: &Plan) -> Kept {
+        let replaced = plan.incoming.iter().filter(|file| !file.keeps_both).map(|file| &file.key);
+        let ends: BTreeSet<_> = plan.removals.iter().map(|(key, _)| key).chain(replaced).collect();
+        let mut kept = Kept::new();
+        for (key, local) in &self.scan.files {
+            if self.is_usable(&local.path) && !ends.contains(key) {
+                kept.entry(local.hash.clone()).or_default().insert(key.clone());
+            }
         }
-        let mut lost = self.gone();
-        lost.retain(|key| match self.known_hash(key).and_then(|hash| left.get_mut(hash)) {
+        kept
+    }
+
+    /// `gone` から、中身が別の名前で残っているものを除く。残っている 1 件で除くのは、同じ中身の 1 件だけ。
+    fn lost(&self, mut gone: BTreeSet<String>, kept: &Kept) -> BTreeSet<String> {
+        let mut left: BTreeMap<_, _> = kept.iter().map(|(hash, names)| (hash, names.len())).collect();
+        gone.retain(|key| match self.known_hash(key).and_then(|hash| left.get_mut(hash)) {
             Some(count) if *count > 0 => {
                 *count -= 1;
                 false
             }
             _ => true,
         });
-        lost
+        gone
     }
 
-    /// 尋ねたときより多くなくなっていたら、答えは使わない。
-    fn refuse_many_gone(&mut self, answer: &Option<Answer>) -> Result<(), Halted> {
-        let gone = self.lost();
-        let known = self.record.files.keys().filter(|key| !self.is_deleted(key)).count();
-        let is_agreed = matches!(answer, Some(Answer::DeleteEverywhere(asked)) if gone.is_subset(asked));
-        if is_agreed || too_many(known, gone.len()).is_none() {
+    /// 尋ねたときより多くなくなっていたら、答えは使わない。`known` は、受け取る前に覚えていた件数。
+    fn refuse_many_gone(
+        &mut self,
+        known: usize,
+        lost: BTreeSet<String>,
+        answer: &Option<Answer>,
+    ) -> Result<(), Halted> {
+        let is_agreed = matches!(answer, Some(Answer::DeleteEverywhere(asked)) if lost.is_subset(asked));
+        if is_agreed || too_many(known, lost.len()).is_none() {
             return Ok(());
         }
-        let count = gone.len();
-        self.report.gone = gone;
+        let count = lost.len();
+        self.report.gone = lost;
         Err(Some(Stopped::ManyGone(count)))
     }
 
@@ -3842,6 +3863,105 @@ mod tests {
         assert_eq!((a.files(), live(&server)), (map(&files), map(&files)));
     }
 
+    /// `folder` の 12 件の、パスと文章。
+    fn twelve(folder: &str) -> BTreeMap<String, String> {
+        (0..12).map(|n| (format!("{folder}/{n}.md"), format!("text {n}"))).collect()
+    }
+
+    /// `folders` のそれぞれに、同じ 12 件がある 2 台。
+    fn pair_of_folders(folders: &[&str]) -> (FakeServer, Device, Device) {
+        let files: Vec<_> = folders.iter().flat_map(|folder| twelve(folder)).collect();
+        pair(&files.iter().map(|(path, text)| (&**path, &**text)).collect::<Vec<_>>())
+    }
+
+    /// 移した先のファイルを、ほかの端末が消していれば、移した文章も残らない。消す前に尋ねる。
+    #[test]
+    fn a_folder_moved_onto_one_deleted_elsewhere_is_asked_about() {
+        for deletes in [true, false] {
+            let (server, a, b) = pair_of_folders(&["in"]);
+            twelve("out").iter().for_each(|(path, text)| b.write(path, text));
+            b.sync_all(&server);
+            fs::remove_dir_all(b.at("out")).unwrap();
+            assert_eq!(b.sync_all(&server).stopped, None);
+            fs::rename(a.at("in"), a.at("out")).unwrap();
+            let gone: BTreeSet<String> = twelve("in").into_keys().collect();
+            for _ in 0..2 {
+                let report = a.sync(&server);
+                assert_eq!((report.stopped, &report.gone), (Some(Stopped::ManyGone(12)), &gone));
+                assert_eq!((a.files(), a.removed(), live(&server)), (twelve("out"), map(&[]), twelve("in")));
+            }
+            let answer = if deletes { Answer::DeleteEverywhere(gone) } else { Answer::RestoreFromServer };
+            assert_eq!(a.run(server.clone(), Some(answer)).stopped, None);
+            a.sync_all(&server);
+            b.sync_all(&server);
+            let left = if deletes { map(&[]) } else { twelve("in") };
+            assert_eq!((a.files(), b.files(), live(&server)), (left.clone(), left.clone(), left));
+            assert_eq!((a.removed().len(), b.removed().len()), (12, if deletes { 12 } else { 0 }));
+        }
+    }
+
+    /// 2 台が、同じ中身の別々のほうを消した。
+    #[test]
+    fn two_copies_deleted_on_two_devices_are_asked_about() {
+        let (server, a, b) = pair_of_folders(&["in", "bak"]);
+        fs::remove_dir_all(a.at("in")).unwrap();
+        fs::remove_dir_all(b.at("bak")).unwrap();
+        // 同じ中身が残っていて、サーバーにもある
+        assert_eq!(b.sync(&server).stopped, None);
+        assert_eq!(live(&server), twelve("in"));
+        assert_eq!(a.sync(&server).stopped, Some(Stopped::ManyGone(12)));
+        assert_eq!((a.files(), a.removed(), live(&server)), (twelve("bak"), map(&[]), twelve("in")));
+    }
+
+    /// 残っているファイルが、ほかの端末の新しい中身に置き換わるなら、消したものは残らない。
+    #[test]
+    fn a_copy_about_to_be_replaced_does_not_account_for_one_that_is_gone() {
+        let (server, a, b) = pair_of_folders(&["in", "bak"]);
+        twelve("bak").iter().for_each(|(path, text)| b.write(path, &format!("{text} more")));
+        b.sync_all(&server);
+        let before = live(&server);
+        fs::remove_dir_all(a.at("in")).unwrap();
+        assert_eq!(a.sync(&server).stopped, Some(Stopped::ManyGone(12)));
+        assert_eq!((a.files(), live(&server)), (twelve("bak"), before));
+
+        // 少なければ、いつもの削除と同じように、待たずに送る
+        let (server, a, b) = pair(&[("x.md", "x"), ("copy.md", "x"), ("c.md", "c")]);
+        b.write("copy.md", "new");
+        b.sync_all(&server);
+        a.delete("x.md");
+        assert_eq!(a.sync(&server).stopped, None);
+        assert_eq!(live(&server), map(&[("copy.md", "new"), ("c.md", "c")]));
+    }
+
+    /// 移した先の名前を、ほかの端末が使っていた。その中身を受け取れず、控えを送れない間は、
+    /// 前の名前を消さず、上書きもしない。
+    #[test]
+    fn old_names_stay_until_a_conflict_has_been_downloaded() {
+        let (server, a, b) = pair_of_folders(&["in"]);
+        twelve("out").iter().for_each(|(path, text)| b.write(path, &format!("{text} from b")));
+        b.sync_all(&server);
+        let before = live(&server);
+        fs::rename(a.at("in"), a.at("out")).unwrap();
+        a.write("in/0.md", "new");
+        let other = server.clone();
+        let before_each = move |request: &Request| {
+            if request.method == Method::Get && request.target.starts_with("/v1/files/") {
+                other.fail_next(1);
+            }
+            None
+        };
+        let report = a.run(Meddler { server: server.clone(), before: before_each }, None);
+        assert_eq!(report.stopped, Some(Stopped::Offline));
+        b.sync_all(&server);
+        assert_eq!((live(&server), b.files(), b.removed()), (before.clone(), before, map(&[])));
+
+        a.sync_all(&server);
+        b.sync_all(&server);
+        assert_eq!((a.files().len(), b.files(), live(&server)), (25, a.files(), a.files()));
+        let texts: BTreeSet<_> = b.files().into_values().collect();
+        assert!(twelve("in").values().all(|text| texts.contains(text)));
+    }
+
     #[test]
     fn groups_are_small() {
         let len = |sizes: &[u64]| group_len(sizes.iter().copied());
@@ -4065,6 +4185,42 @@ mod tests {
             self.steps.push(format!("  端末 {name}: 順に送る {way} {chosen:?} {texts:?}"));
         }
 
+        /// どの端末でも同じ 1 つのフォルダを消すか、そこへほかのすべてを移すか写す。またはほかのすべてを消す。
+        fn gather(&mut self, name: usize, folder: &Path, way: usize) {
+            const TO: &str = "移動";
+            let files: Vec<String> = names(folder).into_iter().collect();
+            // 同期が書いている途中のファイルには触らない
+            let files: Vec<&String> = files.iter().filter(|path| !path.ends_with("-tmp")).collect();
+            let (inside, outside): (Vec<&String>, Vec<_>) = files.iter().partition(|path| parent(path) == TO);
+            let drop_file = |person: &mut Person, path: &str| {
+                person.replace(name, folder, path, "");
+                fs::remove_file(folder.join(path)).unwrap();
+            };
+            if way == 0 {
+                inside.iter().for_each(|path| drop_file(self, path));
+            } else if way == 3 {
+                outside.iter().for_each(|path| drop_file(self, path));
+            } else {
+                fs::create_dir_all(folder.join(TO)).unwrap();
+                for path in outside {
+                    let to = join(TO, file_name(path));
+                    if names(folder).iter().any(|found| key(found) == key(&to)) {
+                        continue;
+                    }
+                    let text = fs::read_to_string(folder.join(path)).unwrap();
+                    self.replace(name, folder, &to, &text);
+                    fs::write(folder.join(&to), text).unwrap();
+                    if way == 1 {
+                        drop_file(self, path);
+                    }
+                }
+            }
+            self.steps.push(format!(
+                "  端末 {name}: {} {files:?}",
+                ["移した先を消す", "移す", "写す", "元を消す"][way]
+            ));
+        }
+
         fn act_on(&mut self, name: usize, folder: &Path, path: &str) {
             let files: Vec<String> = names(folder).into_iter().collect();
             let old = files.iter().find(|found| key(found) == key(path));
@@ -4075,6 +4231,10 @@ mod tests {
             let read = |path: &String| fs::read_to_string(folder.join(path)).unwrap();
             if self.seed >= FULL && files.len() > 1 && self.dice.one_in(4) {
                 return self.shuffle(name, folder, &files);
+            }
+            if self.seed >= FULL && self.dice.one_in(8) {
+                let way = self.dice.roll(3);
+                return self.gather(name, folder, way);
             }
             let step = match (self.dice.roll(22), some) {
                 (20..=21, _) => {
@@ -4196,6 +4356,14 @@ mod tests {
     /// ここからの種では、サーバーの容量も、いっぱいになったり空いたりする。
     const FULL: u64 = 2_000_000;
 
+    /// 端末が覚えている `key`。ほかの端末で消えたと、もう分かっているものは除く。
+    fn known_to(device: &Device) -> BTreeSet<String> {
+        let Some(record) = Record::load(&device.places.record) else { return BTreeSet::new() };
+        let deleted: BTreeSet<_> =
+            record.waiting.iter().filter(|row| row.deleted).map(|row| key(&row.path)).collect();
+        record.files.into_keys().filter(|key| !deleted.contains(key)).collect()
+    }
+
     /// 種 `seed` の手順を行い、すべての端末が同じになり、書いた文章が残っていることを確かめる。
     fn agree(seed: u64) {
         let person = Person {
@@ -4242,6 +4410,9 @@ mod tests {
                     clock.set(clock.get() + 1.second());
                 }
                 log(format!("端末 {name}: 同期 {answer:?} {odds} {limit} {kills}"));
+                let asked = answer.is_some();
+                let (live_before, known) = (live(&server), known_to(device));
+                let files_before: BTreeSet<_> = device.files().keys().map(|path| key(path)).collect();
                 let (person, folder) = (person.clone(), device.places.folder.clone());
                 let transport = Chaos { server: server.clone(), person, name, folder, odds };
                 let left = Cell::new(limit);
@@ -4298,6 +4469,21 @@ mod tests {
                         if stopped.is_none() && !report.work_left {
                             person_now().finish(name, &device.places.folder, start);
                         }
+                        // 尋ねない回に、この端末の削除で、サーバーからもこの端末からもなくなる文章は、尋ねる件数より少ない。
+                        // ほかの端末に残る写しは、次の同期で外れるので、数に入れない
+                        if seed >= FULL && odds == 0 && !asked {
+                            let live_now = live(&server);
+                            let mut texts: BTreeSet<_> = live_now.values().cloned().collect();
+                            texts.extend(here());
+                            let keys: BTreeSet<_> = live_now.keys().map(|path| key(path)).collect();
+                            let lost = live_before.iter().map(|(path, text)| (key(path), text));
+                            let lost: Vec<_> = lost
+                                .filter(|(key, text)| !keys.contains(key) && !texts.contains(*text))
+                                .collect();
+                            assert!(lost.iter().all(|(key, _)| !files_before.contains(key)), "{lost:?}");
+                            let count = lost.iter().filter(|(key, _)| known.contains(key)).count();
+                            assert_eq!(too_many(known.len(), count), None, "尋ねずに消えた {lost:?}");
+                        }
                         // 何も起きない回では、手元に残した文章が、サーバーからなくなることはない
                         if seed >= FULL && odds == 0 && limit == usize::MAX {
                             let (texts_after, here_after) = (on_server(), here());
@@ -4339,6 +4525,23 @@ mod tests {
                 // 消すと答えて送った後に、つながらなくなるか終わって、もう一度尋ねることがある
                 sync_one(name, 2, usize::MAX, false);
                 sync_one(name, 0, usize::MAX, false);
+                continue;
+            }
+            // 2 台が、同じファイルを別々に片付ける
+            if seed >= FULL && roll(12) == 0 {
+                let other = (name + 1) % devices.len();
+                let gather = |name: usize, way| person_now().gather(name, &devices[name].places.folder, way);
+                sync_one(other, 0, usize::MAX, false);
+                sync_one(name, 0, usize::MAX, false);
+                gather(other, 2);
+                sync_one(other, 0, usize::MAX, false);
+                if roll(2) == 0 {
+                    sync_one(name, 0, usize::MAX, false);
+                }
+                gather(other, [0, 0, 3, 1][roll(4)]);
+                sync_one(other, 0, usize::MAX, false);
+                gather(name, [1, 1, 3, 0][roll(4)]);
+                sync_one(name, [0, 0, 4][roll(3)], usize::MAX, false);
                 continue;
             }
             // 途中で終わった後は、送り受けしていたファイルを、すぐに戻すことが多い
@@ -4436,7 +4639,9 @@ mod tests {
             (0..70)
                 .chain([99, 607, 1277, 112, 369, 760, 2439, 6267, 343])
                 .chain(GAPS..GAPS + 30)
-                .chain(FULL..FULL + 30),
+                .chain(FULL..FULL + 30)
+                // 移した先が消えたのに尋ねない
+                .chain([FULL + 105]),
         );
     }
 

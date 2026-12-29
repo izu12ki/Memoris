@@ -172,7 +172,7 @@ So that a lost folder does not empty every computer, Memoris stops syncing, and 
 - **Delete everywhere:** the missing files are deleted from Cloudflare and from your other computers, which move them to `removed`. Cloudflare keeps them for 30 days.
 - **Restore from server:** Cloudflare's copies are downloaded back into your folder. Nothing is deleted.
 
-Files that you only moved or renamed inside the notes folder do not count, because their contents are still there. They still count if you also edited them, or if the new name, or a folder it is in, starts with `.` and so is not synced. If you are asked after such a move, **Delete everywhere** sends the edited files under their new names and deletes the old ones, but files under a `.` name stay only on this computer. **Restore from server** brings the old names back beside the new ones.
+Files that you only moved or renamed inside the notes folder do not count, because their contents are still there. Nor does a deleted file that has an identical copy in the folder. They still count if you also edited them, if another computer has deleted or changed the remaining file, or if the new name, or a folder it is in, starts with `.` and so is not synced. If you are asked after such a move, **Delete everywhere** sends the edited files under their new names and deletes the old ones, but files under a `.` name stay only on this computer. **Restore from server** brings the old names back beside the new ones.
 
 After changing the folder, sync waits until you press **Sync this folder** in Settings → Sync, which combines the two. A file that Memoris cannot read or sync, such as one in an unreadable subfolder, is not counted as deleted.
 
