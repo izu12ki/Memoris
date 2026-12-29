@@ -98,6 +98,7 @@ pub(super) const WORDS: Words = Words {
     choose_other: "다른 폴더 선택…",
     folder_missing: "메모 폴더를 찾을 수 없습니다",
     save_failed: "저장할 수 없습니다. 내용은 그대로 남아 있습니다",
+    rename_failed: "파일 이름을 바꿀 수 없습니다. 내용은 이전 이름으로 저장했습니다",
     open_failed: "열 수 없습니다",
     page_not_opened: "브라우저를 열 수 없습니다. 이 주소를 직접 여세요:",
     not_utf8: "UTF-8 텍스트가 아니어서 이 파일을 열 수 없습니다",

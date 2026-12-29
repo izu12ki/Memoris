@@ -201,6 +201,19 @@ impl State {
         }
     }
 
+    /// 本文の `at` に、`by` の長さの文字を足した。その後ろを指す位置をずらす。
+    pub(super) fn shift_tables(&mut self, at: usize, by: usize) {
+        if let Some(cell) = &mut self.tables.cell {
+            if cell.table >= at {
+                cell.table += by;
+            }
+        } else if let Some((from, _)) = &mut self.tables.moved
+            && *from >= at
+        {
+            *from += by;
+        }
+    }
+
     /// 本文が入れ替わった後、同じセルに戻る。なくなっていれば、表の外に出る。
     pub(super) fn reload_cell(&mut self) {
         let Some(cell) = self.tables.cell.take() else { return };

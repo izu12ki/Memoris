@@ -2,6 +2,7 @@
 use super::find::Find;
 use super::fonts::FontPage;
 use super::images::Images;
+use super::naming::Naming;
 use super::popup::Popup;
 use super::settings::Tab;
 use super::settings_sync::SyncPage;
@@ -22,6 +23,8 @@ use std::{fs, io};
 #[derive(Debug, PartialEq)]
 pub enum Notice {
     SaveFailed(String),
+    /// 題名に合わせて名前を変えられなかった。本文は前の名前で保存してある。
+    RenameFailed(String),
     OpenFailed(String),
     /// ブラウザで開けなかったページの URL。
     PageNotOpened(String),
@@ -55,7 +58,7 @@ pub struct State {
     pub config: Config,
     pub recent: Recent,
     /// 前に見ていたメモと、戻る前に見ていたメモ。どちらも最後が新しい。
-    trail: (Vec<PathBuf>, Vec<PathBuf>),
+    pub(super) trail: (Vec<PathBuf>, Vec<PathBuf>),
     pub pins: Pins,
     /// 画面に出すピン留め。`pins` のうち、ファイルがあるもの。
     pub pinned: Vec<(PathBuf, String)>,
@@ -85,6 +88,7 @@ pub struct State {
     discard: bool,
     /// 外で消されたことを受け入れた。離れるときに作り直さない。
     pub(super) let_go: bool,
+    pub(super) naming: Naming,
     pub sidebar_open: bool,
     pub find: Find,
     pub within: Within,
@@ -158,6 +162,7 @@ impl State {
             quitting: false,
             discard: false,
             let_go: false,
+            naming: Naming::default(),
             sidebar_open: !config_dir.join(CLOSED).exists(),
             find: Find::default(),
             within: Within::default(),
@@ -203,7 +208,9 @@ impl State {
     }
 
     pub fn open_path(&mut self, path: &Path) {
-        self.switch(|_| Document::open(path));
+        // 開いているメモを選んだのなら、離れるときに名前が変わっても、同じメモを開く。
+        let own = !self.is_new_note() && self.doc.as_ref().is_some_and(|d| d.path == path);
+        self.switch(|s| Document::open(s.doc.as_ref().filter(|_| own).map_or(path, |d| &d.path)));
     }
 
     pub fn open_today(&mut self, date: Date) {
@@ -216,7 +223,7 @@ impl State {
         self.switch(|s| {
             // すべてのファイルは読まず、一覧の題名とファイルの名前とだけ比べる。
             let taken = s.titles.iter().chain(&s.pinned).map(|(_, title)| title.as_str());
-            let title = store::untitled(&folder, s.words().untitled, taken);
+            let title = store::untitled(&folder, s.words().untitled, taken, None);
             Ok(store::new_note(&folder, &title))
         });
     }
@@ -230,10 +237,7 @@ impl State {
 
     /// 今のメモを保存してから切り替える。保存できなければ、内容を失わないよう切り替えない。
     fn switch(&mut self, open: impl FnOnce(&State) -> Result<Document, OpenError>) {
-        let from = self.doc.as_ref().map(|d| d.path.clone());
-        if self.replace_doc(open)
-            && let Some(from) = from
-        {
+        if let Some(from) = self.replace_doc(open) {
             self.trail.1.clear();
             // 何も書かずに離れた新しいメモには、戻れない。
             if from.is_file() {
@@ -251,7 +255,7 @@ impl State {
             if to == from || !to.is_file() {
                 continue;
             }
-            if self.replace_doc(|_| Document::open(&to)) {
+            if let Some(from) = self.replace_doc(|_| Document::open(&to)) {
                 let (back, ahead) = &mut self.trail;
                 if from.is_file() {
                     (if forward { back } else { ahead }).push(from);
@@ -265,35 +269,38 @@ impl State {
         }
     }
 
-    /// 別のメモに替えたら true。
-    fn replace_doc(&mut self, open: impl FnOnce(&State) -> Result<Document, OpenError>) -> bool {
+    /// 別のメモに替えたら、離れたメモのパスを返す。離れるときに名前が変わっていれば、新しいほう。
+    fn replace_doc(&mut self, open: impl FnOnce(&State) -> Result<Document, OpenError>) -> Option<PathBuf> {
         self.leave();
         if self.is_dirty() {
-            return false;
+            return None;
         }
         match open(self) {
             // もう開いているなら、キャレットと取り消しの履歴を残す。
             Ok(doc) if self.doc.as_ref().is_some_and(|d| d.path == doc.path && d.text == doc.text) => {
                 self.focus_editor();
-                false
+                None
             }
             Ok(doc) => {
-                // 控えを残した知らせは、読んで閉じるまで出しておく。
-                if !matches!(self.notice, Some(Notice::Conflict(_) | Notice::SyncConflict(_))) {
+                // 控えを残した知らせと、離れたメモの名前の知らせは、読んで閉じるまで出しておく。
+                if !matches!(
+                    self.notice,
+                    Some(Notice::Conflict(_) | Notice::SyncConflict(_) | Notice::RenameFailed(_))
+                ) {
                     self.notice = None;
                 }
-                let moved = self.doc.as_ref().is_none_or(|d| d.path != doc.path);
+                let from = self.doc.as_ref().map(|d| d.path.clone()).filter(|path| *path != doc.path);
                 self.show(doc);
-                moved
+                from
             }
             Err(OpenError::NotUtf8) => {
                 self.notice = Some(Notice::NotUtf8);
-                false
+                None
             }
             Err(OpenError::Io(e)) => {
                 self.notice = Some(Notice::OpenFailed(e.to_string()));
                 self.prune_list();
-                false
+                None
             }
         }
     }
@@ -348,6 +355,7 @@ impl State {
             self.note_is_there();
             self.remember();
         }
+        self.watch_name();
     }
 
     pub fn start_watching(&mut self, wake: Waker) {
@@ -468,6 +476,13 @@ impl State {
     /// 変換中の文字を確定し、必要なら今すぐ保存する。メモを切り替える前に必ず呼ぶ。
     pub fn flush(&mut self) {
         self.finish_typing();
+        self.settle_title();
+        self.save();
+    }
+
+    /// 題名には触らずに保存する。題名を書いている途中でも使える。
+    pub fn save_now(&mut self) {
+        self.finish_typing();
         self.save();
     }
 
@@ -482,6 +497,7 @@ impl State {
         {
             doc.restore();
         }
+        self.settle_title();
         self.save();
     }
 
@@ -525,6 +541,8 @@ impl State {
             self.caret_rests = clock + CARET_REST;
         }
         let mut redraw = self.follow_caret();
+        // 補った題名も、すぐ下で保存を予約する。
+        redraw |= self.left_title();
         redraw |= self.list_images();
         redraw |= self.images_arrived();
         redraw |= self.finish_copying_image(tx);
@@ -602,9 +620,15 @@ impl State {
         }
     }
 
-    fn look_at_disk(&mut self) {
+    pub(super) fn look_at_disk(&mut self) {
+        let is_new = self.is_new_note();
         let Some(doc) = &mut self.doc else { return };
         match doc.disk_state() {
+            // ほかでできた、関係のないメモ。書き始めた画面を、その内容に入れ替えない。
+            Ok(DiskState::Changed) if is_new => {
+                let _writing = store::writing();
+                self.avoid_newcomer();
+            }
             Ok(DiskState::Changed) => {
                 doc.text.clone_from(&self.edit.text);
                 if doc.is_dirty() {
@@ -656,11 +680,11 @@ impl State {
 
     /// 開いているメモのファイルの名前が変わった。
     pub(super) fn rename_note(&mut self, to: PathBuf) {
-        let Some(doc) = &mut self.doc else { return };
-        let old = std::mem::replace(&mut doc.path, to);
-        // 覚えられなくても、編集は続けられる。
-        let _ = self.recent.rename(&old, &doc.path);
-        let _ = self.pins.rename(&old, &doc.path);
+        let Some(old) = self.doc.as_ref().map(|d| d.path.clone()) else { return };
+        self.follow_path(&old, &to);
+        if let Some(doc) = &mut self.doc {
+            doc.path = to;
+        }
         self.follow();
         self.prune_list();
     }
@@ -674,6 +698,7 @@ impl State {
                 self.doc = Some(doc);
                 self.sync_list();
                 self.is_back();
+                self.watch_name();
             }
             Err(OpenError::NotUtf8) => self.notice = Some(Notice::NotUtf8),
             Err(OpenError::Io(_)) => {}
@@ -715,22 +740,29 @@ impl State {
         !self.quitting
     }
 
-    fn save(&mut self) {
+    /// 本文が、開いているファイルにあれば true。保存できないか、競合して入れ替わったら false。
+    pub(super) fn save(&mut self) -> bool {
         self.autosave.saved();
         self.retry = None;
         self.touched = false;
         // 名前を確かめてから書き終えるまでに、同期が名前を変えると、前の名前のファイルができてしまう。
         let writing = store::writing();
         self.follow_rename();
-        let Some(doc) = &mut self.doc else { return };
+        self.avoid_newcomer();
+        let Some(doc) = &mut self.doc else { return false };
         doc.text.clone_from(&self.edit.text);
         let saved = doc.save_while(&writing, now());
+        let has_file = doc.has_file();
         drop(writing);
+        if has_file {
+            self.note_has_file();
+        }
         match saved {
             Ok(SaveOutcome::Unchanged) => {
                 if matches!(self.notice, Some(Notice::SaveFailed(_))) {
                     self.notice = None;
                 }
+                true
             }
             Ok(SaveOutcome::Saved) => {
                 if matches!(
@@ -744,19 +776,23 @@ impl State {
                 self.syncing.saved();
                 self.follow();
                 self.remember();
+                true
             }
             Ok(SaveOutcome::Conflict { copy }) => {
-                let text = doc.text.clone();
+                let text = self.doc.as_ref().map(|d| d.text.clone()).unwrap_or_default();
                 self.replace_text(&text);
+                self.watch_name();
                 self.syncing.saved();
                 // 知らせを見る前に終了しても、一覧から見つけられるようにする。
                 let _ = self.recent.touch(&copy);
                 self.remember();
                 self.notice = Some(Notice::Conflict(copy));
+                false
             }
             Err(e) => {
                 self.notice = Some(Notice::SaveFailed(e.to_string()));
                 self.retry = Some(self.clock + RETRY);
+                false
             }
         }
     }

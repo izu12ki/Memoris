@@ -101,6 +101,7 @@ pub(super) const WORDS: Words = Words {
     choose_other: "Choisir un autre dossier…",
     folder_missing: "Le dossier des notes est introuvable",
     save_failed: "Enregistrement impossible. Votre texte est toujours là",
+    rename_failed: "Impossible de renommer le fichier. Votre texte est enregistré sous l’ancien nom",
     open_failed: "Ouverture impossible",
     page_not_opened: "Impossible d’ouvrir le navigateur. Ouvrez vous-même cette adresse :",
     not_utf8: "Impossible d’ouvrir ce fichier, car ce n’est pas du texte UTF-8",

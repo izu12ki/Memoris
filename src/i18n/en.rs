@@ -98,6 +98,7 @@ pub(super) const WORDS: Words = Words {
     choose_other: "Choose another folder…",
     folder_missing: "Your notes folder can't be found",
     save_failed: "Couldn't save. Your text is still here",
+    rename_failed: "Couldn't rename the file. Your text is saved under the old name",
     open_failed: "Couldn't open",
     page_not_opened: "Couldn't open your browser. Open this address yourself:",
     not_utf8: "Can't open this file because it isn't UTF-8 text",

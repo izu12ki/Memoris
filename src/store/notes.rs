@@ -34,9 +34,15 @@ fn new_path(folder: &Path, title: &str) -> PathBuf {
 }
 
 /// `name` に、`taken` の題名ともフォルダの中の名前とも重ならない最小の番号を付ける。
-pub fn untitled<'a>(folder: &Path, name: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+/// `now` は今のファイルで、重なりに数えない。
+pub fn untitled<'a>(
+    folder: &Path,
+    name: &str,
+    taken: impl Iterator<Item = &'a str> + Clone,
+    now: Option<&Path>,
+) -> String {
     // 調べられないときは一覧の題名だけで決め、失敗は保存が知らせる
-    let listing = Listing::read(folder, None).ok();
+    let listing = Listing::read(folder, now).ok();
     let is_free = |title: &String| {
         let key = name_key(title);
         taken.clone().all(|t| name_key(t) != key)
@@ -253,7 +259,7 @@ mod tests {
         assert_eq!(new_note(&gone, "無題 1").path, gone.join("無題 1.md"));
         assert_eq!(named_note(&gone, "a/b").path, gone.join("a-b.md"));
         assert!(!gone.exists(), "フォルダは作らない");
-        assert_eq!(untitled(&gone, "無題", std::iter::empty()), "無題 1");
+        assert_eq!(untitled(&gone, "無題", std::iter::empty(), None), "無題 1");
     }
 
     /// 調べずに決めた名前にファイルがあっても、保存で置き換えない。
@@ -296,18 +302,18 @@ mod tests {
             (&["無題 1", "無題 3", "議事録"], "無題 2"),
             (&["無題", "無題 10", "Untitled 1"], "無題 1"),
         ] {
-            assert_eq!(untitled(dir.path(), "無題", taken.iter().copied()), want);
+            assert_eq!(untitled(dir.path(), "無題", taken.iter().copied(), None), want);
         }
         // 一覧になくても、フォルダにある名前は使わない
         fs::write(dir.path().join("無題 1.md"), "").unwrap();
-        assert_eq!(untitled(dir.path(), "無題", std::iter::empty()), "無題 2");
+        assert_eq!(untitled(dir.path(), "無題", std::iter::empty(), None), "無題 2");
     }
 
     #[test]
     fn untitled_compares_names_as_the_file_names_are_compared() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("note 1.md"), "").unwrap();
-        assert_eq!(untitled(dir.path(), "Note", ["NOTE 2"].into_iter()), "Note 3");
+        assert_eq!(untitled(dir.path(), "Note", ["NOTE 2"].into_iter(), None), "Note 3");
     }
 
     /// APFS が同じとみなす名前も避けるので、返した題名には番号が足されない。
@@ -319,7 +325,7 @@ mod tests {
         if !dir.path().join("strasse 1.md").exists() {
             return; // 違う名前とみなすディスク
         }
-        let title = untitled(dir.path(), "strasse", std::iter::empty());
+        let title = untitled(dir.path(), "strasse", std::iter::empty(), None);
         assert_eq!(title, "strasse 2");
         assert_eq!(new_note(dir.path(), &title).path, dir.path().join("strasse 2.md"));
     }

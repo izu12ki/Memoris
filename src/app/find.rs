@@ -159,6 +159,8 @@ impl State {
     pub fn open_hit(&mut self, n: usize, tx: &mut Tx) {
         let Some(hit) = self.find.found.as_ref().and_then(|f| f.hits.get(n)).cloned() else { return };
         self.open_path(&hit.path);
+        // 今のメモを離れるときに、名前が変わっていることもある。
+        let Some(hit) = self.find.found.as_ref().and_then(|f| f.hits.get(n)).cloned() else { return };
         if self.doc.as_ref().is_none_or(|d| d.path != hit.path) {
             return;
         }

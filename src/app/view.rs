@@ -166,6 +166,7 @@ impl Notice {
         let name = |copy: &Path| copy.file_name().unwrap_or_default().to_string_lossy().into_owned();
         match self {
             Notice::SaveFailed(e) => with(w.save_failed, e),
+            Notice::RenameFailed(e) => with(w.rename_failed, e),
             Notice::OpenFailed(e) => with(w.open_failed, e),
             Notice::PageNotOpened(url) => format!("{} {url}", w.page_not_opened),
             Notice::NotUtf8 => w.not_utf8.to_owned(),

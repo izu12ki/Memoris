@@ -98,6 +98,7 @@ pub(super) const WORDS: Words = Words {
     choose_other: "選擇其他資料夾…",
     folder_missing: "找不到筆記資料夾",
     save_failed: "無法儲存。內容仍保留在這裡",
+    rename_failed: "無法重新命名檔案。內容已用原本的名稱儲存",
     open_failed: "無法打開",
     page_not_opened: "無法打開瀏覽器。請自行打開此網址：",
     not_utf8: "無法打開此檔案，因為它不是 UTF-8 文字",
