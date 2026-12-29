@@ -180,9 +180,9 @@ export class Notes extends DurableObject<Cloudflare.Env> {
   /** 画像の body は null。中身は R2 にある */
   read(path: string) {
     const found = this.find(path);
-    let file: { seq: number; hash: string; kind: Kind; body: ArrayBuffer | null } | null = null;
+    let file: { seq: number; hash: string; kind: Kind; modified: number; body: ArrayBuffer | null } | null = null;
     if (found?.path === path && found.deleted_at === null) {
-      const { seq, hash, kind } = found;
+      const { seq, hash, kind, modified } = found;
       const body =
         this.sql
           .exec<{ body: ArrayBuffer }>(
@@ -190,7 +190,7 @@ export class Notes extends DurableObject<Cloudflare.Env> {
             keyOf(path),
           )
           .toArray()[0]?.body ?? null;
-      file = { seq, hash, kind, body };
+      file = { seq, hash, kind, modified, body };
     }
     return { file, server: this.server() };
   }

@@ -266,6 +266,7 @@ describe("/v1", () => {
     const got = await call("/v1/deleted/1");
     expect(got.status).toBe(200);
     expect(got.headers.get("Content-Type")).toBe("text/markdown; charset=utf-8");
+    expect(got.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(got.headers.get("Memoris-Usage")).not.toBeNull();
     expect(await got.text()).toBe("one");
   });

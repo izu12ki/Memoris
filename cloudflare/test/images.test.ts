@@ -55,6 +55,7 @@ describe("画像", () => {
     await put(path, "x", 0);
     const got = await call(file(path));
     expect(got.headers.get("Content-Type")).toBe(type);
+    expect(got.headers.get("X-Content-Type-Options")).toBe("nosniff");
     await got.arrayBuffer();
   });
 
@@ -147,6 +148,7 @@ describe("画像", () => {
     const got = await call("/v1/deleted/1");
     expect(got.status).toBe(200);
     expect(got.headers.get("Content-Type")).toBe("image/png");
+    expect(got.headers.get("X-Content-Type-Options")).toBe("nosniff");
     expect(await text(got)).toBe("picture");
   });
 

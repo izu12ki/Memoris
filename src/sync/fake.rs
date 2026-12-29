@@ -204,6 +204,8 @@ impl State {
                 let file = self.live(&path).ok_or(("not-found", None))?;
                 headers.push(("Memoris-Seq".to_owned(), file.row.seq.to_string()));
                 headers.push(("Memoris-Hash".to_owned(), file.row.hash.clone()));
+                headers
+                    .extend(file.row.modified.map(|time| ("Memoris-Modified".to_owned(), time.to_string())));
                 return Ok(file.body.clone());
             }
             Method::Put => {
