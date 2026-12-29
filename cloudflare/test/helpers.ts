@@ -1,5 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
+import { expect, vi } from "vitest";
 
 export const KEY = "test-key-0123456789abcdef0123456789";
 
@@ -46,3 +47,22 @@ export const text = async (res: Response) => new TextDecoder().decode(await res.
 /** メモの合計の上限を、今の大きさから `room` バイト先にする。先の大きさを返す */
 export const leaveRoom = (room: number) =>
   runInDurableObject(notes(), (instance, state) => (instance["maxNotesTotal"] = state.storage.sql.databaseSize + room));
+
+/** 要求 1 回で Durable Object が読み書きする行の数。alarm の分は入らない */
+export async function rows(request: () => Promise<Response>): Promise<{ read: number; written: number }> {
+  const cursors: { rowsRead: number; rowsWritten: number }[] = [];
+  const spy = await runInDurableObject(notes(), (_, state) => {
+    const exec = state.storage.sql.exec.bind(state.storage.sql);
+    return vi.spyOn(state.storage.sql, "exec").mockImplementation((query: string, ...values: unknown[]) => {
+      const cursor = exec(query, ...values);
+      cursors.push(cursor);
+      return cursor;
+    });
+  });
+  const res = await request();
+  expect(res.status).toBe(200);
+  await res.arrayBuffer();
+  spy.mockRestore();
+  const sum = (count: (cursor: (typeof cursors)[0]) => number) => cursors.reduce((n, cursor) => n + count(cursor), 0);
+  return { read: sum((cursor) => cursor.rowsRead), written: sum((cursor) => cursor.rowsWritten) };
+}
