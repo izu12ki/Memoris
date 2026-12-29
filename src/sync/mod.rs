@@ -94,7 +94,9 @@ mod tests {
     const NOW: u64 = 1_767_225_600_000;
 
     /// 同じ手順を当てて、答えを並べる。`folder` は、サーバーでまだ使っていない名前にする。
-    fn contract<T: Transport>(remote: &Remote<T>, folder: &str) -> Vec<String> {
+    fn contract<T: Transport>(transport: T, folder: &str) -> Vec<String> {
+        let mut log = vec![raw_status(&transport)];
+        let remote = Remote::new(transport);
         let id = remote.status().unwrap();
         assert!(!id.is_empty());
         assert_eq!(remote.status().unwrap(), id);
@@ -117,7 +119,6 @@ mod tests {
             modified: Some(1_600_000_000_123),
             body: body.to_vec(),
         };
-        let mut log = Vec::new();
         let mut note = |step: &str, answer: Result<Row, Failure>| {
             log.push(format!("{step}: {:?}", shown(answer.clone())));
             answer
@@ -199,11 +200,25 @@ mod tests {
         log
     }
 
+    /// アプリがまだ使わないものも含めた、`/v1/status` の答えと、どの答えにもある ID。
+    fn raw_status(transport: &impl Transport) -> String {
+        let request =
+            Request { method: Method::Get, target: "/v1/status".into(), headers: vec![], body: vec![] };
+        let reply = transport.send(&[request]).remove(0).unwrap();
+        let body = rune_json::parse_owned(std::str::from_utf8(&reply.body).unwrap()).unwrap();
+        let id = reply.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("Memoris-Server"));
+        assert_eq!(id.map(|(_, id)| id.as_str()), body.get("server").unwrap().as_str());
+        let limits = body.get("limits").unwrap();
+        let limit = |name| (name, limits.get(name).unwrap().as_u64().unwrap());
+        let names = ["noteBytes", "fileBytes", "notesTotalBytes", "filesTotalBytes", "keepDeletedDays"];
+        format!("status: api {:?} {:?}", body.get("api").unwrap().as_u64(), names.map(limit))
+    }
+
     /// 本物と同じ手順を通ることを、手元のサーバーで確かめる。
     #[test]
     fn the_fake_server_follows_the_contract() {
-        let log = contract(&Remote::new(FakeServer::default()), "test");
-        assert!(log[0].starts_with("add: Ok(Row { path: \"test/a b#?%'(が.md\", seq: 1,"), "{}", log[0]);
+        let log = contract(FakeServer::default(), "test");
+        assert!(log[1].starts_with("add: Ok(Row { path: \"test/a b#?%'(が.md\", seq: 1,"), "{}", log[1]);
     }
 
     /// `npx wrangler dev` で動かした Worker に、curl で本当に送る。
@@ -214,8 +229,8 @@ mod tests {
         let (url, key) = (var("MEMORIS_SYNC_URL"), var("MEMORIS_SYNC_KEY"));
         let folder = format!("test-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
         assert_eq!(Remote::new(Curl::new(&url, "wrong")).status(), Err(Failure::Unauthorized));
-        let real = contract(&Remote::new(Curl::new(&url, &key)), &folder);
-        let fake = contract(&Remote::new(FakeServer::default()), &folder);
+        let real = contract(Curl::new(&url, &key), &folder);
+        let fake = contract(FakeServer::default(), &folder);
         assert_eq!(real, fake);
     }
 }

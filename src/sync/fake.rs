@@ -1,4 +1,5 @@
 //! テスト用の、手元だけのサーバー。`cloudflare/src/index.ts` と `store.ts` と同じ答えを返す。
+use super::files::KEEP_REMOVED_DAYS;
 use super::remote::is_hash;
 use super::scan::key;
 use super::{Kind, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Method, Offline, Request, Response, Row, Transport};
@@ -137,7 +138,16 @@ impl State {
         let (path, query) = request.target.split_once('?').unwrap_or((&request.target, ""));
         let mut headers = vec![("Memoris-Api".to_owned(), "1".to_owned())];
         let result = match (request.method, path) {
-            (Method::Get, "/v1/status") => Ok(text(&json!({ "server": (self.id.as_str()), "api": 1 }))),
+            (Method::Get, "/v1/status") => {
+                let limits = json!({
+                    "noteBytes": MAX_NOTE_BYTES,
+                    "fileBytes": MAX_IMAGE_BYTES,
+                    "notesTotalBytes": MAX_NOTES_TOTAL_BYTES,
+                    "filesTotalBytes": MAX_IMAGES_TOTAL_BYTES,
+                    "keepDeletedDays": KEEP_REMOVED_DAYS,
+                });
+                Ok(text(&json!({ "server": (self.id.as_str()), "api": 1, "limits": limits })))
+            }
             (Method::Get, "/v1/changes") => {
                 Ok(self.changes(query.strip_prefix("since=").and_then(|n| n.parse().ok()).unwrap_or(0)))
             }
@@ -146,6 +156,7 @@ impl State {
                 None => Err(("not-found", None)),
             },
         };
+        headers.push(("Memoris-Server".to_owned(), self.id.clone()));
         headers.push(("Memoris-Usage".to_owned(), self.usage()));
         let (status, body) = result.map_or_else(refusal, |body| (200, body));
         Response { status, headers, body }

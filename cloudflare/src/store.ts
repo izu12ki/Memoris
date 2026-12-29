@@ -16,6 +16,15 @@ export const CLEANUP_EVERY_DAYS = 1;
 export const KEEP_DELETED_DAYS = 30;
 export const PAGE_ROWS = 500;
 
+/** `/v1/status` で伝える上限。Memoris の持つ数と違っていても、使う人に正しく言えるように */
+export const LIMITS = {
+  noteBytes: MAX_NOTE_BYTES,
+  fileBytes: MAX_IMAGE_BYTES,
+  notesTotalBytes: MAX_NOTES_TOTAL_BYTES,
+  filesTotalBytes: MAX_IMAGES_TOTAL_BYTES,
+  keepDeletedDays: KEEP_DELETED_DAYS,
+};
+
 declare global {
   namespace Cloudflare {
     interface Env {
@@ -48,14 +57,14 @@ export type Deleted = {
   deletedAt: number;
 };
 
-/** `Memoris-Usage` の値。「メモのバイト数 画像のバイト数」 */
-export type Usage = string;
+/** どの答えにも付けること。`usage` は `Memoris-Usage` の値で、「メモのバイト数 画像のバイト数」 */
+export type Server = { id: string; usage: string };
 
 export type Written =
-  | { row: Row; usage: Usage }
-  | { error: "bad-hash" | "stale" | "name-taken" | "not-found" | "full"; row?: Row; usage: Usage };
+  | { row: Row; server: Server }
+  | { error: "bad-hash" | "stale" | "name-taken" | "not-found" | "full"; row?: Row; server: Server };
 
-export type Reserved = { usage: Usage; error?: "full" };
+export type Reserved = { server: Server; error?: "full" };
 
 type Stored = {
   path: string;
@@ -94,7 +103,7 @@ const keptSince = () => Date.now() - KEEP_DELETED_DAYS * DAY_MS;
 // 検査と書き込みは transactionSync の中で行い、間に await を挟まない。ほかの要求は入らない
 export class Notes extends DurableObject<Cloudflare.Env> {
   private sql: SqlStorage;
-  private server: string;
+  private id: string;
   // テストで小さくする
   private maxNotesTotal = MAX_NOTES_TOTAL_BYTES;
   // R2 から消している間だけある。その間は画像を予約させない
@@ -152,15 +161,11 @@ export class Notes extends DurableObject<Cloudflare.Env> {
         UPDATE meta SET value = value - OLD.size WHERE name = 'image_bytes';
       END;
     `);
-    this.server = this.meta("server") ?? this.setMeta("server", crypto.randomUUID());
+    this.id = this.meta("server") ?? this.setMeta("server", crypto.randomUUID());
   }
 
-  usage(): Usage {
-    return `${this.sql.databaseSize} ${this.imageBytes()}`;
-  }
-
-  status() {
-    return { server: this.server, usage: this.usage() };
+  server(): Server {
+    return { id: this.id, usage: `${this.sql.databaseSize} ${this.imageBytes()}` };
   }
 
   changes(since: number) {
@@ -169,7 +174,7 @@ export class Notes extends DurableObject<Cloudflare.Env> {
       .exec<Stored>(`SELECT ${COLUMNS} FROM files WHERE seq > ? ORDER BY seq LIMIT ?`, since, PAGE_ROWS + 1)
       .toArray();
     const rows = found.slice(0, PAGE_ROWS).map(toRow);
-    return { rows, next: rows.at(-1)?.seq ?? since, more: found.length > PAGE_ROWS, usage: this.usage() };
+    return { rows, next: rows.at(-1)?.seq ?? since, more: found.length > PAGE_ROWS, server: this.server() };
   }
 
   /** 画像の body は null。中身は R2 にある */
@@ -187,7 +192,7 @@ export class Notes extends DurableObject<Cloudflare.Env> {
           .toArray()[0]?.body ?? null;
       file = { seq, hash, kind, body };
     }
-    return { file, usage: this.usage() };
+    return { file, server: this.server() };
   }
 
   deletedFiles(after: number) {
@@ -200,7 +205,7 @@ export class Notes extends DurableObject<Cloudflare.Env> {
       )
       .toArray();
     const files = found.slice(0, PAGE_ROWS);
-    return { files, next: files.at(-1)?.id ?? after, more: found.length > PAGE_ROWS, usage: this.usage() };
+    return { files, next: files.at(-1)?.id ?? after, more: found.length > PAGE_ROWS, server: this.server() };
   }
 
   deletedBody(id: number) {
@@ -213,7 +218,7 @@ export class Notes extends DurableObject<Cloudflare.Env> {
           keptSince(),
         )
         .toArray()[0] ?? null;
-    return { file, usage: this.usage() };
+    return { file, server: this.server() };
   }
 
   /** 大きな本文のハッシュは Worker の CPU 時間（無料プランは 10 ms）に収まらないので、ここで確かめる */
@@ -226,7 +231,7 @@ export class Notes extends DurableObject<Cloudflare.Env> {
     modified: number | null,
   ): Promise<Written> {
     // この await の間はほかの要求が入る。base の確認と書き込みは、この後にまとめて行う
-    if (hex(await sha256(body)) !== hash) return { error: "bad-hash", usage: this.usage() };
+    if (hex(await sha256(body)) !== hash) return { error: "bad-hash", server: this.server() };
     return this.write(() =>
       this.save(path, kind, hash, body.byteLength, base, modified, () =>
         this.sql.exec<{ id: number }>("INSERT INTO bodies (body) VALUES (?) RETURNING id", body).one().id,
@@ -403,12 +408,12 @@ export class Notes extends DurableObject<Cloudflare.Env> {
   /** 途中で失敗したら全部戻し、保存場所がいっぱいなら full にする */
   private write<T extends object, E extends string>(
     change: () => T | { error: E; row?: Row },
-  ): (T | { error: E | "full"; row?: Row }) & { usage: Usage } {
+  ): (T | { error: E | "full"; row?: Row }) & { server: Server } {
     try {
       const result = this.ctx.storage.transactionSync(change);
-      return { ...result, usage: this.usage() };
+      return { ...result, server: this.server() };
     } catch (e) {
-      if (e instanceof Error && e.message.includes("SQLITE_FULL")) return { error: "full", usage: this.usage() };
+      if (e instanceof Error && e.message.includes("SQLITE_FULL")) return { error: "full", server: this.server() };
       throw e;
     }
   }
