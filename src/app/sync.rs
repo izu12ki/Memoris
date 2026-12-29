@@ -431,6 +431,7 @@ impl Timing {
             Some(Stopped::Offline | Stopped::Curl(_) | Stopped::Disk(_) | Stopped::Server(_)) => {
                 self.failed(clock)
             }
+            Some(Stopped::DailyLimit) if since_midnight(time) < MIDNIGHT_DELAY => self.failed(clock),
             Some(Stopped::DailyLimit) => self.hold = Hold::Midnight(next_midnight(time)),
             Some(
                 Stopped::Unauthorized
@@ -453,9 +454,18 @@ fn delay(times: u32, longest: f64) -> f64 {
     (RETRY * f64::from(1 << times.min(10))).min(longest)
 }
 
+const DAY: u64 = 86_400;
+/// 上限が戻るのが UTC 0 時より遅れても、次の日まで待たずに試し続ける長さ。
+const MIDNIGHT_DELAY: Duration = Duration::from_secs(60 * 60);
+
+/// UTC 0 時からの時間。
+fn since_midnight(time: SystemTime) -> Duration {
+    let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    Duration::from_secs(since.as_secs() % DAY)
+}
+
 /// 次の UTC 0 時。
 fn next_midnight(time: SystemTime) -> SystemTime {
-    const DAY: u64 = 86_400;
     let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
     SystemTime::UNIX_EPOCH + Duration::from_secs((since / DAY + 1) * DAY)
 }
@@ -1218,8 +1228,6 @@ impl State {
 mod tests {
     use super::*;
 
-    const DAY: u64 = 86_400;
-
     fn at(seconds: u64) -> SystemTime {
         SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
     }
@@ -1235,7 +1243,7 @@ mod tests {
     /// `clock` に始めて、すぐに終わった回。
     fn round(timing: &mut Timing, stopped: Option<Stopped>, work_left: bool, clock: f64) {
         timing.started();
-        timing.finished(stopped.as_ref(), work_left, clock, at(DAY + 100));
+        timing.finished(stopped.as_ref(), work_left, clock, at(DAY + 40_000));
     }
 
     #[test]
@@ -1308,6 +1316,17 @@ mod tests {
         timing.asked = true;
         assert_eq!(timing.due(11.0, at(2 * DAY - 30)), Some(11.0));
         assert_eq!(next_midnight(at(DAY)), at(2 * DAY), "ちょうど 0 時なら、次の日");
+
+        // Cloudflare で上限が戻るのは、0 時より少し遅れることがある。次の日までは待たない
+        let mut timing = Timing::default();
+        for (since, want) in [(1, 15.0), (3_599, 20.0)] {
+            timing.started();
+            timing.finished(Some(&Stopped::DailyLimit), false, 10.0, at(DAY + since));
+            assert_eq!(timing.due(10.0, at(DAY + since)), Some(want));
+        }
+        timing.started();
+        timing.finished(Some(&Stopped::DailyLimit), false, 10.0, at(DAY + 3_600));
+        assert_eq!(timing.hold, Hold::Midnight(at(2 * DAY)));
     }
 
     #[test]

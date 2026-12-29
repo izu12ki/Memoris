@@ -55,7 +55,7 @@ pub enum Failure {
     Unauthorized,
     /// サーバーの鍵が設定されていないか、短すぎる。
     Misconfigured,
-    /// Cloudflare の無料プランの、1 日の上限。
+    /// Cloudflare の無料プランの、1 日の上限。Worker が動かないことも、その先の Durable Object が動かないこともある。
     DailyLimit,
     /// `base` が古い。サーバーの今の行が付く。
     Stale(Row),
@@ -70,9 +70,10 @@ pub enum Failure {
 
 impl Failure {
     /// サーバーを変えていないと分かる失敗か。`Stale` は、前の要求が届いた後のこともあるので入れない。
+    /// 1 日の上限には、書き終えた後に達することもある。
     pub fn is_refusal(&self) -> bool {
         match self {
-            Failure::Offline | Failure::Stale(_) => false,
+            Failure::Offline | Failure::DailyLimit | Failure::Stale(_) => false,
             Failure::Unexpected(status) => (400..500).contains(status),
             _ => true,
         }
@@ -309,6 +310,7 @@ fn failure(status: u16, body: &[u8]) -> Failure {
             "too-large" => Failure::TooLarge,
             "full" => Failure::Full,
             "not-found" => Failure::NotFound,
+            "daily-limit" => Failure::DailyLimit,
             _ => return None,
         })
     };
@@ -364,6 +366,12 @@ mod tests {
     fn row(path: &str, body: &str) -> Row {
         let (hash, size) = (hex_lower(&sha256(body.as_bytes())), body.len() as u64);
         Row { path: path.into(), seq: 1, hash, size, kind: Kind::Note, modified: None, deleted: false }
+    }
+
+    #[test]
+    fn the_server_can_tell_the_daily_limit_itself() {
+        let answers = canned(vec![api(429, r#"{"error":"daily-limit"}"#)]).0.put(vec![upload("a.md", 0, "")]);
+        assert_eq!(answers, [Err(Failure::DailyLimit)]);
     }
 
     #[test]

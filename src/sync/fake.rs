@@ -34,6 +34,7 @@ struct State {
     max_notes: u64,
     fail: usize,
     lose: usize,
+    limit: usize,
     hold: usize,
     /// 止める要求を送る端末。
     holder: usize,
@@ -64,6 +65,11 @@ impl FakeServer {
     /// 次の `n` 件の要求を行ってから、答えだけを届かなかったことにする。
     pub fn lose_next_reply(&self, n: usize) {
         self.state().lose = n;
+    }
+
+    /// 次の `n` 件の要求を行ってから、その途中で 1 日の上限に達したと答える。
+    pub fn limit_next_reply(&self, n: usize) {
+        self.state().limit = n;
     }
 
     /// 端末 `from` が送る次の `n` 件の要求を途中で止め、答えは届かなかったことにする。
@@ -126,6 +132,11 @@ impl Transport for FakeServer {
             if state.lose > 0 {
                 state.lose -= 1;
                 return Err(Offline);
+            }
+            if state.limit > 0 {
+                state.limit -= 1;
+                let (status, body) = refusal(("daily-limit", None));
+                return Ok(Response { status, headers: vec![("Memoris-Api".into(), "1".into())], body });
             }
             Ok(reply)
         };
@@ -327,6 +338,7 @@ fn refusal((error, row): Refused) -> (u16, Vec<u8>) {
         "stale" | "name-taken" => 409,
         "too-large" => 413,
         "full" => 507,
+        "daily-limit" => 429,
         _ => 400,
     };
     let body = match row {
