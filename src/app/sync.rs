@@ -169,6 +169,7 @@ pub struct Syncing {
     answer: Option<Answer>,
     fates: Fates,
     arrived: Arrived,
+    moved: Moved,
     /// 今の回か、つなぐことを始める前の様子。
     before: Phase,
     /// 使う人に渡すよう頼まれた鍵。ほかのことが済んでから用意する。
@@ -274,12 +275,12 @@ impl Syncing {
             Job::Forget => Doing::Forget,
         });
         let link = self.link.get_or_insert_with(|| {
-            Link::new(config_dir, &self.outside, &self.fates, &self.arrived, &self.waker)
+            Link::new(config_dir, &self.outside, &self.fates, &self.arrived, &self.moved, &self.waker)
         });
         let order = Order { turn: self.turn, cancel: link.cancel.clone(), job };
         let Err(order) = link.send(order) else { return };
         // スレッドが終わってしまっていた
-        let link = Link::new(config_dir, &self.outside, &self.fates, &self.arrived, &self.waker);
+        let link = Link::new(config_dir, &self.outside, &self.fates, &self.arrived, &self.moved, &self.waker);
         let sent = link.send(Order { cancel: link.cancel.clone(), ..*order });
         debug_assert!(sent.is_ok(), "始めたばかりのスレッドは、頼みを待っている");
         self.link = Some(link);
@@ -511,6 +512,20 @@ impl Arrived {
     }
 }
 
+/// 同期で名前が変わったファイルの、前と今のパス。変わった順。一覧と戻る・進むを、開いていないメモにも付いていかせる。
+#[derive(Clone, Default)]
+struct Moved(Arc<Mutex<Vec<(PathBuf, PathBuf)>>>);
+
+impl Moved {
+    fn lock(&self) -> MutexGuard<'_, Vec<(PathBuf, PathBuf)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn put(&self, old: &Path, new: &Path) {
+        self.lock().push((old.to_owned(), new.to_owned()));
+    }
+}
+
 /// 同期のスレッドが、画面に先に伝えておくこと。鍵は `place`。
 #[derive(Clone, Default)]
 struct Fates(Arc<Mutex<HashMap<String, Fate>>>);
@@ -521,10 +536,18 @@ impl Fates {
     }
 
     fn put(&self, file: &Path, fate: Fate) {
-        self.lock().insert(place(file), fate);
+        let place_of_file = place(file);
+        let mut fates = self.lock();
+        // 空いた名前に別のメモが来て、それもまた変わった。画面が知らないのは、初めのメモの行き先
+        if let Some(Fate::Renamed(to)) = fates.get(&place_of_file)
+            && place(to) != place_of_file
+        {
+            return;
+        }
+        fates.insert(place_of_file, fate);
     }
 
-    /// ファイルがまたあれば、外したことは忘れる。
+    /// ファイルがまたあれば、前にその名前だったファイルのことは忘れる。
     fn forget_if_there(&self, file: &Path) {
         if self.lock().is_empty() {
             return;
@@ -532,8 +555,15 @@ impl Fates {
         // 外すと伝えてから外すまでの間に、忘れてはいけない
         let _writing = writing();
         let mut fates = self.lock();
-        if file.exists() && matches!(fates.get(&place(file)), Some(Fate::Removed)) {
-            fates.remove(&place(file));
+        let place_of_file = place(file);
+        let is_past = match fates.get(&place_of_file) {
+            Some(Fate::Removed) => true,
+            // 大文字と小文字だけの変更なら、あるのは同じファイル
+            Some(Fate::Renamed(to)) => place(to) != place_of_file,
+            None => false,
+        };
+        if is_past && file.exists() {
+            fates.remove(&place_of_file);
         }
     }
 }
@@ -594,6 +624,7 @@ impl Link {
         outside: &Outside,
         fates: &Fates,
         arrived: &Arrived,
+        moved: &Moved,
         waker: &Option<Waker>,
     ) -> Link {
         let mut worker = Worker {
@@ -602,6 +633,7 @@ impl Link {
             key: None,
             fates: fates.clone(),
             arrived: arrived.clone(),
+            moved: moved.clone(),
             waker: waker.clone(),
             refused: Refused::default(),
         };
@@ -706,6 +738,7 @@ struct Worker {
     key: Option<String>,
     fates: Fates,
     arrived: Arrived,
+    moved: Moved,
     waker: Option<Waker>,
     refused: Refused,
 }
@@ -778,7 +811,10 @@ impl Worker {
         let hooks = Hooks {
             stop: &|| cancel.is_cancelled(),
             removing: &|file| self.fates.put(file, Fate::Removed),
-            renamed: &|old, new| self.fates.put(old, Fate::Renamed(new.to_owned())),
+            renamed: &|old, new| {
+                self.moved.put(old, new);
+                self.fates.put(old, Fate::Renamed(new.to_owned()));
+            },
             copied: &|copy| keep_copy(&self.config_dir, copy),
             written: &|files| {
                 self.arrived.lock().extend_from_slice(files);
@@ -1187,12 +1223,31 @@ impl State {
         }
     }
 
+    /// 同期で名前が変わったメモを、一覧と戻る・進むの中でも、新しい名前にする。変わったものがあれば true。
+    pub(super) fn follow_moves(&mut self) -> bool {
+        let moved = std::mem::take(&mut *self.syncing.moved.lock());
+        for (old, new) in &moved {
+            self.follow_path(old, new);
+        }
+        if !moved.is_empty() {
+            // 前からあるファイルに付いていったなら、題名も違う
+            self.read_titles();
+        }
+        !moved.is_empty()
+    }
+
     /// ほかの端末の内容が届いていれば、一覧と画像に出す。
     fn take_arrived(&mut self) -> bool {
         let files = std::mem::take(&mut *self.syncing.arrived.lock());
+        // 前の名前に別のメモが届いていることもあるので、足す前に付いていく
+        let has_moved = self.follow_moves();
         if files.is_empty() {
-            return false;
+            if has_moved {
+                self.prune_list();
+            }
+            return has_moved;
         }
+        self.follow_rename();
         let (images, notes): (Vec<_>, Vec<_>) =
             files.into_iter().partition(|file| Kind::of(&file.to_string_lossy()) == Some(Kind::Image));
         // 監視しているのは、開いているメモのフォルダだけ
@@ -1269,11 +1324,12 @@ impl State {
 
     /// 同期が、開いているメモの名前を変えていたら、それに合わせる。
     /// 前の名前のまま保存すると、大文字と小文字を区別するディスクでは、2 つ目のファイルができる。
-    pub(super) fn follow_rename(&mut self) {
-        let Some(doc) = &self.doc else { return };
+    /// 変えていたら true。
+    pub(super) fn follow_rename(&mut self) -> bool {
+        let Some(doc) = &self.doc else { return false };
         let mut fates = self.syncing.fates.lock();
         if fates.is_empty() {
-            return;
+            return false;
         }
         let place = place(&doc.path);
         if matches!(fates.get(&place), Some(Fate::Renamed(_)))
@@ -1281,7 +1337,9 @@ impl State {
         {
             drop(fates);
             self.rename_note(to);
+            return true;
         }
+        false
     }
 
     /// 終了する前に、まだ送っていないものを送る。`LAST_CHANCE` を過ぎたら、curl を終わらせる。
@@ -1530,5 +1588,176 @@ mod tests {
         assert_eq!(state.doc.as_ref().unwrap().path, new);
         assert_eq!(fs::read_to_string(&new).unwrap(), "ab");
         assert_eq!(fs::read_dir(&notes).unwrap().count(), 1);
+    }
+
+    /// `names` のメモを順に開き、すべてピン留めした画面。
+    fn opened(names: &[&str]) -> (tempfile::TempDir, PathBuf, State) {
+        let dir = tempfile::tempdir().unwrap();
+        let (notes, config) = (dir.path().join("notes"), dir.path().join("cfg"));
+        fs::create_dir_all(&notes).unwrap();
+        Config::set_folder(&config.join("config.toml"), &notes).unwrap();
+        let mut state = State::start(config, &["ja".to_owned()]);
+        for name in names {
+            let note = notes.join(name);
+            fs::write(&note, format!("# {}\n", name.trim_end_matches(".md"))).unwrap();
+            state.open_path(&note);
+            state.toggle_pin(&note);
+        }
+        (dir, notes, state)
+    }
+
+    /// 同期のスレッドがするように、名前を変えて伝える。
+    fn sync_renames(state: &State, old: &Path, new: &Path) {
+        fs::rename(old, new).unwrap();
+        state.syncing.moved.put(old, new);
+        state.syncing.fates.put(old, Fate::Renamed(new.to_owned()));
+    }
+
+    /// 同期のスレッドがするように、届いたメモを書いて伝える。
+    fn sync_writes(state: &State, file: &Path, text: &str) {
+        fs::write(file, text).unwrap();
+        state.syncing.arrived.lock().push(file.to_owned());
+    }
+
+    /// 1 回のうちに `a→b→c` と変わり、空いた `a` に別のメモが届いても、初めのメモに付いていく。
+    #[test]
+    fn a_new_note_at_an_old_name_is_not_mistaken_for_the_renamed_one() {
+        for is_open in [true, false] {
+            for typed in [false, true] {
+                let (_dir, notes, mut state) =
+                    opened(if is_open { &["d.md", "a.md"] } else { &["a.md", "d.md"] });
+                let [a, b, c, d] = ["a.md", "b.md", "c.md", "d.md"].map(|name| notes.join(name));
+                let shown = state.edit.text.clone();
+                if typed {
+                    state.edit = rune::TextEdit::new(format!("{shown}打った"));
+                }
+                sync_renames(&state, &a, &b);
+                sync_renames(&state, &b, &c);
+                sync_writes(&state, &a, "# 別\n");
+                state.check_disk();
+                state.take_arrived();
+                let open = state.doc.as_ref().unwrap().path.clone();
+                assert_eq!(open, if is_open { c.clone() } else { d.clone() });
+                assert!(state.edit.text.starts_with(&shown), "{}", state.edit.text);
+                let pins = if is_open { [d, c.clone()] } else { [c.clone(), d] };
+                assert_eq!(state.pins.entries(), pins);
+                assert!(state.recent.entries().contains(&a) && state.recent.entries().contains(&c));
+                assert!(state.titles.contains(&(a.clone(), "別".into())), "{:?}", state.titles);
+                state.flush();
+                assert_eq!(fs::read_to_string(&a).unwrap(), "# 別\n");
+                assert_eq!(fs::read_to_string(open).unwrap(), state.edit.text);
+                assert_eq!(state.notice, None);
+            }
+        }
+    }
+
+    /// 届いた別のメモも、同じ名前からまた変わったときは、それぞれの行き先に付いていく。
+    #[test]
+    fn two_notes_that_leave_the_same_name_are_told_apart() {
+        let (_dir, notes, mut state) = opened(&["a.md"]);
+        let [a, b, c] = ["a.md", "b.md", "c.md"].map(|name| notes.join(name));
+        sync_renames(&state, &a, &b);
+        fs::write(&a, "# 別\n").unwrap();
+        sync_renames(&state, &a, &c);
+        state.check_disk();
+        assert_eq!(state.doc.as_ref().unwrap().path, b);
+        assert_eq!((state.pins.entries(), state.notice), (&[b][..], None));
+    }
+
+    /// 空いた名前を使った新しいメモは、前にその名前だったメモの行き先に付いていかない。
+    #[test]
+    fn a_note_begun_at_an_old_name_stays_there() {
+        for tells_late in [false, true] {
+            let (_dir, notes, mut state) = opened(&["買い物.md"]);
+            let [old, new] = ["買い物.md", "晩ごはん.md"].map(|name| notes.join(name));
+            state.new_note();
+            state.edit = rune::TextEdit::new("# 買い物\n別");
+            sync_renames(&state, &old, &new);
+            if !tells_late {
+                state.take_arrived();
+            }
+            state.flush();
+            assert_eq!(state.doc.as_ref().unwrap().path, old);
+            assert_eq!(state.recent.entries(), [old.clone(), new.clone()]);
+            assert_eq!(state.pins.entries(), std::slice::from_ref(&new));
+            state.edit = rune::TextEdit::new("# 買い物\n別の");
+            state.flush();
+            state.check_disk();
+            assert_eq!(state.doc.as_ref().unwrap().path, old);
+            assert_eq!(fs::read_to_string(&old).unwrap(), "# 買い物\n別の");
+            assert_eq!(fs::read_to_string(&new).unwrap(), "# 買い物\n");
+        }
+    }
+
+    /// 題名を直して空いた名前になったメモも、前にその名前だったメモの行き先に付いていかない。
+    #[test]
+    fn a_note_retitled_to_an_old_name_stays_there() {
+        let (_dir, notes, mut state) = opened(&["買い物.md", "x.md"]);
+        let [old, new] = ["買い物.md", "晩ごはん.md"].map(|name| notes.join(name));
+        // 本文は、題名の行にいる間に保存してある
+        state.edit = rune::TextEdit::new("# 買い物\n別");
+        state.save();
+        sync_renames(&state, &old, &new);
+        state.flush();
+        state.check_disk();
+        assert_eq!(state.doc.as_ref().unwrap().path, old);
+        assert_eq!(state.pins.entries(), [new.clone(), old.clone()]);
+        assert_eq!(state.recent.entries(), [old.clone(), new.clone()]);
+        assert_eq!(fs::read_to_string(&old).unwrap(), "# 買い物\n別");
+        assert_eq!(fs::read_to_string(&new).unwrap(), "# 買い物\n");
+    }
+
+    /// 開いていないメモが、手元に前からあるファイルに変わったら、そのファイルの題名を出す。
+    #[test]
+    fn a_row_that_moves_to_another_file_shows_its_title() {
+        let (_dir, notes, mut state) = opened(&["a.md", "b.md", "d.md"]);
+        let [a, b, d] = ["a.md", "b.md", "d.md"].map(|name| notes.join(name));
+        state.syncing.moved.put(&a, &b);
+        fs::remove_file(&a).unwrap();
+        state.take_arrived();
+        assert_eq!(state.pinned, [(b, "b".to_owned()), (d, "d".to_owned())]);
+    }
+
+    /// 開いているメモの名前が変わっても、同時に届いたメモは、その下に入る。
+    #[test]
+    fn notes_that_arrive_stay_below_the_renamed_open_note() {
+        let (_dir, notes, mut state) = opened(&["a.md"]);
+        let [a, b, c] = ["a.md", "b.md", "c.md"].map(|name| notes.join(name));
+        sync_renames(&state, &a, &b);
+        sync_writes(&state, &c, "# c\n");
+        let later = SystemTime::now() + Duration::from_secs(60);
+        fs::File::options().write(true).open(&c).unwrap().set_modified(later).unwrap();
+        state.take_arrived();
+        assert_eq!(state.recent.entries(), [b, c]);
+    }
+
+    /// 名前が変わったファイルがもうなくても、一覧から外さずに付いていく。
+    #[test]
+    fn a_renamed_note_is_not_pruned() {
+        let (_dir, notes, mut state) = opened(&["a.md", "d.md"]);
+        let [a, b, d] = ["a.md", "b.md", "d.md"].map(|name| notes.join(name));
+        sync_renames(&state, &a, &b);
+        state.prune_list();
+        assert_eq!(state.recent.entries(), [d.clone(), b.clone()]);
+        assert_eq!(state.pinned, [(b, "a".to_owned()), (d, "d".to_owned())]);
+    }
+
+    /// 前の名前に届いた別のメモを開いたら、そのメモを出す。
+    #[test]
+    fn a_new_note_at_an_old_name_can_be_opened() {
+        let (_dir, notes, mut state) = opened(&["a.md", "d.md"]);
+        let [a, b, d] = ["a.md", "b.md", "d.md"].map(|name| notes.join(name));
+        sync_renames(&state, &a, &b);
+        sync_writes(&state, &a, "# 別\n");
+        // 届いたことに、画面が気づく前
+        state.open_path(&a);
+        state.check_disk();
+        assert_eq!((&state.doc.as_ref().unwrap().path, &*state.edit.text), (&a, "# 別\n"));
+        assert_eq!(state.recent.entries(), [a, d, b.clone()]);
+        // 名前が変わったことに画面が気づく前でも、戻れる
+        sync_renames(&state, &b, &notes.join("c.md"));
+        state.trail.0.push(b);
+        state.travel(false);
+        assert_eq!(state.doc.as_ref().unwrap().path, notes.join("c.md"));
     }
 }
