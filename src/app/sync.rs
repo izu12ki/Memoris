@@ -6,7 +6,7 @@ use super::state::{Notice, State, now};
 use crate::store::{Config, link_target, read_paths, write_paths, writing};
 use crate::sync::{
     self, Account, Answer, Cancel, Curl, Hooks, Kind, Places, Refused, Remote, Report, Skip, Stopped,
-    Transport, Usage, is_inside, start_over, stopped,
+    Transport, Usage, clean_folders, is_inside, start_over, stopped,
 };
 use jiff::civil::DateTime;
 use rune::{QuitCleanup, Waker};
@@ -15,7 +15,7 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -129,7 +129,10 @@ pub struct Outside {
 
 impl Default for Outside {
     fn default() -> Outside {
-        let curl = |account: &Account, cancel: &Cancel| -> Box<dyn Transport> {
+        let is_clean = Once::new();
+        let curl = move |account: &Account, cancel: &Cancel| -> Box<dyn Transport> {
+            // 同期のスレッドの、初めての通信の前
+            is_clean.call_once(|| clean_folders(&std::env::temp_dir(), SystemTime::now()));
             Box::new(Curl::new(&account.url, &account.key).with_cancel(cancel.clone()))
         };
         Outside { transport: Arc::new(curl), keys: Arc::new(SystemKeys), time: Arc::new(SystemTime::now) }

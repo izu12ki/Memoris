@@ -8,7 +8,8 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 /// 1 回の curl で送る数と、中身の合計。
 const MAX_REQUESTS: usize = 32;
@@ -29,9 +30,11 @@ struct Limits {
     file: u32,
     /// ファイルの中身が、ほとんど進まないまま待つ長さ。
     stall: u32,
+    /// 版を調べる時間。
+    version: u32,
 }
 
-const LIMITS: Limits = Limits { short: 120, file: 1800, stall: 60 };
+const LIMITS: Limits = Limits { short: 120, file: 1800, stall: 60, version: 5 };
 
 /// 1 つの要求が、いちばん長くかかる時間。アプリが終わっても、curl はここまで動いていることがある。
 pub const LONGEST: Duration = Duration::from_secs(LIMITS.file as u64);
@@ -148,7 +151,7 @@ impl Curl {
 
     /// ファイルの中身は、遅くても進んでいる間は待つ。
     fn patience(&self, request: &Request) -> String {
-        let Limits { short, file, stall } = self.limits;
+        let Limits { short, file, stall, .. } = self.limits;
         let has_contents = match request.method {
             Method::Get => request.target.starts_with("/v1/files/"),
             Method::Put => true,
@@ -188,6 +191,40 @@ impl Curl {
         Ok(String::from_utf8_lossy(&done).into_owned())
     }
 
+    /// `curl --version` の答え。待っても終わらないか、やめたら空。
+    fn shown_version(&self) -> io::Result<String> {
+        let mut running = self.cancel.lock();
+        if running.is_cancelled {
+            return Ok(String::new());
+        }
+        let mut child = self.bare_command().arg("--version").stdin(Stdio::null()).spawn()?;
+        let stdout = child.stdout.take();
+        running.child = Some(child);
+        drop(running);
+        let end = Instant::now() + Duration::from_secs(self.limits.version.into());
+        // 答えは短く、読まずに待っても、curl は書き終えられる
+        let is_finished = loop {
+            let mut running = self.cancel.lock();
+            let Some(child) = &mut running.child else { break false };
+            let has_ended = child.try_wait()?.is_some();
+            if has_ended || Instant::now() >= end {
+                if !has_ended {
+                    let _ = child.kill();
+                    child.wait()?;
+                }
+                running.child = None;
+                break has_ended && !running.is_cancelled;
+            }
+            drop(running);
+            thread::sleep(Duration::from_millis(10));
+        };
+        let mut shown = Vec::new();
+        if let Some(mut stdout) = stdout.filter(|_| is_finished) {
+            stdout.read_to_end(&mut shown)?;
+        }
+        Ok(String::from_utf8_lossy(&shown).into_owned())
+    }
+
     fn send_batch(&self, requests: &[Request]) -> Vec<Result<Response, Offline>> {
         let mut answers: Vec<_> = requests.iter().map(|_| Err(Offline)).collect();
         if self.cancel.is_cancelled() {
@@ -216,9 +253,9 @@ impl Transport for Curl {
         if self.cancel.is_cancelled() {
             return None;
         }
-        match self.bare_command().arg("--version").stdin(Stdio::null()).output() {
-            Ok(done) => {
-                let found = version(&String::from_utf8_lossy(&done.stdout));
+        match self.shown_version() {
+            Ok(shown) => {
+                let found = version(&shown);
                 found.is_some_and(|found| found < MIN_CURL).then_some(CurlProblem::TooOld)
             }
             Err(e) => (e.kind() == io::ErrorKind::NotFound).then_some(CurlProblem::Missing),
@@ -232,13 +269,51 @@ fn version(shown: &str) -> Option<(u32, u32)> {
     Some((numbers.next()?.ok()?, numbers.next()?.ok()?))
 }
 
+/// 作業用のフォルダの名前の始まり。後には、16 桁の 16 進数が続く。
+const FOLDER: &str = "memoris-sync-";
+/// 残された作業用のフォルダを消すまでの時間。いちばん長い要求より、ずっと長い。
+const FOLDER_LIFE: Duration = Duration::from_secs(24 * 3600);
+
+/// 途中で終わったアプリが `parent` に残した、作業用のフォルダを消す。消せなくても、次に試す。
+pub fn clean_folders(parent: &Path, now: SystemTime) {
+    // 自分が作ったものと、持ち主を比べる
+    let Ok(own) = Folder::new(parent) else { return };
+    let (Ok(own), Ok(entries)) = (fs::metadata(&own.0), fs::read_dir(parent)) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let number = name.to_str().and_then(|name| name.strip_prefix(FOLDER));
+        let is_named = number.is_some_and(|number| {
+            number.len() == 16 && number.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+        // リンクは、たどらずに見る
+        let Ok(meta) = entry.path().symlink_metadata() else { continue };
+        let age = meta.modified().ok().and_then(|time| now.duration_since(time).ok());
+        if is_named && is_like(&own, &meta) && age.is_some_and(|age| age > FOLDER_LIFE) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// 自分の作ったフォルダと、種類、持ち主、権限が同じか。
+fn is_like(own: &fs::Metadata, other: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        (own.mode(), own.uid()) == (other.mode(), other.uid())
+    }
+    #[cfg(not(unix))]
+    {
+        own.file_type() == other.file_type()
+    }
+}
+
 /// 送る中身と答えを置く、本人だけが読めるフォルダ。使い終わると消える。
 struct Folder(PathBuf);
 
 impl Folder {
     fn new(parent: &Path) -> io::Result<Folder> {
         // 毎回変わる鍵で作った数なので、ほかから名前を当てられない。先に同じ名前があれば、作らずに失敗する
-        let name = format!("memoris-sync-{:016x}", RandomState::new().hash_one(0));
+        let name = format!("{FOLDER}{:016x}", RandomState::new().hash_one(0));
         let folder = parent.join(name);
         #[cfg(unix)]
         {
@@ -339,8 +414,6 @@ mod tests {
     use std::io::{BufRead as _, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::sync::{Arc, Mutex};
-    use std::thread;
-    use std::time::{Duration, Instant};
 
     const KEY: &str = "test-key-0123456789abcdef0123456789";
 
@@ -601,7 +674,7 @@ mod tests {
 
     #[test]
     fn a_slow_download_gets_through() {
-        let (curl, _temp) = limited(&raw(trickle), Limits { short: 1, file: 30, stall: 2 });
+        let (curl, _temp) = limited(&raw(trickle), Limits { short: 1, file: 30, stall: 2, ..LIMITS });
         assert!(bodies(curl.send(&[get("/v1/files/a.png")])) == [Some(vec![b'x'; 16_000])]);
     }
 
@@ -616,7 +689,7 @@ mod tests {
             }
             reader.get_mut().write_all(&reply("200 OK", b"stored")).unwrap();
         });
-        let (curl, _temp) = limited(&url, Limits { short: 1, file: 30, stall: 2 });
+        let (curl, _temp) = limited(&url, Limits { short: 1, file: 30, stall: 2, ..LIMITS });
         assert_eq!(bodies(curl.send(&[put("/v1/files/a.png", vec![0; SIZE])])), [Some(b"stored".to_vec())]);
     }
 
@@ -626,7 +699,7 @@ mod tests {
             let _ = reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16000\r\n\r\nxx");
             thread::sleep(Duration::from_secs(20));
         });
-        let (curl, _temp) = limited(&url, Limits { short: 30, file: 30, stall: 1 });
+        let (curl, _temp) = limited(&url, Limits { short: 30, file: 30, stall: 1, ..LIMITS });
         let start = Instant::now();
         let files = [get("/v1/files/a.png"), put("/v1/files/b.png", b"b".to_vec())];
         assert_eq!(bodies(curl.send(&files)), [None, None]);
@@ -637,9 +710,9 @@ mod tests {
     fn every_request_has_a_total_limit() {
         let delete = Request { method: Method::Delete, ..get("/v1/files/a.png") };
         let requests = [get("/v1/status"), get("/v1/changes?since=0"), delete];
-        let (curl, _temp) = limited(&raw(trickle), Limits { short: 1, file: 30, stall: 30 });
+        let (curl, _temp) = limited(&raw(trickle), Limits { short: 1, file: 30, stall: 30, ..LIMITS });
         assert_eq!(bodies(curl.send(&requests)), [None, None, None]);
-        let (curl, _temp) = limited(&raw(trickle), Limits { short: 30, file: 1, stall: 30 });
+        let (curl, _temp) = limited(&raw(trickle), Limits { short: 30, file: 1, stall: 30, ..LIMITS });
         assert_eq!(bodies(curl.send(&[get("/v1/files/a.png")])), [None]);
     }
 
@@ -858,6 +931,70 @@ mod tests {
                 curl.cancel.cancel();
                 assert_eq!((curl.curl_problem(), count()), (None, 1));
             }
+        }
+
+        /// 答えない curl の版を調べるときも、いつまでも待たず、やめろと言われたらすぐにやめる。
+        #[test]
+        fn a_curl_that_does_not_answer_is_not_waited_for() {
+            let dir = tempfile::tempdir().unwrap();
+            let program = script(&dir, "touch \"$0.started\"\nexec sleep 20");
+            for is_cancelled in [false, true] {
+                let limits = Limits { version: if is_cancelled { 20 } else { 1 }, ..LIMITS };
+                let (curl, _temp) = limited("https://example.com", limits);
+                let curl = Curl { program: program.clone(), ..curl };
+                let _ = fs::remove_file(dir.path().join("curl.sh.started"));
+                let start = Instant::now();
+                thread::scope(|scope| {
+                    let waiting = scope.spawn(|| curl.curl_problem());
+                    while is_cancelled && !dir.path().join("curl.sh.started").exists() {
+                        assert!(start.elapsed() < Duration::from_secs(10), "始まらない");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    if is_cancelled {
+                        curl.cancel.cancel();
+                    }
+                    assert_eq!(waiting.join().unwrap(), None);
+                });
+                assert!(start.elapsed() < Duration::from_secs(10));
+                assert!(curl.cancel.lock().child.is_none());
+            }
+        }
+
+        /// 前に途中で終わったアプリの、送りかけの中身が残ったフォルダだけを消す。
+        #[test]
+        fn removes_only_its_own_old_folders() {
+            let temp = tempfile::tempdir().unwrap();
+            let make = |name: &str, mode: u32| {
+                let folder = temp.path().join(name);
+                fs::create_dir(&folder).unwrap();
+                fs::write(folder.join("0.in"), "a note").unwrap();
+                fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+            };
+            let kept = [
+                "memoris-sync-0123",
+                "memoris-sync-FEDCBA9876543210",
+                "memoris-sync-0123456789abcdef.md",
+                "memoris-sync-0123456789abcdeg",
+                "other-sync-0123456789abcdef",
+            ];
+            kept.iter().for_each(|name| make(name, 0o700));
+            make("memoris-sync-0123456789abcdef", 0o700);
+            make("memoris-sync-0000000000000001", 0o755);
+            fs::write(temp.path().join("memoris-sync-0000000000000002"), "file").unwrap();
+            let link = temp.path().join("memoris-sync-0000000000000003");
+            std::os::unix::fs::symlink(temp.path().join(kept[4]), link).unwrap();
+            let names = || {
+                let names = fs::read_dir(temp.path()).unwrap().map(|e| e.unwrap().file_name());
+                names.collect::<std::collections::BTreeSet<_>>()
+            };
+            let (all, now) = (names(), SystemTime::now());
+            for hours in [0, 23] {
+                clean_folders(temp.path(), now + Duration::from_secs(hours * 3600));
+                assert_eq!(names(), all, "まだ使っているかもしれない");
+            }
+            clean_folders(temp.path(), now + Duration::from_secs(25 * 3600));
+            let gone: Vec<_> = all.difference(&names()).cloned().collect();
+            assert_eq!(gone, ["memoris-sync-0123456789abcdef"]);
         }
 
         #[test]
