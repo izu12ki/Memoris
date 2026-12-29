@@ -83,11 +83,14 @@ pub fn title(path: &Path) -> String {
     title_of(std::str::from_utf8(&head[..valid]).unwrap_or_default(), path)
 }
 
+/// `head` が読むバイト数。
+pub(super) const HEAD: usize = 4096;
+
 /// ファイルの先頭。大きなファイルでも一覧がすぐ出るよう、題名のありそうなところだけ読む。
 pub(super) fn head(path: &Path) -> Vec<u8> {
     let mut head = Vec::new();
     if let Ok(file) = fs::File::open(path) {
-        let _ = file.take(4096).read_to_end(&mut head);
+        let _ = file.take(HEAD as u64).read_to_end(&mut head);
     }
     head
 }

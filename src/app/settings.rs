@@ -213,7 +213,7 @@ fn scheme_label(s: &State, v: Scheme) -> &'static str {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key == Key::Escape && (s.fonts.take().is_some() || s.dated.close()) {
+    if ev.key == Key::Escape && (s.fonts.take().is_some() || s.cancel_dated(tx)) {
         return true;
     }
     let close = ev.key == Key::Escape || (ev.is_command('w') && !ev.mods.shift);
@@ -348,7 +348,7 @@ fn general(s: &State, dark: bool) -> Vec<El> {
     let mut folder = col().w_full().child(folder);
     if dated > 0 {
         let label = w.rename_dated.replace("{n}", &dated.to_string());
-        let button = framed("rename-dated", &label, dark).on_press(State::open_dated);
+        let button = framed(renaming::OPEN, &label, dark).on_press(State::open_dated);
         // ボタンが長いので、狭い窓では下に置く。
         let words = words(w.dated_names, w.rename_dated_detail, dark).flex_basis(150.0);
         folder = folder.child(line(dark)).child(beside(words, button).flex_wrap());
