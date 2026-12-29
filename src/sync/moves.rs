@@ -104,7 +104,7 @@ pub(super) fn moved_text_over(new_key: &str, replaced: &str) -> String {
 /// （`a→b→c`）を追えなくなるため。
 /// 人が付けた名前を別のメモが使い直したときと、行き先を使い直したとき（`a→b`、`b→c`、新しい `b`）は、
 /// その間ずっと同期していなかった端末が、もう 1 つのメモに付いていくことがある。
-pub(super) fn mark_text(old: &str, new_key: &str, replaced: &str) -> String {
+pub fn mark_text(old: &str, new_key: &str, replaced: &str) -> String {
     let name = file_name(old);
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
     let number = stem.rsplit_once(' ').map_or("", |(_, number)| number);

@@ -5,7 +5,7 @@ use memoris::store::{Config, Scheme};
 use memoris::sync::fake::FakeServer;
 use memoris::sync::{
     Account, Answer, Cancel, CurlProblem, Method, Offline, Remote, Request, Response, Skip, Stopped,
-    Transport, Upload,
+    Transport, Upload, mark_text,
 };
 use rune::{App, AppSpec, ClipboardContent, Env, Ime, Key, KeyEvent, Mods, Runtime};
 use std::path::{Path, PathBuf};
@@ -4162,6 +4162,14 @@ impl Cloud {
     fn delete(&self, path: &str) {
         Remote::new(self.server.clone()).delete(&[(path.into(), self.seq(path))]).remove(0).unwrap();
     }
+
+    /// ほかの端末が題名を直し、名前も変わる。本物の端末と同じ順と印で送る。
+    fn rename(&self, old: &str, new: &str, body: &str) {
+        let hash = rune_sha::hex_lower(&rune_sha::sha256(&self.server.body(old).unwrap()));
+        self.put(new, body);
+        self.put(old, mark_text(old, &memoris::sync::key(new), &hash));
+        self.delete(old);
+    }
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -4687,6 +4695,170 @@ fn text_typed_just_before_the_removal_is_kept() {
     ui.wait(4.0);
     ui.finish_round();
     assert_eq!(cloud.text("t.md").as_deref(), Some("ab"));
+}
+
+/// ほかの端末で題名を直したメモは、開いたまま新しい名前に付いていく。
+#[test]
+fn the_open_note_follows_a_title_from_another_device() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("# t\n卵", &cloud);
+    let (old, new) = (ui.note(), ui.notes().join("買い物.md"));
+    ui.rt.state.toggle_pin(&old);
+    cloud.rename("t.md", "買い物.md", "# 買い物\n卵");
+    ui.sync_now();
+    assert_eq!((ui.open_file(), ui.text(), &ui.rt.state.notice), (&*new, "# 買い物\n卵", &None));
+    assert_eq!(ui.rt.state.pins.entries(), std::slice::from_ref(&new));
+    assert_eq!(ui.rt.state.pinned, [(new.clone(), "買い物".to_owned())]);
+    assert_eq!(ui.rt.state.recent.entries(), std::slice::from_ref(&new));
+    let end = ui.text().len();
+    ui.rt.state.edit.set_caret(end);
+    ui.typed("と牛乳");
+    ui.wait(1.0);
+    assert_eq!((ui.names(), ui.read("買い物.md")), (vec!["買い物.md".into()], "# 買い物\n卵と牛乳".into()));
+
+    // この端末で題名を直しても、また名前が合う。
+    ui.retitle("晩ごはん");
+    ui.leave_title();
+    assert_eq!(
+        (ui.names(), ui.read("晩ごはん.md")),
+        (vec!["晩ごはん.md".into()], "# 晩ごはん\n卵と牛乳".into())
+    );
+    ui.sync_now();
+    assert_eq!(cloud.text("晩ごはん.md").as_deref(), Some("# 晩ごはん\n卵と牛乳"));
+    assert_eq!((cloud.text("買い物.md"), cloud.text("t.md")), (None, None));
+}
+
+/// 続けて 2 度変わっても、番号の付いた名前からでも、最後の名前に付いていく。
+#[test]
+fn the_open_note_follows_two_titles_at_once() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("# t\n卵", &cloud);
+    ui.retitle("無題 1");
+    ui.leave_title();
+    ui.sync_now();
+    assert_eq!(ui.open_file(), ui.notes().join("無題 1.md"));
+    cloud.rename("無題 1.md", "買い物.md", "# 買い物\n卵");
+    cloud.rename("買い物.md", "晩ごはん.md", "# 晩ごはん\n卵");
+    ui.sync_now();
+    let new = ui.notes().join("晩ごはん.md");
+    assert_eq!((ui.open_file(), ui.text(), &ui.rt.state.notice), (&*new, "# 晩ごはん\n卵", &None));
+    assert_eq!((ui.names(), ui.rt.state.recent.entries()), (vec!["晩ごはん.md".into()], &[new][..]));
+}
+
+/// 開いていないメモも、同じ行のまま新しい名前になり、戻るでも開ける。
+#[test]
+fn closed_notes_follow_a_title_from_another_device() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::connected("# t\n卵", &cloud);
+    let at = |ui: &Ui, name: &str| ui.notes().join(name);
+    for name in ["b", "c", "d"] {
+        fs::write(at(&ui, &format!("{name}.md")), format!("# {name}\n{name}")).unwrap();
+        ui.open(&at(&ui, &format!("{name}.md")));
+    }
+    for name in ["b.md", "t.md"] {
+        ui.rt.state.toggle_pin(&at(&ui, name));
+    }
+    ui.sync_now();
+    cloud.rename("b.md", "会議.md", "# 会議\nb");
+    cloud.rename("c.md", "買い物.md", "# 買い物\nc");
+    ui.sync_now();
+    let rows = |rows: &[(PathBuf, String)]| {
+        let row = |(path, title): &(PathBuf, String)| {
+            (path.file_name().unwrap().to_string_lossy().into_owned(), title.clone())
+        };
+        rows.iter().map(row).collect::<Vec<_>>()
+    };
+    let want = |rows: &[(&str, &str)]| {
+        rows.iter().map(|(name, title)| (name.to_string(), title.to_string())).collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&ui.rt.state.pinned), want(&[("会議.md", "会議"), ("t.md", "t")]));
+    assert_eq!(rows(&ui.rt.state.titles), want(&[("d.md", "d"), ("買い物.md", "買い物")]));
+    let recent = ["d.md", "買い物.md", "会議.md", "t.md"].map(|name| at(&ui, name));
+    assert_eq!((ui.rt.state.recent.entries(), &ui.rt.state.notice), (&recent[..], &None));
+    // 次の起動のためにも、覚えてある。
+    let pins = fs::read_to_string(ui.dir.path().join("cfg/pinned.txt")).unwrap();
+    assert!(pins.contains("会議.md") && !pins.contains("b.md"), "{pins}");
+    for name in ["買い物.md", "会議.md", "t.md"] {
+        ui.rt.state.travel(false);
+        assert_eq!(ui.open_file(), at(&ui, name));
+    }
+}
+
+/// 名前が変わる前に打って、まだ保存していない文章も、届いた文章も残す。
+#[test]
+fn typing_while_the_name_changes_loses_nothing() {
+    // 新しい名前のファイルが、手元にない、別の文章である、画面と同じ文章である
+    for there in [None, Some("# 買い物\n別"), Some("# t\n卵")] {
+        // 名前が変わってから書くまでの間に保存しても、すべて済んでから保存しても
+        for saves_between in [false, true] {
+            let cloud = Cloud::new();
+            let mut ui = Ui::synced("# t\n卵", &cloud);
+            if let Some(there) = there {
+                cloud.put("買い物.md", there);
+                ui.sync_now();
+            }
+            cloud.rename("t.md", "買い物.md", "# 買い物\n届いた");
+            ui.typed("打った");
+            assert_eq!(ui.on_disk(), "# t\n卵", "まだ保存していない");
+            if saves_between {
+                cloud.shut(None);
+                ui.rt.update(|s, _| s.sync_now());
+                ui.poll();
+                wait_for("要求", || cloud.road().is_waiting);
+                let (note, cloud) = (ui.note(), cloud.clone());
+                cloud.open();
+                wait_for("名前", || !note.exists());
+                ui.rt.state.save_now();
+            }
+            ui.sync_now();
+            ui.wait(4.0);
+            ui.finish_round();
+            ui.sync_now();
+            let texts: Vec<_> = ui.names().iter().map(|name| ui.read(name)).collect();
+            let case = format!("{there:?} {saves_between} {:?} {texts:?}", ui.names());
+            assert!(texts.iter().any(|text| text.contains("打った")), "{case}");
+            assert!(texts.iter().any(|text| text == "# 買い物\n届いた"), "{case}");
+            assert!(!ui.note().exists() && ui.names().len() == 2, "{case}");
+            assert_eq!(ui.open_file(), ui.notes().join("買い物.md"), "{case}");
+            assert_eq!(ui.text(), ui.read("買い物.md"), "{case}");
+            assert!(
+                matches!(ui.rt.state.notice, Some(Notice::Conflict(_) | Notice::SyncConflict(_))),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// 新しい名前のファイルがもう手元にあれば、前のファイルは外れ、そちらを開く。
+#[test]
+fn the_open_note_follows_to_a_file_that_is_already_here() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("# t\n卵", &cloud);
+    let new = ui.notes().join("買い物.md");
+    cloud.put("買い物.md", "# 買い物\n前からある");
+    ui.sync_now();
+    ui.rt.state.toggle_pin(&ui.note());
+    cloud.rename("t.md", "買い物.md", "# 買い物\n前からある");
+    ui.sync_now();
+    assert_eq!((ui.open_file(), ui.text()), (&*new, "# 買い物\n前からある"));
+    assert_eq!((ui.names(), &ui.rt.state.notice), (vec!["買い物.md".into()], &None));
+    assert_eq!(ui.rt.state.pinned, [(new.clone(), "買い物".to_owned())]);
+    assert_eq!(ui.rt.state.recent.entries(), [new]);
+}
+
+/// この端末で直した題名は、ほかの端末にも名前の変更として伝わる。
+#[test]
+fn a_title_changed_here_moves_the_note_there() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("# t\n卵", &cloud);
+    ui.retitle("買い物");
+    ui.leave_title();
+    let renames = ui.dir.path().join("cfg/renames.txt");
+    assert!(renames.exists());
+    ui.sync_now();
+    assert_eq!(cloud.text("買い物.md").as_deref(), Some("# 買い物\n卵"));
+    assert_eq!((cloud.text("t.md"), renames.exists()), (None, false));
+    assert_eq!((ui.names(), &ui.rt.state.notice), (vec!["買い物.md".into()], &None));
 }
 
 /// 監視していないフォルダのメモと画像も、届いたら画面に出る。

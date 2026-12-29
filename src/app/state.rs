@@ -248,6 +248,8 @@ impl State {
 
     /// 前に見ていたメモに戻る。`forward` なら、戻る前のメモに進む。なくなったメモは飛ばす。
     pub fn travel(&mut self, forward: bool) {
+        // 名前が変わっただけのメモを、なくなったものとして飛ばさない。
+        self.follow_moves();
         let Some(from) = self.doc.as_ref().map(|d| d.path.clone()) else { return };
         loop {
             let (back, ahead) = &mut self.trail;
@@ -377,6 +379,8 @@ impl State {
 
     /// 履歴の先頭に入れる。履歴が書けなくても、編集は続けられる。
     pub(super) fn remember(&mut self) {
+        // このメモが、名前の変わったメモの前の名前を使っていることもある。
+        self.follow_moves();
         if let Some(doc) = &self.doc {
             let _ = self.recent.touch(&doc.path);
         }
@@ -385,6 +389,8 @@ impl State {
 
     /// なくなったファイルを一覧から外す。
     pub(super) fn prune_list(&mut self) {
+        // 後にすると、前の名前がなくなったファイルとして、先に外れる。
+        self.follow_moves();
         let open = self.doc.as_ref().map(|d| d.path.as_path());
         self.recent.prune(open);
         let there = |p: &&PathBuf| Some(p.as_path()) == open || p.is_file();
@@ -625,8 +631,14 @@ impl State {
 
     pub(super) fn look_at_disk(&mut self) {
         let is_new = self.is_new_note();
+        let Some(doc) = &self.doc else { return };
+        let state = doc.disk_state();
+        // 前の名前に別のメモが届いていても、その内容に入れ替えない。届く前に伝わっているので、調べた後に確かめる。
+        if self.follow_rename() {
+            return self.look_at_disk();
+        }
         let Some(doc) = &mut self.doc else { return };
-        match doc.disk_state() {
+        match state {
             // ほかでできた、関係のないメモ。書き始めた画面を、その内容に入れ替えない。
             Ok(DiskState::Changed) if is_new => {
                 let _writing = store::writing();
@@ -684,6 +696,8 @@ impl State {
     /// 開いているメモのファイルの名前が変わった。
     pub(super) fn rename_note(&mut self, to: PathBuf) {
         let Some(old) = self.doc.as_ref().map(|d| d.path.clone()) else { return };
+        // 前に同じ名前だった別のメモの分を、先に済ませる。
+        self.follow_moves();
         self.follow_path(&old, &to);
         if let Some(doc) = &mut self.doc {
             doc.path = to;
