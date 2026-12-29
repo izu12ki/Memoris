@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(super) struct Plan {
     /// 端末から外す `key` とファイル。
     pub(super) removals: Vec<(String, Local)>,
+    /// 外すもののうち、ほかの端末で名前を変えたものの、今の `key`。
+    pub(super) moves: BTreeMap<String, String>,
     pub(super) incoming: Vec<Incoming>,
     /// どちらにもなく、記録から消す `key`。
     pub(super) ended: Vec<String>,
@@ -64,6 +66,11 @@ impl<T: Transport> Round<'_, T> {
             }
             _ => true,
         });
+        // 中身も変わった移動は、上では見つからない。印だけになった前の名前にも、なくなる文章はない
+        gone.retain(|key| {
+            self.moved_to(key).is_none()
+                && !self.known_hash(key).is_some_and(|hash| self.marked.contains(hash))
+        });
         gone
     }
 
@@ -88,6 +95,10 @@ impl<T: Transport> Round<'_, T> {
     /// なくなったものを忘れて、サーバーの行を最初から受け取り直す。
     pub(super) fn forget_to_restore(&mut self) -> Result<(), Halted> {
         for key in self.gone() {
+            // 名前を変えたメモは、なくなっていない。前の名前で戻すと、2 つになる
+            if self.moved_to(&key).is_some() {
+                continue;
+            }
             self.record.files.remove(&key);
             // 削除は届いていて、その行がまた来るのかもしれない。それまでに戻したファイルを外さない
             self.doubt(&key).is_edited = true;
@@ -99,7 +110,7 @@ impl<T: Transport> Round<'_, T> {
 
     /// 1 件ずつ決める。記録だけを直すものは、ここで済ませる。ファイルは、まだ何も変えない。
     pub(super) fn settle(&mut self) -> Result<Plan, Halted> {
-        let mut plan = Plan::default();
+        let mut plan = Plan { moves: self.destinations(), ..Plan::default() };
         let hidden = self.hidden();
         let keys: BTreeSet<String> = self
             .scan
@@ -125,8 +136,24 @@ impl<T: Transport> Round<'_, T> {
                 continue;
             }
             let is_edited = self.resolve(&key, local.as_ref()) && local.is_some();
-            let entry = self.record.files.get(&key).cloned();
-            let row = self.waiting.get(&key).cloned();
+            let mut entry = self.record.files.get(&key).cloned();
+            let mut row = self.waiting.get(&key).cloned();
+            let is_mark = |row: &&mut Row| {
+                self.marked.contains(&row.hash) && local.as_ref().is_none_or(|local| local.hash != row.hash)
+            };
+            if let Some(mark) = row.as_mut().filter(is_mark) {
+                if !mark.deleted && local.is_none() && entry.is_none() && self.moves.get(&key).is_some() {
+                    // 印を送った後に、記録をなくしていた。続きとして消す
+                    let Row { path, seq, hash, .. } = mark.clone();
+                    entry = Some(Entry { path, seq, hash, stamp: None });
+                    self.record.files.extend(entry.clone().map(|entry| (key.clone(), entry)));
+                    self.waiting.remove(&key);
+                    self.is_dirty = true;
+                    row = None;
+                } else {
+                    mark.deleted = true;
+                }
+            }
             let template = local.as_ref().is_some_and(|local| self.is_template(&local.path, &local.hash));
             // どの中身とも違う記録にして、変えたものとして決める
             let seq = entry.as_ref().map_or(0, |entry| entry.seq);
@@ -142,7 +169,7 @@ impl<T: Transport> Round<'_, T> {
             match (action, local, entry, row) {
                 // 大文字と小文字だけを変えた
                 (Action::Nothing, Some(local), Some(entry), None) if local.path != entry.path => {
-                    plan.outgoing.push(Outgoing { key, local, base: entry.seq });
+                    plan.outgoing.push(Outgoing { key, local, base: entry.seq, text: None });
                 }
                 (Action::Nothing, Some(local), Some(entry), None) => {
                     if local.stamp.is_some() && local.stamp != entry.stamp {
@@ -160,7 +187,7 @@ impl<T: Transport> Round<'_, T> {
                     plan.incoming.push(Incoming { key, row, keeps_both: true });
                 }
                 (Action::Upload { base }, Some(local), ..) => {
-                    plan.outgoing.push(Outgoing { key, local, base })
+                    plan.outgoing.push(Outgoing { key, local, base, text: None })
                 }
                 (Action::RemoveRemote { base }, _, Some(entry), _) => {
                     plan.deletions.push((key, entry.path, base));

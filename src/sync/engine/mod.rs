@@ -1,6 +1,7 @@
 //! 1 回の同期。フォルダを調べ、受け取り、端末に書き、削除を送り、追加と変更を送る。
 //! どこで止まっても、書いた文章が、フォルダか控えか `removed` かサーバーに残る順に行う。
 mod doubts;
+mod moves;
 mod plan;
 mod receive;
 mod send;
@@ -9,8 +10,8 @@ use super::files::{clean_removed, flush, is_inside};
 use super::remote::is_safe;
 use super::scan::is_same_folder;
 use super::{
-    CurlProblem, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record, Remote, Row, Scan, Transport,
-    Usage, has_usable_name, key, scan,
+    CurlProblem, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Moves, Record, Remote, Row, Scan,
+    Transport, Usage, has_usable_name, key, scan,
 };
 use crate::store::writing_after_others;
 use jiff::civil::DateTime;
@@ -34,6 +35,8 @@ pub struct Places {
     pub record: PathBuf,
     /// 同期が端末から外したファイルを移す場所。メモのフォルダの外にする。
     pub removed: PathBuf,
+    /// `renames.txt`。名前を変えたメモを、画面の側が書き足す。
+    pub moves: PathBuf,
     /// Windows の名前の決まりを使うか。`cfg!(windows)` を渡す。
     pub windows: bool,
 }
@@ -139,7 +142,8 @@ pub struct Hooks<'a> {
     pub stop: &'a dyn Fn() -> bool,
     /// このファイルを、これから `removed` に移す。先に伝えないと、開いているメモが消えた理由が、画面に分からない。
     pub removing: &'a dyn Fn(&Path),
-    /// 大文字と小文字だけが違う名前に変えた。前のパスと、今のパス。
+    /// 名前を変えた。または、ほかの端末で名前が変わったので、これから前のファイルを外す。
+    /// 前のパスと、これから見るべき今のパス。今のパスには、この後に新しい内容が届くことがある。
     pub renamed: &'a dyn Fn(&Path, &Path),
     /// 手元の内容の控えを作った。この後、元のファイルを置き換える。置き換えられなければ、控えはなくなることがある。
     pub copied: &'a dyn Fn(&Path),
@@ -173,6 +177,10 @@ pub fn sync<T: Transport>(
     let mut round = Round::new(places, remote, refused, conflict_label, daily, now, hooks, root, record);
     let finished = round.run(answer);
     let saved = round.save();
+    if finished.is_ok() && saved.is_ok() {
+        // 終えていない回では、行がまだ要るかが分からない。消せなくても、次の回にまた試す
+        let _ = Moves::prune(&places.moves, &round.record, &round.reused());
+    }
     if finished.is_ok() {
         clean_removed(&places.removed, now);
     }
@@ -210,6 +218,8 @@ struct Outgoing {
     key: String,
     local: Local,
     base: u64,
+    /// ファイルの代わりに送る、移した印の文。
+    text: Option<String>,
 }
 
 /// この回の後もフォルダに残る中身の `hash` ごとの、その `key`。
@@ -236,6 +246,14 @@ struct Round<'a, T: Transport> {
     /// 記録を、保存した後に変えた。
     is_dirty: bool,
     scan: Scan,
+    /// 端末で名前を変えたメモ。`scan` より後に読む。
+    moves: Moves,
+    /// `moves` のうち、前の名前に別のファイルがあったものの、行き先と、そのファイルの `hash`。
+    reused: BTreeMap<String, (String, String)>,
+    /// 移した印だと分かった中身の `hash`。
+    marked: BTreeSet<String>,
+    /// 印を断られた `key`。
+    unmarked: BTreeSet<String>,
     /// サーバーでのフォルダの名前から、ディスクの上のパスと、その名前。
     folders: BTreeMap<String, (PathBuf, String)>,
     /// 書く直前にディスクにあった、すべての名前の `key` と、フォルダか。
@@ -278,6 +296,10 @@ impl<'a, T: Transport> Round<'a, T> {
             sent: BTreeSet::new(),
             is_dirty: false,
             scan: Scan::default(),
+            moves: Moves::default(),
+            reused: BTreeMap::new(),
+            marked: BTreeSet::new(),
+            unmarked: BTreeSet::new(),
             folders: BTreeMap::new(),
             there: BTreeMap::new(),
             skipped: BTreeMap::new(),
@@ -319,7 +341,7 @@ impl<T: Transport> Round<'_, T> {
             self.refuse_many_gone(known, missing.len(), &lost, &answer)?;
             plan.ended.iter().for_each(|key| self.forget(key));
             self.accept(std::mem::take(&mut plan.same))?;
-            self.remove(std::mem::take(&mut plan.removals))?;
+            self.remove(&mut plan)?;
             let mut again = self.download(&mut plan)?;
             again |= self.send(plan.deletions, plan.outgoing, &lost, kept)?;
             if !self.sent.is_empty() {
@@ -390,7 +412,13 @@ impl<T: Transport> Round<'_, T> {
 
     /// フォルダを調べる。前の回の「できなかったもの」は、ここで数え直す。
     fn look(&mut self) -> Result<(), Halted> {
-        self.scan = scan(&self.places.folder, &self.record).map_err(|_| Some(Stopped::FolderMissing))?;
+        for _ in 0..2 {
+            self.scan = scan(&self.places.folder, &self.record).map_err(|_| Some(Stopped::FolderMissing))?;
+            self.load_moves();
+            if !self.has_missed_move() {
+                break;
+            }
+        }
         if !self.scan.left_over.is_empty() {
             let _writing = writing_after_others();
             // 消せなくても、次の回にまた試す

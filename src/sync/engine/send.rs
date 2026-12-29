@@ -55,13 +55,20 @@ impl<T: Transport> Round<'_, T> {
             waiting = files.into_iter().flatten().collect();
         }
         moved.retain(|(key, ..)| self.may_replace(key, &kept));
+        // 中身も変わった移動は、印を付けてから消す
+        let (titled, moved): (Vec<_>, Vec<_>) =
+            moved.into_iter().partition(|(key, ..)| self.moved_to(key).is_some());
         again |= self.delete(moved)?;
+        again |= self.send_moves(titled)?;
         Ok(again)
     }
 
     /// `key` のサーバーの中身を、なくしてよいか。フォルダに別の名前で残っているなら、それが届いた後だけ。
     fn may_replace(&self, key: &str, kept: &Kept) -> bool {
         let Some(hash) = self.live_hash(key) else { return true };
+        if self.is_on_its_way(key) {
+            return false;
+        }
         kept.get(hash).is_none_or(|names| names.iter().any(|name| self.live_hash(name) == Some(hash)))
     }
 
@@ -100,18 +107,20 @@ impl<T: Transport> Round<'_, T> {
         circles.into_iter().min().map(|(_, circle)| circle).unwrap_or_default()
     }
 
-    /// 今サーバーにあるはずの中身。受け取って、まだ当てていない変更も含む。知らない種類の行は、変えないので数えない。
-    fn live_hash(&self, key: &str) -> Option<&String> {
+    /// 今サーバーにあるはずの文章。受け取って、まだ当てていない変更も含む。
+    /// 移した印は文章ではないので数えず、知らない種類の行は、変えないので数えない。
+    pub(super) fn live_hash(&self, key: &str) -> Option<&String> {
         if self.record.unknown.contains_key(key) {
             return None;
         }
-        match self.waiting.get(key) {
+        let hash = match self.waiting.get(key) {
             Some(row) => (!row.deleted).then_some(&row.hash),
             None => self.known_hash(key),
-        }
+        };
+        hash.filter(|hash| !self.marked.contains(*hash))
     }
 
-    fn delete(&mut self, deletions: Vec<(String, String, u64)>) -> Result<bool, Halted> {
+    pub(super) fn delete(&mut self, deletions: Vec<(String, String, u64)>) -> Result<bool, Halted> {
         let mut again = false;
         for group in deletions.chunks(GROUP_FILES) {
             self.check_stop()?;
@@ -154,7 +163,7 @@ impl<T: Transport> Round<'_, T> {
         Ok(again)
     }
 
-    fn upload(&mut self, mut outgoing: Vec<Outgoing>) -> Result<bool, Halted> {
+    pub(super) fn upload(&mut self, mut outgoing: Vec<Outgoing>) -> Result<bool, Halted> {
         outgoing.sort_by_key(|file| file.local.kind == Kind::Image);
         let mut again = false;
         let mut rest = outgoing.as_slice();
@@ -166,7 +175,11 @@ impl<T: Transport> Round<'_, T> {
             for file in group {
                 self.check_stop()?;
                 let path = &file.local.path;
-                let body = match self.read(&file.local) {
+                let read = match &file.text {
+                    Some(text) => Ok(Some((file.local.file.clone(), text.clone().into_bytes()))),
+                    None => self.read(&file.local),
+                };
+                let body = match read {
                     Ok(Some((target, body))) => {
                         self.touch(&target);
                         self.touch(&file.local.file);
@@ -218,7 +231,17 @@ impl<T: Transport> Round<'_, T> {
                                 doubt.sent.extend(before.map(|before| (hash.clone(), before)));
                             });
                         }
-                        if failure == Failure::Full {
+                        let is_unfit = matches!(
+                            failure,
+                            Failure::Full
+                                | Failure::TooLarge
+                                | Failure::NameTaken
+                                | Failure::Unexpected(400..500)
+                        );
+                        if file.text.is_some() && is_unfit {
+                            // ただの削除にするので、できなかったこととしては知らせない
+                            self.unmarked.insert(key.clone());
+                        } else if failure == Failure::Full {
                             self.leave(Stopped::Full);
                             // 同じまとまりの、ほかのファイルが空きを作ったのなら、次の回に送ってみる
                             if !has_room {
@@ -281,7 +304,7 @@ impl<T: Transport> Round<'_, T> {
 #[derive(Default)]
 pub(super) struct Answers {
     /// サーバーが先に変わっていた。
-    again: bool,
+    pub(super) again: bool,
     /// 答えがないか、受け取った行と合わない。
     pub(super) has_doubt: bool,
     stopped: Option<Stopped>,

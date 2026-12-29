@@ -479,7 +479,8 @@ fn does_nothing_when_its_own_files_would_be_synced() {
     let linked: [PathBuf; 0] = [];
     for config in inside.into_iter().chain(linked) {
         let (record, removed) = (config.join("sync.json"), config.join("removed"));
-        let places = Places { folder: folder.clone(), record, removed, windows: false };
+        let moves = config.join("renames.txt");
+        let places = Places { folder: folder.clone(), record, removed, moves, windows: false };
         let remote = Remote::new(server.clone());
         let report =
             sync(&places, &remote, &mut Refused::default(), "競合", "daily", None, NOW, &hooks(&|| false));

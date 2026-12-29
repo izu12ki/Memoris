@@ -5,8 +5,8 @@ use super::settings_sync::{Failure, SyncPage};
 use super::state::{Notice, State, now};
 use crate::store::{Config, link_target, read_paths, write_paths, writing};
 use crate::sync::{
-    self, Account, Answer, Cancel, Curl, Hooks, Kind, Moves, Places, Record, Refused, Remote, Report, Skip,
-    Stopped, Transport, Usage, clean_folders, is_inside, start_over, stopped,
+    self, Account, Answer, Cancel, Curl, Hooks, Kind, Moves, Places, Refused, Remote, Report, Skip, Stopped,
+    Transport, Usage, clean_folders, is_inside, start_over, stopped,
 };
 use jiff::civil::DateTime;
 use rune::{QuitCleanup, Waker};
@@ -497,7 +497,7 @@ fn next_midnight(time: SystemTime) -> SystemTime {
 enum Fate {
     /// ほかの端末で消されたので、外した。
     Removed,
-    /// 大文字と小文字だけが違う、この名前に変えた。
+    /// この名前に変えたか、ほかの端末で変わった。
     Renamed(PathBuf),
 }
 
@@ -772,6 +772,7 @@ impl Worker {
             folder: round.folder,
             record: self.record_file(),
             removed: self.config_dir.join("removed"),
+            moves: self.config_dir.join(MOVES_FILE),
             windows: cfg!(windows),
         };
         let hooks = Hooks {
@@ -790,13 +791,6 @@ impl Worker {
         let (label, daily) = (round.conflict_label, &round.daily);
         let report =
             sync::sync(&places, &remote, &mut self.refused, label, daily, round.answer, now(), &hooks);
-        let moves = self.config_dir.join(MOVES_FILE);
-        if Moves::load(&moves) != Moves::default()
-            && let Some(record) = Record::load(&places.record)
-        {
-            // 消せなくても、次の同期でまた試す。
-            let _ = Moves::prune(&moves, &record);
-        }
         Ok(Reply::Synced(account, Box::new(report)))
     }
 

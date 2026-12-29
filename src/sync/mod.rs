@@ -183,6 +183,16 @@ mod tests {
         let _ = note("large note", put(upload("over.md", 0, &vec![b'a'; MAX_NOTE_BYTES as usize + 1])));
         let _ = note("large picture", put(upload("over.png", 0, &vec![0; MAX_IMAGE_BYTES as usize + 1])));
 
+        // 名前を変えたメモ。消した後の行にも、印の `hash` が残る
+        let titled = note("title", put(upload("titled.md", 0, b"one"))).unwrap();
+        let mark = moved_text(&format!("{folder}/new title.md"));
+        let marked = note("mark", put(upload("titled.md", titled.seq, mark.as_bytes()))).unwrap();
+        let _ = note("same mark again", put(upload("titled.md", titled.seq, mark.as_bytes())));
+        let gone = note("delete the mark", delete("titled.md", marked.seq)).unwrap();
+        let _ = note("late mark", put(upload("titled.md", titled.seq, mark.as_bytes())));
+        assert!(gone.deleted && gone.hash == hex_lower(&sha256(mark.as_bytes())), "{gone:?}");
+        assert!(remote.changes(start).unwrap().rows.contains(&gone));
+
         let other = put(upload("other.txt", 0, b"text"));
         assert_eq!(other, Err(Failure::Unexpected(200)), "この版は送らないが、サーバーは受け取る");
         let Changes { rows, unknown, next } = remote.changes(start).unwrap();

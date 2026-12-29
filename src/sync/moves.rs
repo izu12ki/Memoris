@@ -1,5 +1,5 @@
 //! 名前を変えたメモを、同期で移動として伝えるまで覚える。設定フォルダの `renames.txt` に、1 行に `前\t今` で置く。
-use super::Record;
+use super::{Record, key};
 use crate::store::replace_own;
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,7 +30,9 @@ impl Moves {
         let _keeping = keeping();
         let mut all = Moves::load(file).0;
         // 同じ `key` への変更は移動ではなく、前の記録も消さない。
-        for (old, new) in moves.iter().filter(|(old, new)| old != new) {
+        // 制御文字があると 1 行に書けず、ほかの行まで壊れる。
+        let fits = |name: &str| !name.contains(char::is_control);
+        for (old, new) in moves.iter().filter(|(old, new)| old != new && fits(old) && fits(new)) {
             // 前に `old` へ移したものは、`new` へ移したことになる。
             all.values_mut().filter(|to| *to == old).for_each(|to| to.clone_from(new));
             // もう移したメモがある名前は、空いた後に別のメモが使ったもの。初めの行き先を残す。
@@ -40,13 +42,21 @@ impl Moves {
         Moves(all).save(file)
     }
 
-    /// 記録にもうない、前の名前を忘れる。
-    pub fn prune(file: &Path, record: &Record) -> io::Result<()> {
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&String, &String)> {
+        self.0.iter()
+    }
+
+    /// 記録にもうない、前の名前を忘れる。`reused` は、別のメモが使っている前の名前と、そのときの行き先。
+    pub fn prune(file: &Path, record: &Record, reused: &BTreeMap<String, String>) -> io::Result<()> {
         let _keeping = keeping();
-        let mut moves = Moves::load(file);
-        // 送ったか分からないだけのものは、サーバーにあるかもしれない。
-        moves.0.retain(|old, _| record.files.contains_key(old) || record.doubts.contains_key(old));
-        moves.save(file)
+        let before = Moves::load(file);
+        let mut moves = before.clone();
+        moves.0.retain(|old, to| {
+            // 送ったか分からないだけのものは、サーバーにあるかもしれない。
+            let is_known = record.files.contains_key(old) || record.doubts.contains_key(old);
+            is_known && reused.get(old) != Some(to)
+        });
+        if moves == before { Ok(()) } else { moves.save(file) }
     }
 
     fn save(&self, file: &Path) -> io::Result<()> {
@@ -70,9 +80,17 @@ pub fn moved_text(new_key: &str) -> String {
     format!("Memoris moved this note: {new_key}\n")
 }
 
+/// どこかのメモへの `moved_text` か。
+pub(super) fn is_moved_text(body: &[u8]) -> bool {
+    let text = std::str::from_utf8(body).unwrap_or_default();
+    let to = text.strip_prefix("Memoris moved this note: ").and_then(|to| to.strip_suffix('\n'));
+    to.is_some_and(|to| !to.is_empty() && !to.contains(char::is_control) && key(to) == to)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Stamp;
     use crate::sync::{Doubt, Entry, Record};
 
     #[test]
@@ -92,24 +110,60 @@ mod tests {
         assert_eq!(Moves::load(&file), moves);
 
         let mut record = Record::new("server".into(), dir.path());
+        let forget = |record: &Record| Moves::prune(&file, record, &BTreeMap::new()).unwrap();
         let entry = Entry { path: "b".into(), seq: 1, hash: String::new(), stamp: None };
         record.files.insert("b".into(), entry);
-        Moves::prune(&file, &record).unwrap();
+        forget(&record);
         let moves = Moves::load(&file);
         assert_eq!((moves.get("b"), moves.get("c")), (Some("a"), None));
         // 送ったか分からないものは、サーバーにあるかもしれないので残す。
         record.files.clear();
         record.doubts.insert("b".into(), Doubt::default());
-        Moves::prune(&file, &record).unwrap();
+        forget(&record);
         assert_eq!(Moves::load(&file), moves);
         record.doubts.clear();
-        Moves::prune(&file, &record).unwrap();
+        forget(&record);
+        assert!(!file.exists());
+
+        // 変わらなければ、書き直さない。
+        add("a", "b");
+        let entry = Entry { path: "a".into(), seq: 1, hash: String::new(), stamp: None };
+        record.files.insert("a".into(), entry);
+        let before = Stamp::new(&fs::metadata(&file).unwrap());
+        forget(&record);
+        assert_eq!(Stamp::new(&fs::metadata(&file).unwrap()), before);
+        // 別のメモが使っている名前は忘れる。その間に行き先が変わっていれば、残す。
+        let reused = |to: &str| BTreeMap::from([("a".to_owned(), to.to_owned())]);
+        Moves::prune(&file, &record, &reused("x")).unwrap();
+        assert_eq!(Moves::load(&file).get("a"), Some("b"));
+        Moves::prune(&file, &record, &reused("b")).unwrap();
         assert!(!file.exists());
 
         // `a` を `b` にした後、空いた名前の別のメモを `c` にしても、初めのメモの行き先は変えない。
         add("a", "b");
         add("a", "c");
         assert_eq!(Moves::load(&file).get("a"), Some("b"));
+    }
+
+    /// 1 行に書けない名前は、覚えない。
+    #[test]
+    fn names_with_control_characters_are_not_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("renames.txt");
+        let pair = |old: &str, new: &str| (old.to_owned(), new.to_owned());
+        Moves::add(&file, &[pair("a\tb", "c"), pair("d", "e\nf"), pair("g", "h")]).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "g\th\n");
+    }
+
+    #[test]
+    fn only_the_whole_text_is_a_mark() {
+        assert!(is_moved_text(moved_text("買い物.md").as_bytes()));
+        for text in ["", "a", "Memoris moved this note: \n", "Memoris moved this note: a.md", " a"] {
+            assert!(!is_moved_text(text.as_bytes()), "{text}");
+        }
+        assert!(!is_moved_text(format!("{}b", moved_text("a.md")).as_bytes()));
+        // `key` にした名前しか送らない
+        assert!(!is_moved_text(moved_text("A.md").as_bytes()));
     }
 
     #[test]
