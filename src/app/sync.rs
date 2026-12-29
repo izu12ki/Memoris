@@ -5,8 +5,8 @@ use super::settings_sync::{Failure, SyncPage};
 use super::state::{Notice, State, now};
 use crate::store::{Config, link_target, read_paths, write_paths, writing};
 use crate::sync::{
-    self, Account, Answer, Cancel, Curl, Hooks, Kind, Places, Remote, Report, Skip, Stopped, Transport,
-    Usage, is_inside, start_over, stopped,
+    self, Account, Answer, Cancel, Curl, Hooks, Kind, Places, Refused, Remote, Report, Skip, Stopped,
+    Transport, Usage, is_inside, start_over, stopped,
 };
 use jiff::civil::DateTime;
 use rune::{QuitCleanup, Waker};
@@ -414,7 +414,9 @@ impl Timing {
 
     fn finished(&mut self, stopped: Option<&Stopped>, work_left: bool, clock: f64, time: SystemTime) {
         let was_sending = std::mem::take(&mut self.sending);
-        self.unsent |= work_left || was_sending && stopped.is_some();
+        // いっぱいでも、入るものは送り終えている
+        let is_sent = matches!(stopped, None | Some(Stopped::Full));
+        self.unsent |= work_left || was_sending && !is_sent;
         self.regular = clock + EVERY;
         match stopped {
             None => {
@@ -563,6 +565,7 @@ impl Link {
             config_dir: config_dir.to_owned(),
             key: None,
             fates: fates.clone(),
+            refused: Refused::default(),
         };
         let ((orders, next), (answers, replies)) = (mpsc::channel::<Order>(), mpsc::channel());
         let alarm = Alarm(waker.clone());
@@ -643,6 +646,8 @@ struct Round {
     conflict_label: &'static str,
     daily: String,
     answer: Option<Answer>,
+    /// 使う人が頼んだ。サーバーがいっぱいで断られたものも、もう一度送ってみる。
+    is_asked: bool,
 }
 
 enum Reply {
@@ -662,6 +667,7 @@ struct Worker {
     /// 保管場所から読んだもの。同期のたびには読まない。
     key: Option<String>,
     fates: Fates,
+    refused: Refused,
 }
 
 impl Worker {
@@ -734,8 +740,12 @@ impl Worker {
             renamed: &|old, new| self.fates.put(old, Fate::Renamed(new.to_owned())),
             copied: &|copy| keep_copy(&self.config_dir, copy),
         };
+        if round.is_asked {
+            self.refused = Refused::default();
+        }
+        let (label, daily) = (round.conflict_label, &round.daily);
         let report =
-            sync::sync(&places, &remote, round.conflict_label, &round.daily, round.answer, now(), &hooks);
+            sync::sync(&places, &remote, &mut self.refused, label, daily, round.answer, now(), &hooks);
         Ok(Reply::Synced(account, Box::new(report)))
     }
 
@@ -935,6 +945,7 @@ impl State {
             conflict_label: self.words().conflict_label,
             daily: self.config.daily.clone(),
             answer: self.syncing.answer.take(),
+            is_asked: self.syncing.timing.asked,
         };
         self.syncing.begin(Phase::Syncing);
         self.syncing.timing.started();
@@ -1117,8 +1128,12 @@ impl State {
         *gone = report.gone;
         // つながらずに使わなかった答えは、次の回に使う
         *answer = answer.take().or(report.answer);
+        // いっぱいで止まっても、最後まで調べてある
+        if matches!(report.stopped, None | Some(Stopped::Full)) {
+            *skipped = report.skipped;
+        }
         if report.stopped.is_none() {
-            (*last, *skipped) = (Some(now()), report.skipped);
+            *last = Some(now());
         }
         self.syncing.asks = matches!(report.stopped, Some(Stopped::ManyGone(_)));
         self.syncing.phase = report.stopped.map_or(Phase::Ready, Phase::Stopped);
@@ -1192,8 +1207,7 @@ impl State {
     /// 終了する前に、まだ送っていないものを送る。`LAST_CHANCE` を過ぎたら、curl を終わらせる。
     pub(super) fn finish_sync(&mut self, cleanup: QuitCleanup) {
         self.count_save();
-        let is_hopeless =
-            matches!(self.syncing.phase, Phase::Stopped(Stopped::Full | Stopped::FolderMissing));
+        let is_hopeless = self.syncing.phase == Phase::Stopped(Stopped::FolderMissing);
         let may_send = self.config.sync_url.is_some()
             && self.syncing.phase != Phase::Connecting
             && matches!(self.syncing.timing.hold, Hold::No | Hold::Until(_));
