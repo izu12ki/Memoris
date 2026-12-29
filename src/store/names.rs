@@ -2,7 +2,8 @@
 use super::document::fit_name;
 use crate::markdown;
 use jiff::civil::DateTime;
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::ops::Range;
@@ -75,20 +76,60 @@ pub fn is_dated(stem: &str) -> bool {
 /// 空いているパス。`now` は今のファイルで、重なりに数えない。
 pub fn path_for(folder: &Path, title: &str, now: Option<&Path>) -> io::Result<Option<PathBuf>> {
     let Some(stem) = stem_for(title) else { return Ok(None) };
-    let mut taken = HashSet::new();
+    let mut listed: HashMap<String, Vec<OsString>> = HashMap::new();
     for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        if now != Some(entry.path().as_path()) {
-            taken.insert(name_key(&entry.file_name().to_string_lossy()));
-        }
+        let name = entry?.file_name();
+        listed.entry(name_key(&name.to_string_lossy())).or_default().push(name);
     }
+    // 書き方が違っても自分だと分かるよう、パスではなくファイルそのもので比べる
+    let here = match now {
+        Some(now) => file_id(now)?,
+        None => None,
+    };
+    let is_free = |name: &str| -> io::Result<bool> {
+        for other in listed.get(&name_key(name)).into_iter().flatten() {
+            if here.is_none() || file_id(&folder.join(other))? != here {
+                return Ok(false);
+            }
+        }
+        // ディスクは `name_key` より多くの違いを同じ名前とみなすことがある（APFS の `ß` と `ss` など）
+        Ok(file_id(&folder.join(name))?.is_none_or(|there| here.as_ref() == Some(&there)))
+    };
     let mut name = fit_name(&stem, ".md");
     let mut n = 2;
-    while taken.contains(&name_key(&name)) {
+    while !is_free(&name)? {
         name = fit_name(&stem, &format!(" {n}.md"));
         n += 1;
     }
     Ok(Some(folder.join(name)))
+}
+
+/// 同じファイルかを比べるための値。リンクは、先ではなくそれ自体を見る。なければ None。
+#[cfg(unix)]
+fn file_id(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    use std::os::unix::fs::MetadataExt as _;
+    Ok(found(fs::symlink_metadata(path))?.map(|meta| (meta.dev(), meta.ino())))
+}
+
+/// Windows の std はファイルの番号を出せないので、ディスクの上の書き方に直したパスで比べる。
+/// リンクは直すと先になるので、名前は書かれたままにする。
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> io::Result<Option<PathBuf>> {
+    let Some(meta) = found(fs::symlink_metadata(path))? else { return Ok(None) };
+    if !meta.is_symlink() {
+        return found(fs::canonicalize(path));
+    }
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    Ok(found(fs::canonicalize(parent))?.map(|parent| parent.join(path.file_name().unwrap_or_default())))
+}
+
+/// ないことだけを None にする。ほかの失敗は、空いているとみなせないので返す。
+fn found<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// 大文字小文字と濁点の書き方をそろえた、同じ名前かを比べるための形。
@@ -198,6 +239,59 @@ mod tests {
         // 自分自身は重なりに数えないので、大文字と小文字だけを変えられる
         assert_eq!(path("note", Some(&folder.join("Note.md"))), Some(folder.join("note.md")));
         assert_eq!(path(" ", None), None);
+    }
+
+    /// APFS は `name_key` より多くの違いを同じ名前とみなすので、ディスクにも聞く。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_name_the_disk_treats_as_taken_gets_a_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let old = folder.join("straße.md");
+        fs::write(&old, "").unwrap();
+        if !folder.join("strasse.md").exists() {
+            return; // 違う名前とみなすディスク
+        }
+        let path = |title, now: Option<&Path>| path_for(folder, title, now).unwrap();
+        assert_eq!(path("strasse", None), Some(folder.join("strasse 2.md")));
+        assert_eq!(path("strasse", Some(&old)), Some(folder.join("strasse.md")));
+        // 先のないリンクも、置き換えてはいけない
+        std::os::unix::fs::symlink("gone", folder.join("ﬁle.md")).unwrap();
+        assert_eq!(path("file", None), Some(folder.join("file 2.md")));
+    }
+
+    /// `now` の書き方がディスクの上の名前と違っても、自分とは重ならない。
+    #[test]
+    fn the_note_itself_is_found_however_it_is_spelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        for (on_disk, now, title) in [("Note.md", "note.md", "note"), ("が.md", "か\u{3099}.md", "が")] {
+            fs::write(folder.join(on_disk), "").unwrap();
+            let now = folder.join(now);
+            if !now.exists() {
+                continue; // 違う名前とみなすディスク
+            }
+            let path = path_for(folder, title, Some(&now)).unwrap();
+            assert_eq!(path, Some(folder.join(format!("{title}.md"))));
+        }
+    }
+
+    /// 確かめられない名前は、空いているとみなさない。
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_cannot_be_checked_is_an_error() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
+        // 一覧は読めるが、中のファイルは調べられない（root なら調べられる）
+        mode(0o400);
+        let can_stat =
+            fs::symlink_metadata(dir.path().join("a.md")).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+        let path = path_for(dir.path(), "a", None);
+        mode(0o700);
+        if !can_stat {
+            assert_eq!(path.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
     }
 
     #[test]
