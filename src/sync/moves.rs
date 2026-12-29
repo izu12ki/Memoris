@@ -33,7 +33,8 @@ impl Moves {
         for (old, new) in moves.iter().filter(|(old, new)| old != new) {
             // 前に `old` へ移したものは、`new` へ移したことになる。
             all.values_mut().filter(|to| *to == old).for_each(|to| to.clone_from(new));
-            all.insert(old.clone(), new.clone());
+            // もう移したメモがある名前は、空いた後に別のメモが使ったもの。初めの行き先を残す。
+            all.entry(old.clone()).or_insert_with(|| new.clone());
             all.retain(|old, new| old != new);
         }
         Moves(all).save(file)
@@ -104,6 +105,11 @@ mod tests {
         record.doubts.clear();
         Moves::prune(&file, &record).unwrap();
         assert!(!file.exists());
+
+        // `a` を `b` にした後、空いた名前の別のメモを `c` にしても、初めのメモの行き先は変えない。
+        add("a", "b");
+        add("a", "c");
+        assert_eq!(Moves::load(&file).get("a"), Some("b"));
     }
 
     #[test]

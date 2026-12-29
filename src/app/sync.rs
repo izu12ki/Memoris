@@ -1183,7 +1183,7 @@ impl State {
         Some(sync::key(&parts.join("/")))
     }
 
-    /// 名前を変える前に覚える。同期が、新しいファイルと削除ではなく、移動として伝えるため。
+    /// 名前を変えたら覚える。同期が、新しいファイルと削除ではなく、移動として伝えるため。
     pub(super) fn remember_move(&self, old: &Path, new: &Path) {
         if self.config.sync_url.is_some()
             && let (Some(old), Some(new)) = (self.key_of(old), self.key_of(new))
