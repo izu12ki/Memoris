@@ -1,5 +1,6 @@
 //! 同期するメモと画像を、フォルダから集める。範囲は検索と同じで、画像も入る。
 //! 読めないものや迷うものを、消えたことにしない。消えたと見れば、ほかの端末からも消えるため。
+use super::files::names_in;
 use super::remote::is_safe;
 use super::{Entry, Kind, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record};
 use crate::store::Stamp;
@@ -149,7 +150,7 @@ fn keep_missed(scan: &mut Scan, folder: &Path, record: &Record) {
     let is_below = |path: &str| path.match_indices('/').any(|(at, _)| there.contains(&path[..at]));
     for (key, entry) in &record.files {
         let is_listed = scan.files.contains_key(key) || there.contains(key) || is_below(key);
-        if !is_listed && !is_gone(&folder.join(&entry.path)) {
+        if !is_listed && !is_gone_from(folder, &entry.path) {
             scan.unknown.push(entry.path.clone());
         }
     }
@@ -176,6 +177,21 @@ pub(super) fn is_gone(file: &Path) -> bool {
     // 目印の名前は長すぎることがあるので、どんな失敗でも、ないとみなす
     fs::symlink_metadata(file).is_err_and(|e| e.kind() == ErrorKind::NotFound)
         && fs::symlink_metadata(file.with_file_name(mark)).is_err()
+}
+
+/// `folder` の中の、記録にある `path` のファイルが、もうないと、はっきり分かるか。
+/// 記録のパスは NFC なので、濁点の書き方を区別するディスクでは、違う書き方のフォルダやファイルも探す。
+pub(super) fn is_gone_from(folder: &Path, path: &str) -> bool {
+    let is_gone = is_gone(&folder.join(path));
+    if path.is_ascii() || !is_gone {
+        return is_gone;
+    }
+    let (name, rest) = path.split_once('/').map_or((path, None), |(name, rest)| (name, Some(rest)));
+    let is_there = |found: OsString| rest.is_none_or(|rest| !is_gone_from(&folder.join(found), rest));
+    match names_in(folder) {
+        Ok(names) => !names.into_iter().any(|(found, shown)| shown == name && is_there(found)),
+        Err(e) => e.kind() == ErrorKind::NotFound,
+    }
 }
 
 /// iCloud が中身を手元から外し、`.名前.icloud` という目印に置き換えたものの、元の名前。
@@ -316,6 +332,10 @@ mod tests {
         let local = &scan.files["ぽ/が.md"];
         assert_eq!(local.path, "ぽ/が.md");
         assert_eq!(local.file, dir.path().join("ほ\u{309a}").join("か\u{3099}.md"));
+        // 一覧に出なくても、記録の NFC のパスで見つかる
+        let is_there =
+            ["ぽ/が.md", "ぽ/か.md", "ぽ/a.md", "ほ/が.md"].map(|path| !is_gone_from(dir.path(), path));
+        assert_eq!(is_there, [true, false, false, false]);
     }
 
     #[test]

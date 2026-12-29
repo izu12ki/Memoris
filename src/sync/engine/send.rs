@@ -1,6 +1,6 @@
 //! 削除と、追加や変更を送り、サーバーの答えを記録に入れる。
 use super::{GROUP_FILES, Halted, Kept, Outgoing, Round, Skip, Stopped, group_len, hash, max_bytes, stopped};
-use crate::sync::scan::is_gone;
+use crate::sync::scan::is_gone_from;
 use crate::sync::{Failure, Kind, Local, Sending, Transport, Upload};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -116,7 +116,7 @@ impl<T: Transport> Round<'_, T> {
         for group in deletions.chunks(GROUP_FILES) {
             self.check_stop()?;
             // 調べた後に戻したファイルの削除を送らない
-            let is_gone = |path: &str| is_gone(&self.places.folder.join(path));
+            let is_gone = |path: &str| is_gone_from(&self.places.folder, path);
             let count = group.len();
             let group: Vec<_> = group.iter().filter(|(_, path, _)| is_gone(path)).collect();
             self.work_left |= group.len() < count;
