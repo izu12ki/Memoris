@@ -42,10 +42,43 @@ describe("/v1", () => {
   it("status はサーバーの ID と API の版を返し、ID は変わらない", async () => {
     const first = await call("/v1/status");
     const body = await first.json<{ server: string; api: number }>();
-    expect(body).toEqual({ server: expect.stringMatching(/^[0-9a-f-]{36}$/), api: 1 });
+    expect(body).toEqual({
+      server: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      api: 1,
+      limits: {
+        noteBytes: 4_000_000,
+        fileBytes: 25_000_000,
+        notesTotalBytes: 950_000_000,
+        filesTotalBytes: 9_500_000_000,
+        keepDeletedDays: 30,
+      },
+    });
     expect(first.headers.get("Memoris-Api")).toBe("1");
     expect(first.headers.get("Memoris-Usage")).toMatch(/^[1-9]\d* 0$/);
     expect(await (await call("/v1/status")).json()).toEqual(body);
+  });
+
+  it("鍵の合う要求には、どの答えにもサーバーの ID を付ける", async () => {
+    const { server } = await (await call("/v1/status")).json<{ server: string }>();
+    const answers = [
+      await call("/v1/status"),
+      await call("/v1/changes"),
+      await put("a.md", "one", 0),
+      await put("a.md", "two", 9),
+      await put("a.png", "one", 0),
+      await put("b.png", "one", 0, "bad"),
+      await put("big.md", "a".repeat(MAX_NOTE_BYTES + 1), 0),
+      await call(file("a.md")),
+      await call(file("none.md")),
+      await call(file(".git/a.md")),
+      await del("a.md", 1),
+      await call("/v1/deleted"),
+      await call("/v1/deleted/1"),
+      await call("/v1/nothing"),
+    ];
+    expect(answers.map((res) => res.status)).toEqual([200, 200, 200, 409, 200, 400, 413, 200, 404, 400, 200, 200, 200, 404]);
+    expect(answers.map((res) => res.headers.get("Memoris-Server"))).toEqual(answers.map(() => server));
+    expect((await call("/v1/status", {}, null)).headers.get("Memoris-Server")).toBeNull();
   });
 
   it("新規の PUT は seq 1 で、GET は同じ中身", async () => {
