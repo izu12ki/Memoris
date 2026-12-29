@@ -41,7 +41,7 @@ jobs:
   # Cloudflare に置く Worker。ローカルの実行環境で試すので、アカウントは要らない。
   cloudflare:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: cloudflare
@@ -53,3 +53,21 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npx vitest run
+      # アプリと本物の Worker の約束が同じかを、このランナーの中だけで動かして確かめる。鍵は作りもの。
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libxkbcommon-dev libwayland-dev libxcb1-dev
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --locked --lib --no-run
+      - name: speaks_to_a_real_worker
+        env:
+          MEMORIS_SYNC_URL: http://localhost:8787
+          MEMORIS_SYNC_KEY: made-up-key-only-for-this-test-0123456789
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          npx wrangler dev --local --port 8787 --var "MEMORIS_KEY:$MEMORIS_SYNC_KEY" > wrangler.log 2>&1 &
+          worker=$!
+          trap 'kill "$worker"; tail -n 40 wrangler.log' EXIT
+          curl --silent --output /dev/null --retry 60 --retry-delay 1 --retry-connrefused "$MEMORIS_SYNC_URL"
+          cargo test --locked --lib -- --ignored speaks_to_a_real_worker
