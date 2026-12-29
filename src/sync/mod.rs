@@ -15,7 +15,7 @@ pub mod scan;
 pub use account::{
     Account, BadUrl, clean_url, forget_key, load_key, load_or_make_key, new_key, save_key, use_system_store,
 };
-pub use curl::{Cancel, Curl, MIN_CURL};
+pub use curl::{Cancel, Curl, MIN_CURL, clean_folders};
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
 pub(crate) use engine::stopped;
 pub use engine::{Answer, Hooks, Places, Refused, Report, Skip, Stopped, sync};
