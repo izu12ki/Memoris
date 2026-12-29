@@ -1,6 +1,7 @@
 //! どの変更が、どの端末に、どう届くか。
 use super::*;
 use crate::store::is_writing;
+#[cfg(unix)]
 use crate::sync::files::flushed;
 use crate::sync::start_over;
 use std::cell::Cell;
@@ -142,6 +143,27 @@ fn a_folder_with_a_decomposed_name_is_used_as_it_is() {
     b.sync_all(&server);
     assert_eq!(fs::read_dir(&b.places.folder).unwrap().count(), 1);
     assert_eq!(b.files(), map(&[("が/a.md", "a"), ("が/b.md", "b")]));
+    a.sync_all(&server);
+
+    // 受け取り、控えを残し、外し、送る
+    a.write("が/a.md", "from a");
+    a.write("が/b.md", "from a");
+    a.sync_all(&server);
+    b.write("か\u{3099}/b.md", "from b");
+    b.sync_all(&server);
+    let copy = "が/b (競合 2026-12-28 153045).md";
+    let all = map(&[("が/a.md", "from a"), ("が/b.md", "from a"), (copy, "from b")]);
+    assert_eq!((b.files(), live(&server)), (all.clone(), all));
+    a.sync_all(&server);
+    a.delete("が/a.md");
+    a.sync_all(&server);
+    b.sync_all(&server);
+    b.delete("か\u{3099}/b.md");
+    b.sync_all(&server);
+    a.sync_all(&server);
+    let all = map(&[(copy, "from b")]);
+    assert_eq!((a.files(), b.files(), live(&server)), (all.clone(), all.clone(), all));
+    assert_eq!(fs::read_dir(&b.places.folder).unwrap().count(), 1);
 }
 
 #[cfg(unix)]
@@ -174,7 +196,6 @@ fn what_could_not_be_written_waits_without_blocking_the_rest() {
     assert_eq!(b.removed().len(), 1);
 }
 
-#[cfg(unix)]
 /// 元のファイルも控えも消せないフォルダでは、残った控えを知らせて、送る。
 #[cfg(target_os = "macos")]
 #[test]
@@ -188,18 +209,12 @@ fn a_copy_that_cannot_be_removed_is_reported() {
     b.sync_all(&server);
     chmod(&["+a", "everyone deny delete_child"], &a.at("x"));
     let note = a.at("x/a.md");
-    let set_readonly = move |readonly| {
-        let mut access = fs::metadata(&note).unwrap().permissions();
-        access.set_readonly(readonly);
-        fs::set_permissions(&note, access).unwrap();
-    };
-    let lock = set_readonly.clone();
     // 控えを作った後で、置き換えられなくなった
-    gap::set(Some(Box::new(move || lock(true))));
+    gap::set(Some(Box::new(move || set_readonly(&note, true))));
     let report = a.sync(&server);
     gap::set(None);
     chmod(&["-N"], &a.at("x"));
-    set_readonly(false);
+    set_readonly(&a.at("x/a.md"), false);
     assert!(matches!(report.stopped, Some(Stopped::Disk(_))), "{report:?}");
     let copy = format!("x/{COPY}");
     assert_eq!((a.read("x/a.md"), a.read(&copy)), (Some("from a".into()), Some("from a".into())));
@@ -227,13 +242,13 @@ fn a_read_only_note_does_not_collect_copies() {
     a.write("a.md", "from a");
     a.sync_all(&server);
     b.write("a.md", "from b");
-    set_mode(&b.at("a.md"), 0o400);
+    set_readonly(&b.at("a.md"), true);
     for _ in 0..2 {
         let report = b.sync(&server);
         assert!(matches!(report.stopped, Some(Stopped::Disk(_))));
         assert_eq!((report.conflicts, b.files()), (vec![], map(&[("a.md", "from b")])));
     }
-    set_mode(&b.at("a.md"), 0o600);
+    set_readonly(&b.at("a.md"), false);
     b.sync_all(&server);
     assert_eq!(b.files(), map(&[("a.md", "from a"), (COPY, "from b")]));
 }
@@ -283,6 +298,8 @@ fn records_what_was_sent_and_not_what_was_scanned() {
     assert_eq!(record.files["a.md"].stamp.as_ref().map(|stamp| stamp.len), Some(4));
     assert_eq!((&*record.files["b.md"].hash, &record.files["b.md"].stamp), (&*hash(b"two"), &None));
     assert_eq!(server.body("b.md"), Some(b"two".to_vec()));
+    // 大きさも更新日時も同じ変更は、Windows では中身を読むまで分からない
+    #[cfg(unix)]
     assert_eq!(server.body("p.png"), Some(b"q".to_vec()));
 }
 
@@ -417,14 +434,16 @@ fn does_nothing_when_its_own_files_would_be_synced() {
     let server = FakeServer::default();
     let device = Device::with(&[("a.md", "a")]);
     let folder = device.places.folder.clone();
-    let mut inside = vec![folder.clone(), folder.join("config"), folder.join("not/yet")];
+    let inside = [folder.clone(), folder.join("config"), folder.join("not/yet")];
     #[cfg(unix)]
-    {
+    let linked = {
         let link = device.dir.path().join("link");
         std::os::unix::fs::symlink(&folder, &link).unwrap();
-        inside.push(link.join("config"));
-    }
-    for config in inside {
+        [link.join("config")]
+    };
+    #[cfg(not(unix))]
+    let linked: [PathBuf; 0] = [];
+    for config in inside.into_iter().chain(linked) {
         let (record, removed) = (config.join("sync.json"), config.join("removed"));
         let places = Places { folder: folder.clone(), record, removed, windows: false };
         let remote = Remote::new(server.clone());
@@ -1232,7 +1251,8 @@ impl Device {
     fn listed(&self) -> Vec<String> {
         let notes = crate::store::list_notes(&self.places.folder).into_iter();
         let shown = |path: PathBuf| path.strip_prefix(&self.places.folder).unwrap().to_owned();
-        notes.map(|(path, _)| shown(path).to_str().unwrap().to_owned()).collect()
+        // Windows の区切りは `\`
+        notes.map(|(path, _)| shown(path).to_str().unwrap().replace('\\', "/")).collect()
     }
 }
 
@@ -1357,28 +1377,30 @@ fn a_change_just_before_writing_is_kept() {
     for kind in ["a.md", "a.png"] {
         for (before, ours, theirs) in ways {
             let (server, a, b) = pair(&[("x.md", "x")]);
-            let set = |device: &Device, text: &str| match text {
+            // Windows でも変わったと分かるよう、更新日時を 1 秒ずつ変える
+            let set = |device: &Device, text: &str, secs: u64| match text {
                 "" => drop(fs::remove_file(device.at(kind))),
                 text => {
                     device.write(kind, text);
-                    make_old(&device.at(kind), 0);
+                    make_old(&device.at(kind), secs);
                 }
             };
             for device in [&a, &b] {
-                set(device, before);
+                set(device, before, 0);
                 device.sync_all(&server);
             }
-            set(&a, theirs);
+            set(&a, theirs, 1);
             a.sync_all(&server);
-            set(&b, ours);
-            // 長さは同じで、更新日時も前のまま
+            set(&b, ours, 2);
+            // 長さは同じで、更新日時も前のまま。Windows の画像では、それでは変わったと分からないので、日時も変える
+            let secs = if cfg!(windows) && kind.ends_with(".png") { 3 } else { 2 };
             let edited = "E".repeat(ours.len().max(1));
             let (file, text) = (b.at(kind), edited.clone());
             let mut is_first = true;
             gap::set(Some(Box::new(move || {
                 if std::mem::take(&mut is_first) {
                     fs::write(&file, &text).unwrap();
-                    make_old(&file, 0);
+                    make_old(&file, secs);
                 }
             })));
             let report = b.sync(&server);

@@ -137,16 +137,21 @@ fn hooks(stop: &dyn Fn() -> bool) -> Hooks<'_> {
 }
 
 fn tree(folder: &Path) -> BTreeMap<String, String> {
-    let read = |path: String| {
-        let body = fs::read(folder.join(&path)).unwrap_or_default();
-        (path, String::from_utf8_lossy(&body).into_owned())
+    let read = |(path, file): (String, PathBuf)| {
+        (path, String::from_utf8_lossy(&fs::read(file).unwrap_or_default()).into_owned())
     };
-    names(folder).into_iter().map(read).collect()
+    files_in(folder).into_iter().map(read).collect()
 }
 
 /// フォルダの中のすべてのファイル。
 fn names(folder: &Path) -> BTreeSet<String> {
-    let mut files = BTreeSet::new();
+    files_in(folder).into_keys().collect()
+}
+
+/// フォルダの中のすべてのファイルの、NFC にした相対パスと、ディスクの上の名前のままのパス。
+/// Linux と Windows では、濁点の書き方が違えば、開けない。
+fn files_in(folder: &Path) -> BTreeMap<String, PathBuf> {
+    let mut files = BTreeMap::new();
     let mut folders = vec![(folder.to_owned(), String::new())];
     while let Some((at, path)) = folders.pop() {
         for entry in fs::read_dir(at).into_iter().flatten().flatten() {
@@ -154,7 +159,7 @@ fn names(folder: &Path) -> BTreeSet<String> {
             if entry.file_type().unwrap().is_dir() {
                 folders.push((entry.path(), path));
             } else {
-                files.insert(path);
+                files.insert(path, entry.path());
             }
         }
     }
@@ -332,6 +337,13 @@ fn last_seq(server: &FakeServer) -> u64 {
 fn make_old(file: &Path, secs: u64) {
     let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000 + secs);
     fs::File::options().write(true).open(file).unwrap().set_modified(time).unwrap();
+}
+
+fn set_readonly(file: &Path, readonly: bool) {
+    let mut access = fs::metadata(file).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false, reason = "テストの一時ファイルなので、誰でも書けてよい")]
+    access.set_readonly(readonly);
+    fs::set_permissions(file, access).unwrap();
 }
 
 #[cfg(unix)]

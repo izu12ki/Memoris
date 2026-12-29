@@ -53,6 +53,8 @@ struct Person {
     typed: BTreeMap<(usize, String), String>,
     /// パスの `key` ごとの、今までに書いた文章。
     history: BTreeMap<String, Vec<String>>,
+    /// 今の同期の間に、人がファイルを作った `key`。
+    made: BTreeSet<String>,
     steps: Vec<String>,
 }
 
@@ -82,6 +84,7 @@ impl Person {
             put_away: BTreeSet::new(),
             typed: BTreeMap::new(),
             history: BTreeMap::new(),
+            made: BTreeSet::new(),
             steps: Vec::new(),
         }
     }
@@ -214,6 +217,36 @@ impl Person {
         self.act_on(name, folder, path);
     }
 
+    /// 同期の間に、`path` か、どこかで 1 つのことをする。
+    fn act_during_sync(&mut self, name: usize, folder: &Path, path: Option<&str>) {
+        let before = names(folder);
+        match path {
+            Some(path) => self.act_on(name, folder, path),
+            None => self.act(name, folder),
+        }
+        self.made.extend(names(folder).difference(&before).map(|path| key(path)));
+    }
+
+    /// 大文字と小文字を区別するディスクでは、同期が受け取っている間に人が作ったファイルが、
+    /// 大文字と小文字だけ違う名前で並ぶことがある。どちらも残り、画面が知らせるので、人が片方の名前を変える。
+    /// 人が作っていないのに並んだなら、同期の間違い。
+    fn part_same_names(&mut self, name: usize, folder: &Path) {
+        let mut seen = BTreeSet::new();
+        for path in shown(folder) {
+            if seen.insert(key(&path)) {
+                continue;
+            }
+            assert!(self.made.contains(&key(&path)), "同期が、同じ名前のファイルを作った {path}");
+            let text = fs::read_to_string(folder.join(&path)).unwrap();
+            self.move_out(name, &path, &text);
+            let extension = path.rsplit_once('.').unwrap().1;
+            let to = join(parent(&path), &format!("別 {}.{extension}", self.steps.len()));
+            fs::rename(folder.join(&path), folder.join(&to)).unwrap();
+            self.steps.push(format!("  端末 {name}: 同じ名前を分ける {path} → {to}"));
+        }
+        self.made.clear();
+    }
+
     /// 2 つか 3 つのファイルの中身を、順に送るか、入れ替える。空いた名前には、短い文章を書くことがある。
     fn shuffle(&mut self, name: usize, folder: &Path, files: &[String]) {
         let mut chosen: Vec<&String> = files.iter().filter(|path| path.ends_with(".md")).collect();
@@ -252,9 +285,7 @@ impl Person {
     /// どの端末でも同じ 1 つのフォルダを消すか、そこへほかのすべてを移すか写す。またはほかのすべてを消す。
     fn gather(&mut self, name: usize, folder: &Path, way: usize) {
         const TO: &str = "移動";
-        let files: Vec<String> = names(folder).into_iter().collect();
-        // 同期が書いている途中のファイルには触らない
-        let files: Vec<&String> = files.iter().filter(|path| !path.ends_with("-tmp")).collect();
+        let files = shown(folder);
         let (inside, outside): (Vec<&String>, Vec<_>) = files.iter().partition(|path| parent(path) == TO);
         let drop_file = |person: &mut Person, path: &str| {
             person.replace(name, folder, path, "");
@@ -291,7 +322,8 @@ impl Person {
         // フォルダの名前は、もうあるほうに合わせる
         let beside = files.iter().find(|found| key(parent(found)) == key(parent(path)));
         let new = folder.join(join(beside.map_or(parent(path), |found| parent(found)), file_name(path)));
-        let some = files.get(self.dice.roll(files.len().max(1)));
+        let shown = shown(folder);
+        let some = shown.get(self.dice.roll(shown.len().max(1)));
         let read = |path: &String| fs::read_to_string(folder.join(path)).unwrap();
         if self.seed >= FULL && files.len() > 1 && self.dice.one_in(4) {
             return self.shuffle(name, folder, &files);
@@ -361,6 +393,12 @@ impl Person {
     }
 }
 
+/// 人が触るファイル。同期が書いている途中の、`.` で始まる隠れたファイルは、消したり名前を変えたりしない。
+/// 同期が残していけば、最後にすべてのファイルを比べるので分かる。
+fn shown(folder: &Path) -> Vec<String> {
+    names(folder).into_iter().filter(|path| !path.ends_with(".memoris-tmp")).collect()
+}
+
 /// 文章の中の目印。
 fn marks(text: &str) -> impl Iterator<Item = &str> {
     text.split_inclusive('>').filter_map(|part| part.find('<').map(|at| &part[at..]))
@@ -385,10 +423,7 @@ impl Transport for Chaos {
             person.steps.push(format!("    {:?} {} {event}", request.method, request.target));
             let path = request.target.strip_prefix("/v1/files/").and_then(file_path);
             person.touched.extend(path.clone());
-            let act = |person: &mut Person| match &path {
-                Some(path) => person.act_on(self.name, &self.folder, path),
-                None => person.act(self.name, &self.folder),
-            };
+            let act = |person: &mut Person| person.act_during_sync(self.name, &self.folder, path.as_deref());
             match event {
                 0 => self.server.fail_next(1),
                 1 => self.server.lose_next_reply(1),
@@ -479,12 +514,13 @@ fn agree(seed: u64) {
                         let which = person.dice.roll(count);
                         let path = person.touched.get(which).cloned().unwrap_or("a.md".into());
                         person.steps.push(format!("    書く直前 {path}"));
-                        person.act_on(name, &folder, &path);
+                        person.act_during_sync(name, &folder, Some(&path));
                     }
                 })));
             }
             let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
             gap::set(None);
+            person_now().part_same_names(name, &device.places.folder);
             let report = match finished {
                 Ok(report) => report,
                 Err(cause) => match cause.downcast_ref::<&str>() {
