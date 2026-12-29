@@ -214,6 +214,7 @@ pub(super) const WORDS: Words = Words {
         now: "지금 동기화",
         usage_title: "사용량",
         usage: "메모 {notes} / 1GB · 이미지 {images} / 10GB",
+        usage_short: "메모 {notes} · 이미지 {images}",
         under_mb: "1MB 미만",
         mb: "{n}MB",
         gb: "{n}GB",

@@ -214,6 +214,7 @@ pub(super) const WORDS: Words = Words {
         now: "今すぐ同期",
         usage_title: "使用量",
         usage: "メモ {notes} / 1 GB · 画像 {images} / 10 GB",
+        usage_short: "メモ {notes} · 画像 {images}",
         under_mb: "1 MB 未満",
         mb: "{n} MB",
         gb: "{n} GB",

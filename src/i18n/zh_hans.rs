@@ -214,6 +214,7 @@ pub(super) const WORDS: Words = Words {
         now: "立即同步",
         usage_title: "用量",
         usage: "笔记 {notes} / 1 GB · 图片 {images} / 10 GB",
+        usage_short: "笔记 {notes} · 图片 {images}",
         under_mb: "不足 1 MB",
         mb: "{n} MB",
         gb: "{n} GB",
