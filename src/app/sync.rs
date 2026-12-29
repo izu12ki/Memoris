@@ -1336,7 +1336,7 @@ impl State {
     }
 
     /// 同期が、開いているメモの名前を変えていたら、それに合わせる。
-    /// 前の名前のまま保存すると、大文字と小文字を区別するディスクでは、2 つ目のファイルができる。
+    /// 前の名前のまま保存すると、2 つ目のファイルができる。
     /// 変えていたら true。
     pub(super) fn follow_rename(&mut self) -> bool {
         let Some(doc) = &self.doc else { return false };

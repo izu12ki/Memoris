@@ -37,6 +37,7 @@ impl Moves {
         for (old, new) in moves.iter().filter(|(old, new)| old != new && fits(old) && fits(new)) {
             // 前に `old` へ移したものは、`new` へ移したことになる。
             all.values_mut().filter(|to| *to == old).for_each(|to| to.clone_from(new));
+            // `a→b` の後に別のメモが `x→a` と変わっても、`a→b` は初めのメモの行なので残す。
             // もう移したメモがある名前は、空いた後に別のメモが使ったもの。初めの行き先を残す。
             all.entry(old.clone()).or_insert_with(|| new.clone());
             all.retain(|old, new| old != new);

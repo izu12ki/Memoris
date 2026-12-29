@@ -17,6 +17,8 @@ pub(super) struct Naming {
     in_title: bool,
     /// まだ 1 度もファイルになっていない、新しいメモ。
     is_new: bool,
+    /// ここで作ってから、まだ題名が決まっていないメモ。題名の行がなければ、行も足す。自動で保存しても変わらない。
+    is_untitled: bool,
     /// このメモの名前を変えられなかったことを、知らせている。
     failed: bool,
 }
@@ -38,6 +40,7 @@ impl State {
             in_title: self.is_in_title().unwrap_or(false),
             title,
             is_new,
+            is_untitled: is_new,
             failed: false,
         };
     }
@@ -100,7 +103,7 @@ impl State {
         self.naming.in_title && self.is_in_title() == Some(false) && !self.is_held_in_title()
     }
 
-    /// 題名が空なら補い、変わっていればファイルの名前を合わせる。変換を確定してから呼ぶ。
+    /// 題名が空か、新しいメモに題名の行がなければ補い、変わっていればファイルの名前を合わせる。変換を確定してから呼ぶ。
     /// 名前を変えられなくても、本文は前の名前で保存する。
     pub(super) fn settle_title(&mut self) {
         if !self.naming.follows || self.let_go || self.is_composing() {
@@ -109,6 +112,11 @@ impl State {
         let Some(doc) = &self.doc else { return };
         let text = &self.edit.text;
         if doc.starter() == Some(text) || self.naming.is_new && text.is_empty() {
+            return;
+        }
+        // 題名の行を消したか、上に何か書いたメモ。書いていない文も足さず、付けた名前も変えない。
+        // 後で題名の行ができたら合わせるので、前の題名は覚えておく。
+        if !self.naming.is_untitled && store::heading(text).is_none() {
             return;
         }
         let title = title_in(text);
@@ -239,11 +247,20 @@ impl State {
 
     fn rename_failed(&mut self, e: &io::Error) {
         self.naming.failed = true;
-        self.notice = Some(Notice::RenameFailed(e.to_string()));
+        self.tell_rename_failed(e);
+    }
+
+    /// 名前を変えられなかったと知らせる。競合や保存の失敗のほうが大事なので、その知らせは消さない。
+    pub(super) fn tell_rename_failed(&mut self, e: &io::Error) {
+        if !matches!(self.notice, Some(Notice::Conflict(_) | Notice::SyncConflict(_) | Notice::SaveFailed(_)))
+        {
+            self.notice = Some(Notice::RenameFailed(e.to_string()));
+        }
     }
 
     /// 名前が題名に合った。前のメモについての知らせは、閉じるまで残す。
     fn name_settled(&mut self) {
+        self.naming.is_untitled = false;
         if mem::take(&mut self.naming.failed) && matches!(self.notice, Some(Notice::RenameFailed(_))) {
             self.notice = None;
         }

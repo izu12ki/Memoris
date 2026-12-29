@@ -9,8 +9,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io, mem};
 
+/// 設定の「一般」にある、一覧を開くボタン。
+pub(super) const OPEN: &str = "rename-dated";
 const CANCEL: &str = "rename-cancel";
-const ROW: f32 = 30.0;
+const ROW: f32 = 44.0;
 
 #[derive(Default)]
 pub(super) struct Dated {
@@ -66,6 +68,15 @@ impl State {
         tx.focus(CANCEL, false);
     }
 
+    /// 一覧を閉じ、開いたボタンに戻る。出していたら true。
+    pub(super) fn cancel_dated(&mut self, tx: &mut Tx) -> bool {
+        let was_open = self.dated.close();
+        if was_open {
+            tx.focus(OPEN, false);
+        }
+        was_open
+    }
+
     /// 一覧のメモの名前を変える。一覧を出した後で題名が変わったものと、名前を先に使われたものは飛ばす。
     pub fn rename_dated(&mut self) {
         let notes = mem::take(&mut self.dated.found);
@@ -106,7 +117,7 @@ impl State {
             self.syncing.saved();
         }
         if let Some(e) = failure {
-            self.notice = Some(Notice::RenameFailed(e.to_string()));
+            self.tell_rename_failed(&e);
         } else if !self.naming.has_failed() && matches!(self.notice, Some(Notice::RenameFailed(_))) {
             self.notice = None;
         }
@@ -166,8 +177,8 @@ pub(super) fn view(s: &State, dark: bool) -> El {
         .fill(t.card)
         .border(1.0, t.card_border)
         .child(scroll);
-    let cancel = framed(CANCEL, w.cancel, dark).on_press(|s: &mut State| {
-        s.dated.close();
+    let cancel = framed(CANCEL, w.cancel, dark).on_press(|s: &mut State, tx: &mut Tx| {
+        s.cancel_dated(tx);
     });
     let rename = framed("rename-all", w.rename_all, dark).on_press(State::rename_dated);
     let buttons = row().w_full().gap(8.0).child(row().grow(1.0)).child(cancel).child(rename);
@@ -183,7 +194,8 @@ pub(super) fn view(s: &State, dark: bool) -> El {
         .child(buttons)
 }
 
-/// `前の名前 → 新しい名前`。フォルダは変わらないので、前の名前にだけ付ける。
+/// 前の名前の下に、新しい名前。横に並べると、狭い窓で日時の秒や長い題名が切れる。
+/// フォルダは変わらないので、前の名前にだけ付ける。
 fn dated_row(s: &State, n: usize, dark: bool) -> El {
     let t = tok::theme(dark);
     let Some(note) = s.dated.found.get(n) else { return row().h(ROW) };
@@ -191,24 +203,16 @@ fn dated_row(s: &State, n: usize, dark: bool) -> El {
     let old = note.path.strip_prefix(folder).unwrap_or(&note.path).display().to_string();
     let new = PathBuf::from(note.to.file_name().unwrap_or_default()).display().to_string();
     let label = format!("{old} → {new}");
-    let half = |name: String, color| {
-        row()
-            .grow(1.0)
-            .flex_basis(0.0)
-            .min_w(0.0)
-            .child(text(name).font(type_::LABEL).color(color).truncate())
-    };
-    row()
+    col()
         .role("listitem")
         .label(label)
         .w_full()
         .h(ROW)
         .px(10.0)
-        .gap(10.0)
-        .center_y()
-        .child(half(old, t.text_secondary))
-        .child(text("→").font(type_::LABEL).color(t.text_secondary))
-        .child(half(new, t.text))
+        .gap(2.0)
+        .justify_center()
+        .child(text(old).font(type_::LABEL).color(t.text_secondary).truncate())
+        .child(text(new).font(type_::BODY).color(t.text).truncate())
 }
 
 #[cfg(test)]

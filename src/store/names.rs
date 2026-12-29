@@ -1,6 +1,6 @@
 //! 題名からファイル名を作る決まり。
 use super::document::fit_name;
-use super::notes::head;
+use super::notes::{HEAD, head};
 use super::search::notes_in;
 use crate::markdown;
 use jiff::civil::DateTime;
@@ -116,7 +116,7 @@ fn dated_stem(path: &Path) -> Option<&str> {
     (path.extension()? == "md" && is_dated(stem)).then_some(stem)
 }
 
-/// ファイルの先頭にある、空でない題名。UTF-8 でなければ、開けないので None。
+/// ファイルの先頭にある、空でない題名。UTF-8 でなければ、開けないので None。長くて読み切れない題名も None。
 pub(crate) fn title_on_disk(path: &Path) -> Option<String> {
     let head = head(path);
     let text = match std::str::from_utf8(&head) {
@@ -125,7 +125,12 @@ pub(crate) fn title_on_disk(path: &Path) -> Option<String> {
         Err(e) if e.error_len().is_none() => std::str::from_utf8(&head[..e.valid_up_to()]).ok()?,
         Err(_) => return None,
     };
-    let title = &text[heading(text)?.title];
+    let heading = heading(text)?;
+    // 題名の行が読んだ範囲で終わらなければ、題名は途中までかもしれない。
+    if head.len() == HEAD && heading.line.end == text.len() {
+        return None;
+    }
+    let title = &text[heading.title];
     (!title.is_empty()).then(|| title.to_owned())
 }
 
@@ -386,6 +391,32 @@ mod tests {
         let stem = first.file_stem().unwrap().to_str().unwrap();
         assert!(is_named_after(stem, &title));
         assert!(is_named_after(second.file_stem().unwrap().to_str().unwrap(), &title));
+    }
+
+    /// 読んだ先頭で切れた題名は、途中までの名前になるので使わない。
+    #[test]
+    fn a_title_cut_at_the_end_of_the_head_is_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("2026-12-29 192344.md");
+        // `題名` が、読む範囲を `over` バイトはみ出すように、上に空行を置く
+        let put = |title: &str, over: usize| {
+            let line = format!("# {title}");
+            let above = "\n".repeat(HEAD + over - line.len());
+            fs::write(&path, format!("{above}{line}\n本文")).unwrap();
+        };
+        for (title, over) in [("Shopping list", 5), ("買い物リスト", 3), ("買い物リスト", 4), ("a", 1)]
+        {
+            put(title, over);
+            assert_eq!(title_on_disk(&path), None, "{title} {over}");
+            assert_eq!(dated_notes(dir.path()), []);
+        }
+        // 改行まで読めれば、題名はすべて読めている
+        let line = "# Shopping list\n";
+        fs::write(&path, format!("{}{line}本文", "\n".repeat(HEAD - line.len()))).unwrap();
+        assert_eq!(title_on_disk(&path).as_deref(), Some("Shopping list"));
+        // ファイルがそこで終わる短いメモは、改行がなくてもよい
+        fs::write(&path, "# Shopping list").unwrap();
+        assert_eq!(title_on_disk(&path).as_deref(), Some("Shopping list"));
     }
 
     /// `(今の名前, 題名, 新しい名前)` を、`folder` の中の書き方で返す。
