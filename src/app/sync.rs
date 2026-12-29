@@ -1155,6 +1155,9 @@ impl State {
         self.check_disk();
         self.follow_rename();
         if !report.written.is_empty() {
+            let is_note = |file: &&PathBuf| Kind::of(&file.to_string_lossy()) == Some(Kind::Note);
+            let notes: Vec<_> = report.written.iter().filter(is_note).cloned().collect();
+            let _ = self.recent.arrive(&notes, self.doc.as_ref().map(|doc| doc.path.as_path()));
             self.read_titles();
         }
         self.prune_list();

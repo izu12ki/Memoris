@@ -83,7 +83,7 @@ pub(super) fn title_of(text: &str, path: &Path) -> String {
     }
 }
 
-/// 最近開いた順の絶対パス。1 行に 1 つ保存する。
+/// 最近開いたか、ほかの端末から届いたメモの絶対パス。1 行に 1 つ保存する。
 #[derive(Debug)]
 pub struct Recent {
     file: PathBuf,
@@ -101,6 +101,34 @@ impl Recent {
         self.entries.insert(0, note.to_owned());
         self.entries.truncate(MOST_RECENT);
         write_paths(&self.file, &self.entries)
+    }
+    /// ほかの端末で作ったり直したりしたメモを、更新日時の順に差し込む。前からある行の並びは変えない。
+    /// `open` は開いているメモで、それより上には入れない。次の起動で、別のメモが開かないようにするため。
+    pub fn arrive(&mut self, notes: &[PathBuf], open: Option<&Path>) -> io::Result<()> {
+        let time = |file: &Path| fs::metadata(file).and_then(|m| m.modified()).ok();
+        let notes = notes.iter().filter(|note| Some(note.as_path()) != open);
+        let mut notes: Vec<_> = notes.filter_map(|note| Some((time(note)?, note))).collect();
+        notes.sort_by(|a, b| b.cmp(a));
+        notes.truncate(MOST_RECENT);
+        let mut times: Vec<_> = self.entries.iter().map(|e| time(e)).collect();
+        let before = self.entries.clone();
+        for (at, note) in notes {
+            let top = self.entries.iter().position(|e| Some(e.as_path()) == open).map_or(0, |i| i + 1);
+            let older = times.iter().skip(top).position(|t| t.is_none_or(|t| t < at));
+            let to = older.map_or(self.entries.len(), |i| top + i);
+            if let Some(from) = self.entries.iter().position(|e| e == note) {
+                // 前に開いた順で、もう上にある
+                if from <= to {
+                    continue;
+                }
+                self.entries.remove(from);
+                times.remove(from);
+            }
+            self.entries.insert(to, note.clone());
+            times.insert(to, Some(at));
+        }
+        self.entries.truncate(MOST_RECENT);
+        if self.entries == before { Ok(()) } else { write_paths(&self.file, &self.entries) }
     }
     pub fn entries(&self) -> &[PathBuf] {
         &self.entries
@@ -261,6 +289,42 @@ mod tests {
         assert_eq!(r.entries().len(), 20);
         assert_eq!(r.entries()[..3], [note(10), note(24), note(23)]);
         assert_eq!(Recent::load(file).entries(), r.entries());
+    }
+
+    #[test]
+    fn arrived_notes_are_placed_by_time_below_the_open_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let note = |name: &str, seconds: u64| {
+            let path = dir.path().join(name);
+            fs::write(&path, "").unwrap();
+            let time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+            fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+            path
+        };
+        let (open, a, b) = (note("open.md", 1), note("a.md", 50), note("b.md", 30));
+        let file = dir.path().join("recent.txt");
+        let mut r = Recent::load(file.clone());
+        [&b, &a, &open].into_iter().for_each(|n| r.touch(n).unwrap());
+        let (new, middle) = (note("new.md", 90), note("middle.md", 40));
+        let arrived = [middle.clone(), open.clone(), new.clone(), dir.path().join("none.md")];
+        r.arrive(&arrived, Some(&open)).unwrap();
+        assert_eq!(r.entries(), [&open, &new, &a, &middle, &b].map(Clone::clone));
+        // 直されたものは上がる。もう上にあるものは、動かさない
+        note("b.md", 95);
+        note("new.md", 20);
+        r.arrive(&[b.clone(), new.clone()], Some(&open)).unwrap();
+        assert_eq!(r.entries(), [&open, &b, &new, &a, &middle].map(Clone::clone));
+        assert_eq!(Recent::load(file.clone()).entries(), r.entries());
+        // たくさん届いても、何回に分かれても、新しい 20 件だけにする
+        let many: Vec<_> = (0..60).map(|n| note(&format!("{n}.md"), 100 + n)).collect();
+        many.chunks(25).for_each(|some| r.arrive(some, Some(&open)).unwrap());
+        let newest = many.iter().rev().take(19).cloned();
+        assert_eq!(r.entries(), std::iter::once(open.clone()).chain(newest).collect::<Vec<_>>());
+        // 前に使っていたメモのほうが新しければ、押し出さない
+        let old: Vec<_> = (0..30).map(|n| note(&format!("old{n}.md"), 2)).collect();
+        let before = r.entries().to_vec();
+        r.arrive(&old, Some(&open)).unwrap();
+        assert_eq!(r.entries(), before);
     }
 
     #[test]
