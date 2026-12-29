@@ -376,7 +376,8 @@ export class Notes extends DurableObject<Cloudflare.Env> {
     // 大文字と小文字だけの変更では、中身が増えない
     const isNew = !(renamed && found.hash === hash);
     const added = kind === "note" ? size - (live ? found.size : 0) : 0;
-    if (isNew && this.passesLimit(added)) return { error: "full" };
+    // 上限を超えていても、増えない書き換えは断らない。短くすることが、空きを作る方法でもあるため
+    if (isNew && !(live && added <= 0) && this.passesLimit(added)) return { error: "full" };
 
     const time = isNew ? (modified ?? Date.now()) : found.modified;
     const row: Row = { path, seq: this.nextSeq(), hash, size, kind, modified: time, deleted: false };

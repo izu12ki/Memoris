@@ -241,7 +241,8 @@ impl State {
             Kind::Note => (size, live.map_or(0, |row| row.size)),
             Kind::Image => (0, 0),
         };
-        if is_new && self.note_bytes() + added > self.max_notes + freed {
+        let grows = live.is_none() || added > freed;
+        if is_new && grows && self.note_bytes() + added > self.max_notes + freed {
             return Err(("full", None));
         }
         let modified = if is_new { modified.or_else(now) } else { live.and_then(|row| row.modified) };
@@ -480,8 +481,12 @@ mod tests {
         assert_eq!(remote.usage().unwrap().images, 12);
         assert_eq!((put("a.md", 0, b"three"), put("A.md", 3, b"three")), (Ok(3), Ok(5)));
         assert_eq!((put("P.png", 2, b"picture"), delete("P.png", 6)), (Ok(6), Ok(7)));
+        // 増えない書き換えはできる
+        server.state().max_notes = 2;
+        assert_eq!((put("A.md", 5, b"longer"), put("A.md", 5, b"other")), (Err(Failure::Full), Ok(8)));
+        assert_eq!((put("A.md", 8, b"two"), put("b.md", 0, b"")), (Ok(9), Err(Failure::Full)));
         // 消した中身も、30 日の間は数える
-        assert_eq!((delete("A.md", 5), put("b.md", 0, b"")), (Ok(8), Err(Failure::Full)));
+        assert_eq!((delete("A.md", 9), put("b.md", 0, b"")), (Ok(10), Err(Failure::Full)));
     }
 
     #[test]

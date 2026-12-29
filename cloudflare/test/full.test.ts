@@ -58,6 +58,20 @@ describe("メモの合計の上限", () => {
     expect((await call("/v1/deleted/1")).status).toBe(200);
   });
 
+  it("上限を超えていても、増えない書き換えはできる。増えるものと新しいメモは、空でも断る", async () => {
+    await put("a.md", "three", 0);
+    await leaveRoom(-1);
+    expect((await put("a.md", "longer", 1)).status).toBe(507);
+    expect((await put("a.md", "other", 1)).status).toBe(200);
+    expect((await put("A.md", "two", 2)).status).toBe(200);
+    expect(await text(await call(file("A.md")))).toBe("two");
+    expect((await put("a.md", "", 3)).status).toBe(200);
+    expect((await put("b.md", "", 0)).status).toBe(507);
+    // 消したものを作り直すのも、新しいメモ
+    await del("a.md", 4);
+    expect((await put("a.md", "", 5)).status).toBe(507);
+  });
+
   it("上限を超えていれば、大文字小文字と一緒に中身も増やすことはできない", async () => {
     await put("a.md", "one", 0);
     await leaveRoom(-1);
