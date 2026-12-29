@@ -1,0 +1,194 @@
+//! 調べた結果から、することを決める。たくさんなくなったときに、消してよいかも尋ねる。
+use super::{Answer, Halted, Incoming, Kept, Outgoing, Round, Stopped, hash};
+use crate::store::daily_start;
+use crate::sync::{Action, Entry, Local, Row, Transport, decide, key, too_many};
+use jiff::civil::Date;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// 調べた結果から決めた、ファイルかサーバーを変える仕事。始める前に、記録の `doubts` に入れて保存する。
+#[derive(Default)]
+pub(super) struct Plan {
+    /// 端末から外す `key` とファイル。
+    pub(super) removals: Vec<(String, Local)>,
+    pub(super) incoming: Vec<Incoming>,
+    /// どちらにもなく、記録から消す `key`。
+    pub(super) ended: Vec<String>,
+    /// 中身がもう同じで、記録と名前の書き方だけを合わせる `key` とファイル。
+    pub(super) same: Vec<(String, Local, Row)>,
+    /// 削除を送る `key`、パス、`base`。
+    pub(super) deletions: Vec<(String, String, u64)>,
+    pub(super) outgoing: Vec<Outgoing>,
+}
+
+impl<T: Transport> Round<'_, T> {
+    /// ディスクにあるかもしれないが、中を知らない。消えたことにも、書き込むこともしない。
+    fn is_hidden(&self, hidden: &BTreeSet<String>, key: &str) -> bool {
+        !self.scan.files.contains_key(key)
+            && (hidden.contains(key) || key.match_indices('/').any(|(at, _)| hidden.contains(&key[..at])))
+    }
+
+    fn hidden(&self) -> BTreeSet<String> {
+        let lists = [&self.scan.unknown, &self.scan.too_large, &self.scan.clashing];
+        lists.into_iter().flatten().map(|path| key(path)).collect()
+    }
+
+    /// 覚えているのに、端末にないもの。
+    pub(super) fn gone(&self) -> BTreeSet<String> {
+        let hidden = self.hidden();
+        let is_gone = |key: &&String| !self.scan.files.contains_key(*key) && !self.is_hidden(&hidden, key);
+        self.record.files.keys().filter(is_gone).cloned().collect()
+    }
+
+    /// 端末に残る中身。`plan` で外すものと、サーバーの中身に置き換わるものは入れない。
+    /// 控えを残して置き換わるものは入れる。
+    pub(super) fn kept(&self, plan: &Plan) -> Kept {
+        let replaced = plan.incoming.iter().filter(|file| !file.keeps_both).map(|file| &file.key);
+        let ends: BTreeSet<_> = plan.removals.iter().map(|(key, _)| key).chain(replaced).collect();
+        let mut kept = Kept::new();
+        for (key, local) in &self.scan.files {
+            let is_synced = self.is_usable(&local.path) && !self.record.unknown.contains_key(key);
+            if is_synced && !ends.contains(key) {
+                kept.entry(local.hash.clone()).or_default().insert(key.clone());
+            }
+        }
+        kept
+    }
+
+    /// 削除を送る `gone` から、中身が別の名前で残っているものを除く。残っている 1 件で除くのは、同じ中身の 1 件だけ。
+    pub(super) fn lost(&self, mut gone: BTreeSet<String>, kept: &Kept) -> BTreeSet<String> {
+        let mut left: BTreeMap<_, _> = kept.iter().map(|(hash, names)| (hash, names.len())).collect();
+        gone.retain(|key| match self.known_hash(key).and_then(|hash| left.get_mut(hash)) {
+            Some(count) if *count > 0 => {
+                *count -= 1;
+                false
+            }
+            _ => true,
+        });
+        gone
+    }
+
+    /// `lost` を消してよいか尋ねる。尋ねたときより多くなくなっていたら、答えは使わない。
+    /// `known` は受け取る前に覚えていた件数、`others` は `lost` のほかに、この端末からなくなった件数。
+    pub(super) fn refuse_many_gone(
+        &mut self,
+        known: usize,
+        others: usize,
+        lost: &BTreeSet<String>,
+        answer: &Option<Answer>,
+    ) -> Result<(), Halted> {
+        let is_agreed = matches!(answer, Some(Answer::DeleteEverywhere(asked)) if lost.is_subset(asked));
+        if lost.is_empty() || is_agreed || too_many(known, lost.len() + others).is_none() {
+            return Ok(());
+        }
+        let count = lost.len();
+        self.report.gone = lost.clone();
+        Err(Some(Stopped::ManyGone(count)))
+    }
+
+    /// なくなったものを忘れて、サーバーの行を最初から受け取り直す。
+    pub(super) fn forget_to_restore(&mut self) -> Result<(), Halted> {
+        for key in self.gone() {
+            self.record.files.remove(&key);
+            // 削除は届いていて、その行がまた来るのかもしれない。それまでに戻したファイルを外さない
+            self.doubt(&key).is_edited = true;
+        }
+        self.record.since = 0;
+        self.is_dirty = true;
+        self.save()
+    }
+
+    /// 1 件ずつ決める。記録だけを直すものは、ここで済ませる。ファイルは、まだ何も変えない。
+    pub(super) fn settle(&mut self) -> Result<Plan, Halted> {
+        let mut plan = Plan::default();
+        let hidden = self.hidden();
+        let keys: BTreeSet<String> = self
+            .scan
+            .files
+            .keys()
+            .chain(self.record.files.keys())
+            .chain(self.waiting.keys())
+            .chain(self.record.doubts.keys())
+            .cloned()
+            .collect();
+        for key in keys {
+            self.check_stop()?;
+            if self.is_hidden(&hidden, &key) || self.record.unknown.contains_key(&key) {
+                continue;
+            }
+            let local = self.scan.files.get(&key).cloned();
+            let paths = [
+                local.as_ref().map(|local| &local.path),
+                self.record.files.get(&key).map(|entry| &entry.path),
+            ];
+            let written = self.waiting.get(&key).filter(|row| !row.deleted).map(|row| &row.path);
+            if !paths.into_iter().chain([written]).flatten().all(|path| self.is_usable(path)) {
+                continue;
+            }
+            let is_edited = self.resolve(&key, local.as_ref()) && local.is_some();
+            let entry = self.record.files.get(&key).cloned();
+            let row = self.waiting.get(&key).cloned();
+            let template = local.as_ref().is_some_and(|local| self.is_template(&local.path, &local.hash));
+            // どの中身とも違う記録にして、変えたものとして決める
+            let seq = entry.as_ref().map_or(0, |entry| entry.seq);
+            let edited =
+                is_edited.then(|| Entry { path: key.clone(), seq, hash: String::new(), stamp: None });
+            let known = edited.as_ref().or(entry.as_ref());
+            let action = match (&local, &row) {
+                (Some(local), Some(row)) if self.is_only_opened(local, known, row) => {
+                    Action::Upload { base: row.seq }
+                }
+                _ => decide(local.as_ref(), known, row.as_ref(), template),
+            };
+            match (action, local, entry, row) {
+                // 大文字と小文字だけを変えた
+                (Action::Nothing, Some(local), Some(entry), None) if local.path != entry.path => {
+                    plan.outgoing.push(Outgoing { key, local, base: entry.seq });
+                }
+                (Action::Nothing, Some(local), Some(entry), None) => {
+                    if local.stamp.is_some() && local.stamp != entry.stamp {
+                        self.record.files.insert(key, Entry { stamp: local.stamp, ..entry });
+                        self.is_dirty = true;
+                    }
+                }
+                (Action::Nothing | Action::Forget, ..) => plan.ended.push(key),
+                (Action::Remember, Some(local), _, Some(row)) => plan.same.push((key, local, row)),
+                (Action::RemoveLocal, Some(local), ..) => plan.removals.push((key, local)),
+                (Action::Download, _, _, Some(row)) => {
+                    plan.incoming.push(Incoming { key, row, keeps_both: false });
+                }
+                (Action::KeepBoth, _, _, Some(row)) => {
+                    plan.incoming.push(Incoming { key, row, keeps_both: true });
+                }
+                (Action::Upload { base }, Some(local), ..) => {
+                    plan.outgoing.push(Outgoing { key, local, base })
+                }
+                (Action::RemoveRemote { base }, _, Some(entry), _) => {
+                    plan.deletions.push((key, entry.path, base));
+                }
+                (action, ..) => unreachable!("{action:?} {key}"),
+            }
+        }
+        Ok(plan)
+    }
+
+    /// 手元には書いた文章があり、サーバーにあるのは、ほかの端末で開いただけのデイリーノートか。
+    /// 手元が記録のままなら、ほかの端末で、わざと消したもの。
+    fn is_only_opened(&self, local: &Local, known: Option<&Entry>, row: &Row) -> bool {
+        !row.deleted
+            && self.is_template(&row.path, &row.hash)
+            && local.size > 0
+            && local.hash != row.hash
+            && known.is_none_or(|entry| entry.hash != local.hash)
+    }
+
+    /// 開いただけのデイリーノートか。
+    fn is_template(&self, path: &str, hash_now: &str) -> bool {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let date = name.strip_suffix(".md").and_then(|stem| stem.parse::<Date>().ok());
+        date.is_some_and(|date| {
+            name == format!("{date}.md")
+                && key(folder) == key(&self.daily)
+                && hash_now == hash(daily_start(date).as_bytes())
+        })
+    }
+}
