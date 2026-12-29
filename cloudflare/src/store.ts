@@ -344,8 +344,11 @@ export class Notes extends DurableObject<Cloudflare.Env> {
 
     const row: Row = { path, seq: this.nextSeq(), hash, size, kind, deleted: false };
     this.sql.exec("DELETE FROM bodies WHERE id = (SELECT body_id FROM files WHERE key = ?)", keyOf(path));
+    // 行があれば書き換える。INSERT OR REPLACE は、索引まで入れ直して、書く行が増える
     this.sql.exec(
-      "INSERT OR REPLACE INTO files (key, path, seq, hash, size, kind, deleted_at, body_id) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)",
+      `INSERT INTO files (key, path, seq, hash, size, kind, deleted_at, body_id) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+       ON CONFLICT (key) DO UPDATE SET path = excluded.path, seq = excluded.seq, hash = excluded.hash,
+         size = excluded.size, kind = excluded.kind, deleted_at = NULL, body_id = excluded.body_id`,
       keyOf(path),
       path,
       row.seq,
@@ -392,7 +395,11 @@ export class Notes extends DurableObject<Cloudflare.Env> {
   }
 
   private setMeta<T extends string | number>(name: string, value: T): T {
-    this.sql.exec("INSERT OR REPLACE INTO meta (name, value) VALUES (?, ?)", name, value);
+    this.sql.exec(
+      "INSERT INTO meta (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+      name,
+      value,
+    );
     return value;
   }
 }

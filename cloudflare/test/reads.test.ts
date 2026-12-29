@@ -1,7 +1,7 @@
 import { reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { call, DAY, del, notes, put, sha256, sql } from "./helpers";
+import { call, DAY, del, notes, put, rows, sha256, sql } from "./helpers";
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -21,24 +21,6 @@ async function manyPictures(count: number) {
   );
 }
 
-// 要求 1 回で Durable Object が読む行の数
-async function rowsRead(request: () => Promise<Response>): Promise<number> {
-  const cursors: { rowsRead: number }[] = [];
-  await runInDurableObject(notes(), (_, state) => {
-    const exec = state.storage.sql.exec.bind(state.storage.sql);
-    vi.spyOn(state.storage.sql, "exec").mockImplementation((query: string, ...values: unknown[]) => {
-      const cursor = exec(query, ...values);
-      cursors.push(cursor);
-      return cursor;
-    });
-  });
-  const res = await request();
-  expect(res.status).toBe(200);
-  await res.arrayBuffer();
-  vi.restoreAllMocks();
-  return cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0);
-}
-
 const requests: [string, () => Promise<Response>][] = [
   ["status", () => call("/v1/status")],
   ["changes", () => call("/v1/changes?since=1000000")],
@@ -55,13 +37,13 @@ describe("読む行の数", () => {
     await del("x.md", 1);
     expect(await alarmAt()).not.toBeNull();
     await manyPictures(1000);
-    expect(await rowsRead(request)).toBeLessThan(60);
+    expect((await rows(request)).read).toBeLessThan(60);
   });
 
   it.each(requests)("%s は、画像が増えても変わらない（alarm なし）", async (_, request) => {
     await manyPictures(1000);
     expect(await alarmAt()).toBeNull();
-    expect(await rowsRead(request)).toBeLessThan(60);
+    expect((await rows(request)).read).toBeLessThan(60);
   });
 });
 
