@@ -391,16 +391,24 @@ pub fn settings_end(src: &str) -> usize {
 
 /// 題名（最初の行の `# 見出し`）の後の、本文の始まり。題名がなければ None。
 pub fn body_start(src: &str) -> Option<usize> {
-    let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
-    let line_from = |at: usize| {
-        let text = at + src[at..].len() - src[at..].trim_start_matches(blank).len();
-        src[at..text].rfind('\n').map_or(at, |n| at + n + 1)
-    };
-    let title = line_from(front_matter_end(src));
-    if !src[title..].trim_start_matches(blank).starts_with("# ") {
-        return None;
-    }
-    Some(src[title..].find('\n').map_or(src.len(), |n| line_from(title + n + 1)))
+    let title = title_line(src)?;
+    Some(src[title..].find('\n').map_or(src.len(), |n| line_from(src, title + n + 1)))
+}
+
+/// 題名の行の始まり。題名がなければ None。
+pub fn title_line(src: &str) -> Option<usize> {
+    let title = line_from(src, front_matter_end(src));
+    src[title..].trim_start_matches(blank).starts_with("# ").then_some(title)
+}
+
+fn blank(c: char) -> bool {
+    c.is_whitespace() || c == '\u{feff}'
+}
+
+/// `at` から空行を飛ばした、次の行の始まり。
+fn line_from(src: &str, at: usize) -> usize {
+    let text = at + src[at..].len() - src[at..].trim_start_matches(blank).len();
+    src[at..text].rfind('\n').map_or(at, |n| at + n + 1)
 }
 
 /// 先頭の `---` から次の `---` までの長さ。なければ 0。

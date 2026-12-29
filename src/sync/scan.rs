@@ -17,7 +17,7 @@ const EVICTED: &str = ".icloud";
 
 /// 大文字小文字と濁点の書き方をそろえた、同じ場所を表す名前。サーバーの `normalizePath` と `keyOf` に合わせる。
 pub fn key(path: &str) -> String {
-    rune_unicode::to_nfc(path).to_lowercase()
+    crate::store::name_key(path)
 }
 
 #[derive(Debug, Clone, PartialEq)]

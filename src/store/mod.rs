@@ -4,6 +4,7 @@ mod config;
 mod digest;
 mod document;
 mod images;
+mod names;
 mod notes;
 mod search;
 
@@ -20,6 +21,8 @@ pub use images::{
     IMAGE_EXTENSIONS, ImageIndex, copy_image, find_image, image_size, index_images, is_image, nearest_image,
     save_image,
 };
+pub use names::{Heading, heading, is_dated, is_named_after, path_for, stem_for};
+pub(crate) use names::{is_device, name_key};
 pub use notes::{HEADING, Pins, Recent, daily_note, name, named_note, new_note, title, untitled};
 pub(crate) use notes::{daily_start, read_paths, write_paths};
 pub(crate) use search::Stamp;

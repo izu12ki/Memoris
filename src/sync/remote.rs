@@ -1,7 +1,7 @@
 //! サーバーへの頼みごとと、その答えの読み取り。
 //! 答えは信用しない。届いた行のパスは `row` で確かめ、使えないものは外へ出さない。
 use super::{Method, Offline, Request, Response, Stopped, Transport};
-use crate::store::IMAGE_EXTENSIONS;
+use crate::store::{IMAGE_EXTENSIONS, is_device};
 use rune_json::Value;
 use rune_sha::{hex_lower, sha256};
 use std::cell::Cell;
@@ -288,12 +288,6 @@ pub(super) fn is_safe(path: &str) -> bool {
 /// Windows の決まりは、使えない文字のほかに、機器を指す名前（NUL など）と、終わりの `.` と空白（消える）がある。
 /// `:` はドライブや別の中身を指す。Remote は確かめないので、読み書きや送信の前に呼ぶ。
 pub fn has_usable_name(path: &str, windows: bool) -> bool {
-    let is_device = |part: &str| {
-        let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
-        let number = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
-        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
-            || matches!(number, Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
-    };
     !windows
         || path.split('/').all(|part| {
             !part.contains(['<', '>', ':', '"', '|', '?', '*'])
