@@ -196,6 +196,9 @@ fn notes_moved_where_sync_does_not_look_count_as_gone() {
     let files = numbered(12);
     let files: Vec<_> = files.iter().map(|(path, text)| (&**path, &**text)).collect();
     for (folder, windows) in [(".old", false), ("a:b", true)] {
+        if windows && cfg!(windows) {
+            continue; // 使えない名前のフォルダは、Windows では作れない
+        }
         let (server, mut a, _) = pair(&files);
         a.places.windows = windows;
         move_all(&a, &files, folder);

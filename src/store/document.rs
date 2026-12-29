@@ -648,7 +648,8 @@ mod tests {
                 assert!(stem.starts_with(kept) && kept.len() > 100, "{copy}");
             }
         }
-        let fits = "a".repeat(255 - mark.len() - ".md".len());
+        // Linux では、上で "a" を短くした控えと同じ長さになるので、違う文字を使う
+        let fits = "b".repeat(255 - mark.len() - ".md".len());
         let copy = conflict_path(&dir.path().join(format!("{fits}.md")), "競合", now());
         assert_eq!(copy, dir.path().join(format!("{fits}{mark}.md")));
     }

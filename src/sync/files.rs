@@ -214,7 +214,8 @@ mod tests {
             fs::write(&file, text).unwrap();
             fs::rename(&file, &to).unwrap();
             assert_eq!((file.exists(), fs::read_to_string(&to).unwrap()), (false, text.to_owned()));
-            to.strip_prefix(dir.path()).unwrap().to_str().unwrap().to_owned()
+            // Windows の区切りは `\`
+            to.strip_prefix(dir.path()).unwrap().to_str().unwrap().replace('\\', "/")
         };
         assert_eq!(put("a.md", "1"), "a (removed 2026-12-28 153045).md");
         assert_eq!(put("a.md", "2"), "a (removed 2026-12-28 153045-2).md");

@@ -3815,6 +3815,8 @@ fn a_full_server_is_asked_again_only_by_the_person() {
     let cloud = Cloud::new();
     let mut ui = Ui::synced("a", &cloud);
     fs::write(ui.notes().join("large.md"), "a large note").unwrap();
+    // Windows では、`\` は区切りなので、この名前のファイルは作れない
+    #[cfg(unix)]
     fs::write(ui.notes().join("bad\\name.md"), "").unwrap();
     cloud.server.leave_room(Some(3));
     ui.sync_now();
@@ -5391,11 +5393,13 @@ fn the_usage_gives_way_to_the_file_name() {
     ui.rt.update(|s, _| s.syncing.skipped.extend([("big.md".into(), Skip::TooLarge)]));
     ui.rt.frame(0.0);
     assert!(ui.has("sync-usage"));
+    // 文字の幅は、入っている書体で変わる
+    let name = rune::text::measure("t.md", &[], rune::tok::type_::LABEL, None).0;
     for sidebar in [false, true] {
         ui.rt.update(|s, _| s.syncing.phase = Phase::Stopped(Stopped::Unauthorized));
         ui.rt.frame(0.0);
         let (status, stopped, help) = (ui.rect("status"), ui.rect("sync-usage"), ui.rect("shortcuts"));
-        assert!(status[2] > 30.0 && status[0] + status[2] <= stopped[0], "{sidebar} {status:?} {stopped:?}");
+        assert!(status[2] >= name && status[0] + status[2] <= stopped[0], "{sidebar} {status:?} {stopped:?}");
         assert!(stopped[0] + stopped[2] <= help[0] && help[0] + help[2] <= 420.0, "{stopped:?} {help:?}");
         ui.rt.update(|s, _| s.toggle_sidebar());
     }
