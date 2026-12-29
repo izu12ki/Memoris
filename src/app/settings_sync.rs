@@ -585,7 +585,7 @@ mod tests {
     use super::*;
     use crate::app::sync::{EVERY, LAST_CHANCE};
     use crate::i18n::Lang;
-    use crate::sync::fake::MAX_IMAGES_TOTAL_BYTES;
+    use crate::sync::fake::{MAX_IMAGES_TOTAL_BYTES, MAX_NOTES_TOTAL_BYTES};
     use crate::sync::{KEEP_REMOVED_DAYS, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, REMOVED_MARK, new_key};
 
     const README_EN: &str = include_str!("../../README.md");
@@ -599,6 +599,7 @@ mod tests {
         for (name, value) in [
             ("MAX_NOTE_BYTES", MAX_NOTE_BYTES),
             ("MAX_IMAGE_BYTES", MAX_IMAGE_BYTES),
+            ("MAX_NOTES_TOTAL_BYTES", MAX_NOTES_TOTAL_BYTES),
             ("MAX_IMAGES_TOTAL_BYTES", MAX_IMAGES_TOTAL_BYTES),
             ("KEEP_DELETED_DAYS", KEEP_REMOVED_DAYS.unsigned_abs()),
         ] {
@@ -609,19 +610,21 @@ mod tests {
         let mb = |bytes: u64| format!("{} MB", bytes as f64 / 1e6);
         let gb = |bytes: u64| format!("{} GB", bytes as f64 / 1e9);
         let (note, image) = (mb(MAX_NOTE_BYTES), mb(MAX_IMAGE_BYTES));
-        let (notes, images) = (gb(NOTES_LIMIT), gb(MAX_IMAGES_TOTAL_BYTES));
-        let (free, days) = (gb(IMAGES_LIMIT), KEEP_REMOVED_DAYS);
+        let (notes, images) = (gb(MAX_NOTES_TOTAL_BYTES), gb(MAX_IMAGES_TOTAL_BYTES));
+        let (plan, free, days) = (gb(NOTES_LIMIT), gb(IMAGES_LIMIT), KEEP_REMOVED_DAYS);
         let en = [
             format!("| One note | {note} | Memoris |"),
             format!("| One picture | {image} | Memoris |"),
-            format!("| All notes together | {notes} | Cloudflare's free plan (Durable Object) |"),
+            format!(
+                "| All notes together | {notes} | Memoris, to stop before the {plan} of Cloudflare's free plan |"
+            ),
             format!("| All pictures together | {images} | Memoris, to stop before R2's free {free} |"),
             format!("| Deleted notes and pictures | kept {days} days | Memoris |"),
         ];
         let ja = [
             format!("| メモ 1 件 | {note} | Memoris |"),
             format!("| 画像 1 枚 | {image} | Memoris |"),
-            format!("| メモの合計 | {notes} | Cloudflare の無料プラン（Durable Object） |"),
+            format!("| メモの合計 | {notes} | Memoris（Cloudflare の無料プランの {plan} の手前で止める） |"),
             format!("| 画像の合計 | {images} | Memoris（R2 の無料枠 {free} の手前で止める） |"),
             format!("| 消したメモと画像 | {days} 日残す | Memoris |"),
         ];
@@ -654,7 +657,10 @@ mod tests {
         let removed = REMOVED_MARK.trim_start();
         let (conflict_en, conflict_ja) = (Lang::En.words().conflict_label, Lang::Ja.words().conflict_label);
 
+        let curl = min_curl();
+
         let en = [
+            format!("`curl`, version {curl} or later"),
             format!("free up to {free}"),
             "every minute".to_owned(),
             format!("at most {quit} seconds"),
@@ -666,21 +672,25 @@ mod tests {
             format!("frees space {days} days later"),
             format!("from {percent}% of {notes} or {free}"),
         ];
+        // 数で始まる句は、前に数字が増えても分かるように、前の 1 文字も入れる
         let ja = [
-            format!("{free} まで無料"),
-            "1 分ごと".to_owned(),
+            format!("`curl` {curl} 以降"),
+            format!("。{free} まで無料"),
+            " 1 分ごと".to_owned(),
             format!("最長 {quit} 秒"),
             format!("`名前 ({conflict_ja} 日時).md`"),
             format!("Cloudflare には {days} 日残ります"),
             format!("少なくとも {days} 日残ります"),
             format!("`名前 {removed}日時).md`"),
             format!("サーバーにも {days} 日残ります"),
-            format!("{days} 日後に空きます"),
-            format!("{notes} か {free} の {percent}% を超えると"),
+            format!("、{days} 日後に空きます"),
+            format!("、{notes} か {free} の {percent}% を超えると"),
         ];
         let worker = [
             format!("free up to {free}"),
             format!("for {days} days as well"),
+            format!("comes back {days} days later"),
+            format!("at {notes} Cloudflare refuses"),
             format!("at least {min_key} characters"),
             format!("a {made}-character one"),
         ];

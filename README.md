@@ -142,7 +142,7 @@ You can use the same notes on several computers, through a server in your own Cl
 
 ### Set it up
 
-You need a Cloudflare account and a GitHub or GitLab account. Sync also uses your system's `curl`, version 7.75 or later; with an older one or none, Memoris only says that it cannot connect.
+You need a Cloudflare account and a GitHub or GitLab account. Sync also uses your system's `curl`, version 7.75 or later. If it is missing or too old, Memoris says so, and syncs again by itself once you install or update it.
 
 1. Open Settings (⌘,) → **Sync**.
 2. Press **Open R2** and sign up for R2, Cloudflare's file storage, which holds your pictures. It is free up to 10 GB, but Cloudflare asks for a payment method.
@@ -172,7 +172,7 @@ So that a lost folder does not empty every computer, Memoris stops syncing, and 
 - **Delete everywhere:** the missing files are deleted from Cloudflare and from your other computers, which move them to `removed`. Cloudflare keeps them for 30 days.
 - **Restore from server:** Cloudflare's copies are downloaded back into your folder. Nothing is deleted.
 
-Moving or renaming a folder inside your notes folder can bring up this question, because its files are gone from their old paths. Nothing has been sent yet. If that is all you did, choose **Delete everywhere**: the files are sent under their new paths and the old ones are deleted. **Restore from server** would bring the old paths back as well, leaving every file twice on every computer.
+Moving or renaming a folder inside your notes folder can bring up this question, because its files are gone from their old paths. Nothing has been sent yet. If that is all you did, choose **Delete everywhere**: the files are sent under their new paths and the old ones are deleted. **Restore from server** would bring the old paths back as well, leaving every file twice on every computer. The exception is a new name that starts with `.`: those files are not synced, so **Delete everywhere** would leave them only on this computer.
 
 After changing the folder, sync waits until you press **Sync this folder** in Settings → Sync, which combines the two. A file that Memoris cannot read or sync, such as one in an unreadable subfolder, is not counted as deleted.
 
@@ -184,12 +184,12 @@ The computers that receive a deletion are not asked. They move the file to the `
 |---|---|---|
 | One note | 4 MB | Memoris |
 | One picture | 25 MB | Memoris |
-| All notes together | 1 GB | Cloudflare's free plan (Durable Object) |
+| All notes together | 0.95 GB | Memoris, to stop before the 1 GB of Cloudflare's free plan |
 | All pictures together | 9.5 GB | Memoris, to stop before R2's free 10 GB |
 | Deleted notes and pictures | kept 30 days | Memoris |
 
 - A file over its limit is not synced. It stays on your device and is listed in Settings → Sync.
-- When storage is full, sync shows “Storage full”. Your notes are still saved on your device. Deleting files frees space 30 days later.
+- When storage is full, sync shows “Storage full” and Cloudflare takes nothing that needs more space. Your notes are still saved on your device. Deleting still works and frees space 30 days later. A file that you move or rename meanwhile keeps its old name on your other computers until there is space.
 - The bottom right of the window shows how much you use, and changes colour from 80% of 1 GB or 10 GB. It counts only what Memoris stores. Cloudflare's free amounts are for your whole account, and R2 use beyond them is billed.
 - The free plan also has a daily limit. If you reach it, sync waits until 00:00 UTC.
 
