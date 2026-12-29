@@ -4,6 +4,11 @@ import type { Kind } from "./path";
 // Rust のテストがこのファイルを読むので、数はそのまま書く
 export const MAX_NOTE_BYTES = 4_000_000;
 export const MAX_IMAGE_BYTES = 25_000_000;
+/**
+ * データベースの大きさの上限。無料プランの 1 GB に達すると、Cloudflare は INSERT と UPDATE を断る。
+ * 削除も行を書くので、その分を残して手前で止める。
+ */
+export const MAX_NOTES_TOTAL_BYTES = 950_000_000;
 export const MAX_IMAGES_TOTAL_BYTES = 9_500_000_000;
 /** どの行も使わない画像を、置いてから残す日数。PUT の途中の画像を消さないため */
 export const KEEP_UNUSED_DAYS = 1;
@@ -72,6 +77,8 @@ const keptSince = () => Date.now() - KEEP_DELETED_DAYS * DAY_MS;
 export class Notes extends DurableObject<Cloudflare.Env> {
   private sql: SqlStorage;
   private server: string;
+  // テストで小さくする
+  private maxNotesTotal = MAX_NOTES_TOTAL_BYTES;
   // R2 から消している間だけある。その間は画像を予約させない
   private deleting: Promise<void> | null = null;
 
@@ -212,6 +219,7 @@ export class Notes extends DurableObject<Cloudflare.Env> {
       const reserved = known?.stored ? known.size : Math.max(size, known?.size ?? 0);
       const added = reserved - (known?.size ?? 0);
       if (added > 0 && this.imageBytes() + added > MAX_IMAGES_TOTAL_BYTES) return { error: "full" };
+      if (!known && this.passesLimit(0)) return { error: "full" };
       this.sql.exec(
         `INSERT INTO blobs (hash, size, added_at) VALUES (?, ?, ?)
          ON CONFLICT (hash) DO UPDATE SET size = excluded.size, added_at = excluded.added_at`,
@@ -318,7 +326,7 @@ export class Notes extends DurableObject<Cloudflare.Env> {
     base: number,
     // 書くと決まってから本文を入れる
     addBody: () => number | null,
-  ): { row: Row } | { error: "stale" | "name-taken" | "not-found"; row?: Row } {
+  ): { row: Row } | { error: "stale" | "name-taken" | "not-found" | "full"; row?: Row } {
     const found = this.find(path);
     const live = found?.deleted_at === null;
     const renamed = live && found.path !== path;
@@ -329,6 +337,10 @@ export class Notes extends DurableObject<Cloudflare.Env> {
     // 消した行には、新規（0）としても、その行の続きとしても書ける
     const fresh = base === 0 && !live;
     if (!fresh && base !== found?.seq) return found ? { error: "stale", row: toRow(found) } : { error: "not-found" };
+    // 大文字と小文字だけの変更では、中身が増えない
+    const isNew = !(renamed && found.hash === hash);
+    const added = kind === "note" ? size - (live ? found.size : 0) : 0;
+    if (isNew && this.passesLimit(added)) return { error: "full" };
 
     const row: Row = { path, seq: this.nextSeq(), hash, size, kind, deleted: false };
     this.sql.exec("DELETE FROM bodies WHERE id = (SELECT body_id FROM files WHERE key = ?)", keyOf(path));
@@ -356,6 +368,11 @@ export class Notes extends DurableObject<Cloudflare.Env> {
       if (e instanceof Error && e.message.includes("SQLITE_FULL")) return { error: "full", usage: this.usage() };
       throw e;
     }
+  }
+
+  /** メモの本文が `added` バイト増えると、上限を超えるか。databaseSize は、消して空いたところを数えない */
+  private passesLimit(added: number): boolean {
+    return this.sql.databaseSize + added > this.maxNotesTotal;
   }
 
   private imageBytes(): number {

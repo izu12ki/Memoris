@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+pub const MAX_NOTES_TOTAL_BYTES: u64 = 950_000_000;
 pub const MAX_IMAGES_TOTAL_BYTES: u64 = 9_500_000_000;
 pub const PAGE_ROWS: usize = 500;
 
@@ -20,13 +21,15 @@ impl Default for FakeServer {
     fn default() -> Self {
         static COUNT: AtomicU64 = AtomicU64::new(1);
         let id = format!("fake-{}", COUNT.fetch_add(1, Ordering::Relaxed));
-        Self(Arc::new(Mutex::new(State { id, ..State::default() })))
+        Self(Arc::new(Mutex::new(State { id, max_notes: MAX_NOTES_TOTAL_BYTES, ..State::default() })))
     }
 }
 
 #[derive(Default)]
 struct State {
     id: String,
+    /// メモの合計の上限。
+    max_notes: u64,
     fail: usize,
     lose: usize,
     hold: usize,
@@ -78,6 +81,12 @@ impl FakeServer {
     /// `from` が true を返す端末の、止めておいた要求を、もう届かないことにする。
     pub fn drop_held(&self, from: impl Fn(usize) -> bool) {
         self.state().held.retain(|(name, _)| !from(*name));
+    }
+
+    /// メモの合計の上限を、今の大きさから `room` バイト先にする。None なら、本物と同じに戻す。
+    pub fn leave_room(&self, room: Option<u64>) {
+        let mut state = self.state();
+        state.max_notes = room.map_or(MAX_NOTES_TOTAL_BYTES, |room| state.note_bytes() + room);
     }
 
     /// 消した印も入れた、すべての行。`seq` の順。
@@ -216,6 +225,15 @@ impl State {
                 return Err(("stale", Some(row.clone())));
             }
         }
+        // 大文字と小文字だけの変更では、中身が増えない
+        let is_new = !live.is_some_and(|row| row.path != path && row.hash == hash);
+        let (added, freed) = match kind {
+            Kind::Note => (size, live.map_or(0, |row| row.size)),
+            Kind::Image => (0, 0),
+        };
+        if is_new && self.note_bytes() + added > self.max_notes + freed {
+            return Err(("full", None));
+        }
         self.seq += 1;
         let row = Row { path, seq: self.seq, hash: hash.to_owned(), size, kind, deleted: false };
         self.files.insert(key(&row.path), File { row: row.clone(), body: body.to_vec() });
@@ -228,6 +246,9 @@ impl State {
         let before = known.map_or(0, |(size, _)| size);
         let reserved = if known.is_some_and(|(_, stored)| stored) { before } else { size.max(before) };
         if reserved > before && self.image_bytes() + reserved - before > MAX_IMAGES_TOTAL_BYTES {
+            return Err(("full", None));
+        }
+        if known.is_none() && self.note_bytes() > self.max_notes {
             return Err(("full", None));
         }
         let stored = known.is_some_and(|(_, stored)| stored);
@@ -266,11 +287,14 @@ impl State {
         self.pictures.values().map(|(size, _)| size).sum()
     }
 
-    /// 本物の 1 つ目はデータベースの大きさ。ここでは、メモのバイト数だけを数える。
+    /// 本物ではデータベースの大きさ。ここでは、メモのバイト数だけを数える。
+    fn note_bytes(&self) -> u64 {
+        let notes = self.files.values().filter(|file| file.row.kind == Kind::Note);
+        notes.map(|file| file.body.len() as u64).sum::<u64>() + self.deleted
+    }
+
     fn usage(&self) -> String {
-        let live =
-            self.files.values().filter(|file| file.row.kind == Kind::Note).map(|file| file.body.len() as u64);
-        format!("{} {}", live.sum::<u64>() + self.deleted, self.image_bytes())
+        format!("{} {}", self.note_bytes(), self.image_bytes())
     }
 }
 
@@ -352,6 +376,7 @@ mod tests {
         for (name, value) in [
             ("MAX_NOTE_BYTES", MAX_NOTE_BYTES),
             ("MAX_IMAGE_BYTES", MAX_IMAGE_BYTES),
+            ("MAX_NOTES_TOTAL_BYTES", MAX_NOTES_TOTAL_BYTES),
             ("MAX_IMAGES_TOTAL_BYTES", MAX_IMAGES_TOTAL_BYTES),
             ("PAGE_ROWS", PAGE_ROWS as u64),
         ] {
@@ -394,6 +419,34 @@ mod tests {
         let answers = remote.put(vec![upload("c.md", b"c"), upload("d.md", b"d"), upload("e.md", b"e")]);
         assert_eq!(answers.iter().map(Result::is_ok).collect::<Vec<_>>(), [false, false, true]);
         assert_eq!((server.body("c.md"), server.body("d.md")), (None, Some(b"d".to_vec())));
+    }
+
+    /// `cloudflare/test/full.test.ts` と同じこと。
+    #[test]
+    fn a_full_server_refuses_only_what_grows() {
+        let server = FakeServer::default();
+        let remote = Remote::new(server.clone());
+        let put = |path: &str, base: u64, body: &[u8]| {
+            remote.put(vec![Upload { base, ..upload(path, body) }]).remove(0).map(|row| row.seq)
+        };
+        let delete =
+            |path: &str, base: u64| remote.delete(&[(path.into(), base)]).remove(0).map(|row| row.seq);
+        assert_eq!((put("a.md", 0, b"one"), put("p.png", 0, b"picture")), (Ok(1), Ok(2)));
+        server.leave_room(Some(2));
+        assert_eq!(put("b.md", 0, b"two"), Err(Failure::Full));
+        assert_eq!(put("a.md", 1, b"longer"), Err(Failure::Full));
+        assert_eq!(put("a.md", 9, b"longer").map_err(|e| matches!(e, Failure::Stale(_))), Err(true));
+        assert_eq!((put("a.md", 1, b"three"), put("q.png", 0, b"other")), (Ok(3), Ok(4)));
+
+        // もう上限を超えている
+        server.state().max_notes = 4;
+        assert_eq!(put("r.png", 0, b"new"), Err(Failure::Full));
+        assert_eq!(put("r.png", 0, b"other"), Err(Failure::Full));
+        assert_eq!(remote.usage().unwrap().images, 12);
+        assert_eq!((put("a.md", 0, b"three"), put("A.md", 3, b"three")), (Ok(3), Ok(5)));
+        assert_eq!((put("P.png", 2, b"picture"), delete("P.png", 6)), (Ok(6), Ok(7)));
+        // 消した中身も、30 日の間は数える
+        assert_eq!((delete("A.md", 5), put("b.md", 0, b"")), (Ok(8), Err(Failure::Full)));
     }
 
     #[test]
