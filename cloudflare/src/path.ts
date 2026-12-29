@@ -1,3 +1,7 @@
+/**
+ * 置き場所。`note` は Durable Object、`image` は R2。値は変えないが、`image` には画像でないファイルも入る。
+ * サーバーは、名前の形、大きさ、合計だけを決める。どのファイルを同期するかは、アプリが決める。
+ */
 export type Kind = "note" | "image";
 
 /** NFC にそろえた相対パス。使えないパスは null */
@@ -17,12 +21,12 @@ const IMAGE_TYPES = new Map([
   ["webp", "image/webp"],
 ]);
 
-/** 画像の Content-Type。画像でないパスは null */
-export function imageType(path: string): string | null {
-  return IMAGE_TYPES.get(/\.([a-z]+)$/i.exec(path)?.[1].toLowerCase() ?? "") ?? null;
+export function contentType(path: string): string {
+  if (kindOf(path) === "note") return "text/markdown; charset=utf-8";
+  return IMAGE_TYPES.get(/\.([a-z]+)$/i.exec(path)?.[1].toLowerCase() ?? "") ?? "application/octet-stream";
 }
 
-export function kindOf(path: string): Kind | null {
-  if (/\.md$/i.test(path)) return "note";
-  return imageType(path) ? "image" : null;
+/** 拡張子だけで決める。用意した Worker は新しくならないので、知らない拡張子も断らない */
+export function kindOf(path: string): Kind {
+  return /\.md$/i.test(path) ? "note" : "image";
 }

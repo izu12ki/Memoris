@@ -137,7 +137,6 @@ mod tests {
         let _ = note("other case", put(upload("A b#?%'(が.md", 0, b"two")));
         let _ = note("bad hash", put(Upload { hash: one.hash.clone(), ..upload(name, two.seq, b"three") }));
         let _ = note("bad path", put(upload(".git/a.md", 0, b"x")));
-        let _ = note("bad kind", put(upload("a.txt", 0, b"x")));
         let _ = note("unknown base", put(upload("new.md", start + 1_000_000, b"x")));
         let _ = note("delete stale", delete(name, one.seq));
         let gone = note("delete", delete(name, two.seq)).unwrap();

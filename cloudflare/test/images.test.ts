@@ -47,11 +47,28 @@ describe("画像", () => {
     ["a.jpeg", "image/jpeg"],
     ["a.gif", "image/gif"],
     ["a.webp", "image/webp"],
+    ["a.pdf", "application/octet-stream"],
+    // オブジェクトが元から持つ名前は、拡張子ではない
+    ["a.constructor", "application/octet-stream"],
+    ["README", "application/octet-stream"],
   ])("%s の Content-Type は %s", async (path, type) => {
     await put(path, "x", 0);
     const got = await call(file(path));
     expect(got.headers.get("Content-Type")).toBe(type);
     await got.arrayBuffer();
+  });
+
+  // 用意した Worker は新しくならない。後の Memoris が同期するものを増やしても、受け取れるようにする
+  it.each(["a.pdf", "docs/README", "a.svg"])("今の Memoris が送らないファイルも、画像と同じに扱う（%s）", async (path) => {
+    const res = await put(path, "contents", 0);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ path, seq: 1, size: 8, kind: "image" });
+    expect(usage(res)[1]).toBe(8);
+    expect(await keys()).toEqual([await sha256("contents")]);
+    expect(await text(await call(file(path)))).toBe("contents");
+    expect((await put(path, new Uint8Array(MAX_IMAGE_BYTES + 1), 1)).status).toBe(413);
+    expect((await del(path, 1)).status).toBe(200);
+    expect(await text(await call("/v1/deleted/1"))).toBe("contents");
   });
 
   it("同じ中身を 2 つの名前で置くと、R2 は 1 つで使用量も 1 回分", async () => {

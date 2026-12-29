@@ -158,7 +158,7 @@ impl State {
         headers: &mut Vec<(String, String)>,
     ) -> Result<Vec<u8>, Refused> {
         let path = file_path(encoded).ok_or(("bad-path", None))?;
-        let kind = Kind::of(&path).ok_or(("bad-path", None))?;
+        let kind = kind_of(&path);
         let header = |name| request.headers.iter().find(|(n, _)| *n == name).map(|(_, value)| value.as_str());
         // 数でなければ、どの seq とも合わない
         let base = header("Memoris-Base").and_then(|n| n.parse().ok());
@@ -336,6 +336,11 @@ fn row_json(row: &Row) -> Value {
     })
 }
 
+/// サーバーの `kindOf`。アプリの `Kind::of` と違い、知らない拡張子も受け取る。
+fn kind_of(path: &str) -> Kind {
+    if Kind::of(path) == Some(Kind::Note) { Kind::Note } else { Kind::Image }
+}
+
 /// サーバーの `modifiedTime`。
 fn modified_time(value: &str) -> Option<u64> {
     const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -485,6 +490,22 @@ mod tests {
         let id = |server: &FakeServer| Remote::new(server.clone()).status().unwrap();
         assert_eq!(id(&server), id(&server.clone()));
         assert_ne!(id(&server), id(&FakeServer::default()));
+    }
+
+    /// 今の Memoris が送らないファイルも、サーバーは受け取る。
+    #[test]
+    fn takes_any_visible_file() {
+        let server = FakeServer::default();
+        for (path, kind) in [("a.pdf", Kind::Image), ("docs/README", Kind::Image), ("a.MD", Kind::Note)] {
+            let request = Request {
+                method: Method::Put,
+                target: format!("/v1/files/{path}"),
+                headers: vec![("Memoris-Base", "0".into()), ("Memoris-Hash", hex_lower(&sha256(b"a")))],
+                body: b"a".to_vec(),
+            };
+            assert_eq!(server.send(&[request]).remove(0).ok().unwrap().status, 200, "{path}");
+            assert_eq!((server.body(path), server.rows().pop().unwrap().kind), (Some(b"a".to_vec()), kind));
+        }
     }
 
     #[test]
