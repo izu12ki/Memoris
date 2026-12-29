@@ -612,6 +612,26 @@ fn a_failed_rename_keeps_the_text() {
     assert_eq!(ui.text(), "# 無題 1");
 }
 
+/// 変えられなかった名前は、移動として覚えない。
+#[cfg(unix)]
+#[test]
+fn a_failed_rename_is_not_remembered() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::connected("# t\n卵", &cloud);
+    ui.retitle("買い物");
+    set_mode(&ui.notes(), 0o555);
+    if fs::write(ui.notes().join("x"), "").is_ok() {
+        return set_mode(&ui.notes(), 0o755); // root
+    }
+    ui.leave_title();
+    set_mode(&ui.notes(), 0o755);
+    assert!(matches!(ui.rt.state.notice, Some(Notice::RenameFailed(_))));
+    assert_eq!(
+        (ui.files_there(), ui.dir.path().join("cfg/renames.txt").exists()),
+        (vec!["t.md".into()], false)
+    );
+}
+
 /// まだファイルのないメモでも、名前を決められなければ、前の名前で保存して知らせる。
 #[cfg(unix)]
 #[test]
