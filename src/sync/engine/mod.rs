@@ -12,6 +12,7 @@ use super::{
     CurlProblem, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record, Remote, Row, Scan, Transport,
     Usage, has_usable_name, key, scan,
 };
+use crate::store::writing_after_others;
 use jiff::civil::DateTime;
 use rune_sha::{hex_lower, sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -388,6 +389,11 @@ impl<T: Transport> Round<'_, T> {
     /// フォルダを調べる。前の回の「できなかったもの」は、ここで数え直す。
     fn look(&mut self) -> Result<(), Halted> {
         self.scan = scan(&self.places.folder, &self.record).map_err(|_| Some(Stopped::FolderMissing))?;
+        if !self.scan.left_over.is_empty() {
+            let _writing = writing_after_others();
+            // 消せなくても、次の回にまた試す
+            self.scan.left_over.iter().for_each(|file| drop(fs::remove_file(file)));
+        }
         self.folders.clear();
         self.unfinished = None;
         self.work_left = false;

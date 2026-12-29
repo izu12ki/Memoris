@@ -365,14 +365,27 @@ impl Beside {
     fn write(target: &Path, bytes: &[u8], copies: bool) -> io::Result<Beside> {
         // 同期は別のスレッドで同じフォルダに書く。書きかけのファイルが混ざらないよう、名前を毎回変える。
         static COUNT: AtomicU64 = AtomicU64::new(0);
-        let (process, n) = (std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
-        let beside = Beside(target.with_file_name(format!(".memoris-{process}-{n}.memoris-tmp")));
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let beside = Beside(target.with_file_name(format!("{}{n}{BESIDE_END}", beside_start())));
         if copies {
             fs::copy(target, &beside.0)?;
         }
         write_synced(&beside.0, bytes)?;
         Ok(beside)
     }
+}
+
+const BESIDE_END: &str = ".memoris-tmp";
+
+/// 動いているアプリごとに違う、`Beside` の名前の始まり。
+fn beside_start() -> String {
+    format!(".memoris-{}-", std::process::id())
+}
+
+/// このアプリの `Beside` の名前か。書いている間にフォルダの名前が変わると、消せずに残る。
+/// 使っている間は書くための鍵を持っているか、同期のスレッドの中なので、同期が鍵を取れば、残ったものだけになる。
+pub(crate) fn is_beside(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| name.starts_with(&beside_start()) && name.ends_with(BESIDE_END))
 }
 
 impl Drop for Beside {
