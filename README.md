@@ -13,7 +13,8 @@ A small, fast Markdown notepad for macOS, Linux and Windows. [日本語](README.
 - **Search.** Find text in every note in your folder, and jump to the line.
 - **Pinned notes.** Keep the notes you use most at the top of the sidebar.
 - **Your files stay yours.** Notes are plain `.md` files in a folder you choose, and an Obsidian vault works too. Memoris never writes to a file you only opened, and it keeps both versions when another app changed the same note.
-- **Private.** No account and no telemetry. The only connection Memoris makes is to ask GitHub whether there is a new version, and you can turn that off.
+- **Sync, if you want it.** Use the same notes on several computers through [your own Cloudflare](#sync).
+- **Private.** No Memoris account and no telemetry. If you don't use sync, Memoris never sends your notes, and its only connection is to ask GitHub whether there is a new version. You can turn that off.
 
 ## Status
 
@@ -135,6 +136,61 @@ Point at a note in the sidebar and click the pin to pin or unpin it. Right-click
 
 `==highlights==`, `[[wiki links]]` and `#tags` are styled, but wiki links and tags do nothing when clicked. Front matter is shown as written.
 
+## Sync
+
+You can use the same notes on several computers, through a server in your own Cloudflare account. Sync is off until you set it up, and without it your notes never leave your device. It syncs the `.md` notes and the pictures (PNG, JPEG, GIF, WebP) in your notes folder, not your settings or pins. Do not use it on a folder that iCloud Drive or Dropbox already syncs.
+
+### Set it up
+
+You need a Cloudflare account and a GitHub or GitLab account. Sync also uses your system's `curl`, version 7.75 or later; with an older one or none, Memoris only says that it cannot connect.
+
+1. Open Settings (⌘,) → **Sync**.
+2. Press **Open R2** and sign up for R2, Cloudflare's file storage, which holds your pictures. It is free up to 10 GB, but Cloudflare asks for a payment method.
+3. Press **Start syncing**. Memoris copies a new key and opens Cloudflare's setup page, which copies the server's code into your GitHub or GitLab account and runs it. Paste the key into `MEMORIS_KEY` there and finish.
+4. Paste the address of the new server (`https://…workers.dev`) into Memoris and press **Connect**.
+
+On your other computers, you do not set up Cloudflare again: press **Copy connection code** on the first one and **Paste connection code** on the other. **Stop syncing** leaves your notes both on the device and in Cloudflare. Updating Memoris does not update the server in your account.
+
+Memoris syncs while it is open: shortly after launch, when you come back to the window, a few seconds after a save, every minute while the window is in front, and, to send what is left, when you quit. Offline, you can keep writing; changes are sent once you are connected.
+
+If two computers changed the same note, the version that reached Cloudflare first keeps the name, and the other is saved beside it as `name (conflict date time).md`. When you connect a folder for the first time, its notes and those in Cloudflare are combined in the same way.
+
+### Deleting
+
+A note or picture that you delete on one computer is removed from the others. If it was changed on one and deleted on another, it is kept.
+
+So that a lost folder does not empty every computer, Memoris stops syncing, and sends no deletions, when:
+
+- the notes folder is missing or cannot be read;
+- at least half of the known notes and pictures, and at least 10, disappear at once;
+- there were two or more and all of them disappear;
+- you choose another notes folder.
+
+"Known" means already synced, and "at once" means since the last sync. In the two cases that count files, the note window asks you to choose **Delete everywhere** or **Restore from server**; nothing is sent or received until you do. After changing the folder, sync waits until you press **Sync this folder** in Settings → Sync, which combines the two. A file that Memoris cannot read or sync, such as one in an unreadable subfolder, is not counted as deleted.
+
+The computers that receive a deletion are not asked. They move the file to the `removed` folder inside the [settings folder](#settings) and keep it there for at least 30 days. The same happens when you connect a folder that still has a file, unchanged, that was deleted elsewhere. To get one back, press **Open deleted notes folder** in Settings → Sync and move the file into your notes folder; it syncs again. The computer where you deleted it has no copy there. The server also keeps deleted files for 30 days, but Memoris has no screen for them yet ([how to fetch one](cloudflare/README.md#get-a-deleted-file-back)).
+
+### Limits
+
+| | Limit | Set by |
+|---|---|---|
+| One note | 4 MB | Memoris |
+| One picture | 25 MB | Memoris |
+| All notes together | 1 GB | Cloudflare's free plan (Durable Object) |
+| All pictures together | 9.5 GB | Memoris, to stop before R2's free 10 GB |
+| Deleted notes and pictures | kept 30 days | Memoris |
+
+- A file over its limit is not synced. It stays on your device and is listed in Settings → Sync.
+- When storage is full, sync shows “Storage full”. Your notes are still saved on your device. Deleting files frees space 30 days later.
+- The bottom right of the window shows how much you use, and changes colour from 80% of 1 GB or 10 GB. It counts only what Memoris stores. Cloudflare's free amounts are for your whole account, and R2 use beyond them is billed.
+- The free plan also has a daily limit. If you reach it, sync waits until 00:00 UTC.
+
+### Who can read your notes
+
+Notes travel over HTTPS. They are **not encrypted inside your Cloudflare account**. Anyone who has the key or the connection code can read and change them, so treat both like a password.
+
+The key is kept in the system's credential store (Keychain, Credential Manager or Secret Service), never in `config.toml`. If there is no store to use, as on some Linux systems, it is saved in a file named `sync-key` in the settings folder; on macOS and Linux only you can read it.
+
 ## Settings
 
 ⌘, opens the settings window. Changes apply at once and are kept in `config.toml`, with your comments left in place. You can also edit that file yourself and reopen Memoris. Fonts are picked from a searchable list of those installed.
@@ -153,6 +209,9 @@ pair_brackets = true         # ( types ( and )
 pair_markdown = true         # the same for **, *, ` and so on; ``` also adds its closing line
 indent_with_tabs = true      # false indents with spaces
 indent_width = 4             # how many spaces wide a tab looks, 1 to 8
+
+[sync]                       # written when you connect, removed when you stop syncing
+url = "https://memoris-sync.example.workers.dev"
 ```
 
 The update check only asks GitHub whether there is a new version. On macOS, if Memoris is in Applications, choose Update in Settings to install it: Memoris downloads it, checks its signature, saves your note and reopens. Elsewhere the button opens the download page. The check is inactive in builds where `repository` in `Cargo.toml` is empty. It needs `curl`, which macOS and Windows include.

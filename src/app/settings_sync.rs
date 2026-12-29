@@ -574,6 +574,68 @@ pub(super) fn nearly_full(usage: Usage) -> bool {
 mod tests {
     use super::*;
     use crate::i18n::Lang;
+    use crate::sync::fake::MAX_IMAGES_TOTAL_BYTES;
+    use crate::sync::{KEEP_REMOVED_DAYS, MAX_IMAGE_BYTES, MAX_NOTE_BYTES};
+
+    const README_EN: &str = include_str!("../../README.md");
+    const README_JA: &str = include_str!("../../README.ja.md");
+    const README_WORKER: &str = include_str!("../../cloudflare/README.md");
+
+    /// README と `cloudflare/README.md` の上限の表が、コードと同じ。Worker の定数も同じ。
+    #[test]
+    fn readme_states_the_limits() {
+        let worker = include_str!("../../cloudflare/src/store.ts").replace('_', "");
+        for (name, value) in [
+            ("MAX_NOTE_BYTES", MAX_NOTE_BYTES),
+            ("MAX_IMAGE_BYTES", MAX_IMAGE_BYTES),
+            ("MAX_IMAGES_TOTAL_BYTES", MAX_IMAGES_TOTAL_BYTES),
+            ("KEEP_DELETED_DAYS", KEEP_REMOVED_DAYS.unsigned_abs()),
+        ] {
+            let line = format!("export const {name} = {value};").replace('_', "");
+            assert!(worker.contains(&line), "{line}");
+        }
+
+        let mb = |bytes: u64| format!("{} MB", bytes as f64 / 1e6);
+        let gb = |bytes: u64| format!("{} GB", bytes as f64 / 1e9);
+        let (note, image) = (mb(MAX_NOTE_BYTES), mb(MAX_IMAGE_BYTES));
+        let (notes, images) = (gb(NOTES_LIMIT), gb(MAX_IMAGES_TOTAL_BYTES));
+        let (free, days) = (gb(IMAGES_LIMIT), KEEP_REMOVED_DAYS);
+        let en = [
+            format!("| One note | {note} | Memoris |"),
+            format!("| One picture | {image} | Memoris |"),
+            format!("| All notes together | {notes} | Cloudflare's free plan (Durable Object) |"),
+            format!("| All pictures together | {images} | Memoris, to stop before R2's free {free} |"),
+            format!("| Deleted notes and pictures | kept {days} days | Memoris |"),
+        ];
+        let ja = [
+            format!("| メモ 1 件 | {note} | Memoris |"),
+            format!("| 画像 1 枚 | {image} | Memoris |"),
+            format!("| メモの合計 | {notes} | Cloudflare の無料プラン（Durable Object） |"),
+            format!("| 画像の合計 | {images} | Memoris（R2 の無料枠 {free} の手前で止める） |"),
+            format!("| 消したメモと画像 | {days} 日残す | Memoris |"),
+        ];
+        for (readme, rows) in [(README_EN, &en), (README_WORKER, &en), (README_JA, &ja)] {
+            for row in rows {
+                assert!(readme.lines().any(|line| line == row), "{row}");
+            }
+        }
+    }
+
+    /// README に書いたボタンの名前が、画面と同じ。
+    #[test]
+    fn readme_names_the_buttons_as_the_screen_does() {
+        for (readme, lang) in [(README_EN, Lang::En), (README_JA, Lang::Ja), (README_WORKER, Lang::En)] {
+            let (words, w) = (lang.words(), &lang.words().sync);
+            let mut names = vec![w.open_r2, w.start, w.connect, w.copy_code, w.paste_code];
+            if readme != README_WORKER {
+                names.extend([w.use_this_folder, w.open_removed, w.stop]);
+                names.extend([words.delete_everywhere, words.restore_from_server]);
+            }
+            for name in names {
+                assert!(readme.contains(&format!("**{name}**")), "{name}");
+            }
+        }
+    }
 
     #[test]
     fn the_usage_is_short_and_never_says_more_than_is_used() {
