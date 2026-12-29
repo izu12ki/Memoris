@@ -217,6 +217,8 @@ pub struct SyncWords {
     pub usage_title: &'static str,
     /// `{notes}` と `{images}` は、下の 3 つのどれか。
     pub usage: &'static str,
+    /// 上限を省いた、右下が狭いときの形。
+    pub usage_short: &'static str,
     /// 1 MB に満たない大きさ。
     pub under_mb: &'static str,
     pub mb: &'static str,
@@ -442,6 +444,8 @@ mod tests {
                 (sync.last, "{time}"),
                 (sync.usage, "{notes}"),
                 (sync.usage, "{images}"),
+                (sync.usage_short, "{notes}"),
+                (sync.usage_short, "{images}"),
                 (sync.mb, "{n}"),
                 (sync.gb, "{n}"),
                 (sync.skipped, "{n}"),

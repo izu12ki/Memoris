@@ -5318,6 +5318,35 @@ fn the_usage_is_shown_only_while_syncing() {
     assert!(settings_text(&mut ui).contains("Memoris の分だけの数字です"), "「同期」が開く");
 }
 
+/// 日時の名前のメモを標準の大きさの窓で開いても、どの言語でも、使用量と保存の状態が両方見える。
+#[test]
+fn the_usage_is_shown_in_every_language_at_the_usual_size() {
+    let Ui { rt, dir } = Ui::synced("a", &Cloud::new());
+    drop(rt);
+    let mut ui = Ui::sized(dir, "ja-JP", (900.0, 640.0));
+    ui.rt.update(|s, _| {
+        s.syncing.phase = Phase::Ready;
+        let doc = s.doc.as_mut().unwrap();
+        doc.path = doc.path.with_file_name("2026-12-29 192344.md");
+    });
+    for language in memoris::i18n::Lang::ALL {
+        for (notes, images) in [(0, 0), (123_000_000, 1_200_000_000)] {
+            ui.rt.update(|s, tx| {
+                s.configure(tx, |c| c.language = Some(language.code().into()));
+                s.syncing.usage = Some(memoris::sync::Usage { notes, images });
+            });
+            ui.rt.frame(0.0);
+            assert!(ui.has("sync-usage"), "{language:?} {notes}");
+            let line = ui.rt.elements().into_iter().find(|e| e.key.as_deref() == Some("status"));
+            let words = line.unwrap().text.unwrap();
+            let whole = rune::text::measure(&words, &[], rune::tok::type_::LABEL, None).0;
+            let (status, usage) = (ui.rect("status"), ui.rect("sync-usage"));
+            assert!(status[2] >= whole - 1.0, "{language:?}: 「{words}」が切れている");
+            assert!(status[0] + status[2] <= usage[0], "{language:?} {status:?} {usage:?}");
+        }
+    }
+}
+
 /// 同期していないファイルがあれば、使用量の色で知らせ、押すと、その一覧を開く。
 #[test]
 fn skipped_files_change_the_colour_of_the_usage() {
@@ -5381,7 +5410,7 @@ fn stop_syncing_stays_in_its_place() {
     assert_eq!(place(&mut ui, "sync-stop"), stop);
 }
 
-/// 狭ければ、使用量から省く。止まっていることだけは、狭くても分かる。
+/// 狭くても、使用量は短くして出す。ファイル名まで切れるときだけ省く。止まっていることは、いつでも分かる。
 #[test]
 fn the_usage_gives_way_to_the_file_name() {
     let Ui { rt, dir } = Ui::synced("a", &Cloud::new());
@@ -5394,13 +5423,25 @@ fn the_usage_gives_way_to_the_file_name() {
         s.syncing.usage = Some(usage);
     });
     ui.rt.frame(0.0);
-    assert!(ui.shown().contains("t.md") && !ui.has("sync-usage"), "{}", ui.shown());
+    // 文字の幅は、入っている書体で変わる
+    let name = rune::text::measure("t.md", &[], rune::tok::type_::LABEL, None).0;
+    assert!(ui.shown().contains("メモ 900 MB · 画像 < 1 MB"), "{}", ui.shown());
+    let (status, usage) = (ui.rect("status"), ui.rect("sync-usage"));
+    assert!(status[2] >= name && status[0] + status[2] <= usage[0], "{status:?} {usage:?}");
+    let rename = |ui: &mut Ui, to: &str| {
+        ui.rt.update(|s, _| {
+            let doc = s.doc.as_mut().unwrap();
+            doc.path = doc.path.with_file_name(to);
+        });
+        ui.rt.frame(0.0);
+    };
+    rename(&mut ui, &format!("{}.md", "長い名前".repeat(8)));
+    assert!(!ui.has("sync-usage"), "{}", ui.shown());
     // 同期していないファイルがあることも、狭くても分かる
     ui.rt.update(|s, _| s.syncing.skipped.extend([("big.md".into(), Skip::TooLarge)]));
     ui.rt.frame(0.0);
     assert!(ui.has("sync-usage"));
-    // 文字の幅は、入っている書体で変わる
-    let name = rune::text::measure("t.md", &[], rune::tok::type_::LABEL, None).0;
+    rename(&mut ui, "t.md");
     for sidebar in [false, true] {
         ui.rt.update(|s, _| s.syncing.phase = Phase::Stopped(Stopped::Unauthorized));
         ui.rt.frame(0.0);

@@ -217,6 +217,7 @@ pub(super) const WORDS: Words = Words {
         now: "Jetzt synchronisieren",
         usage_title: "Belegt",
         usage: "Notizen {notes} / 1 GB · Bilder {images} / 10 GB",
+        usage_short: "Notizen {notes} · Bilder {images}",
         under_mb: "unter 1 MB",
         mb: "{n} MB",
         gb: "{n} GB",

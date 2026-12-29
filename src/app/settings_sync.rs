@@ -530,9 +530,11 @@ pub(super) fn status(s: &State, room: f32, name: &str, line: &str, dark: bool) -
         Some((why, waits_for_person)) => (why.to_owned(), waits_for_person),
         None => {
             let usage = s.syncing.usage?;
-            let label = usage_text(usage, words);
             let has_skipped = !s.syncing.skipped.is_empty();
-            if !fits(line, &label) && !has_skipped {
+            // 入りきらなければ上限を省き、それでも足りなければ、文字数などのほうを切る
+            let (full, short) = (usage_text(usage, words), usage_short(usage, words));
+            let label = if fits(line, &full) { full } else { short };
+            if !fits(name, &label) && !has_skipped {
                 return None;
             }
             (label, nearly_full(usage) || has_skipped)
@@ -593,9 +595,18 @@ fn warning(dark: bool) -> Color {
 
 /// 端数は切り捨てる。上限に届く前に、届いたようには見せない。
 pub(super) fn usage_text(usage: Usage, w: &Words) -> String {
-    let w = &w.sync;
+    filled(w.sync.usage, w.sync.under_mb, usage, &w.sync)
+}
+
+/// 上限を省いた、短い形。
+fn usage_short(usage: Usage, w: &Words) -> String {
+    let under = format!("< {}", w.sync.mb.replace("{n}", "1"));
+    filled(w.sync.usage_short, &under, usage, &w.sync)
+}
+
+fn filled(form: &str, under_mb: &str, usage: Usage, w: &SyncWords) -> String {
     let mb = |bytes: u64| match bytes / 1_000_000 {
-        0 => w.under_mb.to_owned(),
+        0 => under_mb.to_owned(),
         n => w.mb.replace("{n}", &n.to_string()),
     };
     let gb = |bytes: u64| {
@@ -604,7 +615,7 @@ pub(super) fn usage_text(usage: Usage, w: &Words) -> String {
     };
     let notes = if usage.notes < NOTES_LIMIT { mb(usage.notes) } else { gb(usage.notes) };
     let images = if usage.images < 100_000_000 { mb(usage.images) } else { gb(usage.images) };
-    w.usage.replace("{notes}", &notes).replace("{images}", &images)
+    form.replace("{notes}", &notes).replace("{images}", &images)
 }
 
 /// どちらかが、上限の 8 割に達した。
@@ -779,6 +790,9 @@ mod tests {
         ] {
             assert_eq!(ja(notes, images), want);
         }
+        let short = |usage| usage_short(usage, Lang::Ja.words());
+        assert_eq!(short(Usage { notes: 0, images: 999_999 }), "メモ < 1 MB · 画像 < 1 MB");
+        assert_eq!(short(Usage { notes: 12_300_000, images: 310_000_000 }), "メモ 12 MB · 画像 0.3 GB");
         // 小数点の書き方は、言語に合わせる
         let usage = Usage { notes: 12_300_000, images: 310_000_000 };
         assert!(usage_text(usage, Lang::De.words()).contains("0,3 GB"));
