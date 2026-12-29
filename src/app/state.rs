@@ -27,6 +27,8 @@ pub enum Notice {
     PageNotOpened(String),
     NotUtf8,
     Conflict(PathBuf),
+    /// 同期が、手元の内容をこの控えに残した。
+    SyncConflict(PathBuf),
     Deleted,
     FolderMissing(PathBuf),
     ConfigError(String),
@@ -276,7 +278,7 @@ impl State {
             }
             Ok(doc) => {
                 // 控えを残した知らせは、読んで閉じるまで出しておく。
-                if !matches!(self.notice, Some(Notice::Conflict(_))) {
+                if !matches!(self.notice, Some(Notice::Conflict(_) | Notice::SyncConflict(_))) {
                     self.notice = None;
                 }
                 let moved = self.doc.as_ref().is_none_or(|d| d.path != doc.path);

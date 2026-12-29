@@ -105,6 +105,7 @@ pub(super) const WORDS: Words = Words {
     page_not_opened: "Der Browser lässt sich nicht öffnen. Bitte diese Adresse selbst öffnen:",
     not_utf8: "Diese Datei kann nicht geöffnet werden, weil sie kein UTF-8-Text ist",
     conflict: "Eine andere App hat diese Notiz ebenfalls geändert. Die eigene Version wurde als Kopie behalten",
+    sync_conflict: "Synchronisierungskonflikt. Die Version auf diesem Gerät wurde als eigene Datei im selben Ordner behalten",
     conflict_label: "Konflikt",
     deleted: "Diese Datei wurde außerhalb der App gelöscht. Beim Schreiben oder beim Wechsel zu einer anderen Notiz wird sie neu angelegt. Wird sie nicht mehr gebraucht, diese Meldung schließen",
     removed_elsewhere: "Diese Notiz wurde auf einem anderen Gerät gelöscht. Beim Weiterschreiben wird sie neu angelegt",

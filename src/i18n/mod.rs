@@ -96,6 +96,8 @@ pub struct Words {
     pub page_not_opened: &'static str,
     pub not_utf8: &'static str,
     pub conflict: &'static str,
+    /// 同期が控えを作った。
+    pub sync_conflict: &'static str,
     /// 競合の控えのファイル名に入れる言葉。
     pub conflict_label: &'static str,
     pub deleted: &'static str,

@@ -102,6 +102,7 @@ pub(super) const WORDS: Words = Words {
     page_not_opened: "無法打開瀏覽器。請自行打開此網址：",
     not_utf8: "無法打開此檔案，因為它不是 UTF-8 文字",
     conflict: "其他 App 也修改了這篇筆記。你的版本已另存為副本",
+    sync_conflict: "同步發生衝突。此裝置上的版本已另存為同一資料夾中的另一個檔案",
     conflict_label: "衝突",
     deleted: "此檔案已在 App 外被刪除。繼續輸入或切換到其他筆記時會重新建立。如果不再需要，請關閉此訊息",
     removed_elsewhere: "此筆記已在其他裝置上被刪除。繼續輸入會重新建立",

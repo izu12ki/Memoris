@@ -3971,9 +3971,13 @@ fn edits_on_both_sides_leave_a_copy_and_a_notice() {
     ui.wait(3.5);
     ui.finish_round();
     assert_eq!(ui.text(), "ほか");
-    let Some(Notice::Conflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
+    let Some(Notice::SyncConflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
     assert_eq!(fs::read_to_string(copy).unwrap(), "元+手元");
     assert_eq!(ui.rt.state.recent.entries(), [ui.note(), copy.clone()]);
+    // ほかのアプリのせいにせず、控えのある場所と名前を言う
+    let (shown, name) = (ui.shown(), copy.file_name().unwrap().to_string_lossy().into_owned());
+    assert!(shown.contains("同期が競合しました") && shown.contains("同じフォルダ"), "{shown}");
+    assert!(shown.contains(&name) && !shown.contains("ほかのアプリ"), "{shown}");
 }
 
 /// 消されたことに気づく前でも、離れるときに作り直さない。同期の途中でも同じ。
@@ -4596,7 +4600,7 @@ fn a_copy_made_while_quitting_is_reported_at_the_next_launch() {
     assert_eq!(ui.on_disk(), "ほか");
     let mut ui = ui.restart_with(&cloud);
     ui.poll();
-    let Some(Notice::Conflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
+    let Some(Notice::SyncConflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
     let copy = copy.clone();
     assert_eq!(fs::read_to_string(&copy).unwrap(), "元+手元");
     assert_eq!(ui.rt.state.recent.entries(), [ui.note(), copy]);
@@ -4627,7 +4631,7 @@ fn a_copy_made_in_a_cancelled_round_is_reported() {
     assert_eq!(ui.rt.state.notice, Some(Notice::PinFailed("x".into())));
     ui.click("notice-close");
     ui.poll();
-    assert!(matches!(ui.rt.state.notice, Some(Notice::Conflict(_))), "{:?}", ui.rt.state.notice);
+    assert!(matches!(ui.rt.state.notice, Some(Notice::SyncConflict(_))), "{:?}", ui.rt.state.notice);
 }
 
 /// 送っていないものがなければ、受け取っている途中でも、待たずに終わる。
@@ -5779,7 +5783,7 @@ fn a_copy_is_reported_when_the_missing_folder_is_back() {
         let mut ui = ui.restart_with(&cloud);
         ui.wait(2.1);
         ui.finish_round();
-        assert!(!matches!(ui.rt.state.notice, Some(Notice::Conflict(_))));
+        assert!(!matches!(ui.rt.state.notice, Some(Notice::SyncConflict(_))));
         assert!(!notes.exists());
         fs::rename(&away, &notes).unwrap();
         if restarts {
@@ -5792,7 +5796,9 @@ fn a_copy_is_reported_when_the_missing_folder_is_back() {
             ui.click("notice-close");
             ui.poll();
         }
-        let Some(Notice::Conflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
+        let Some(Notice::SyncConflict(copy)) = &ui.rt.state.notice else {
+            panic!("{:?}", ui.rt.state.notice)
+        };
         let copy = copy.clone();
         assert_eq!(fs::read_to_string(&copy).unwrap(), "元+手元");
         assert!(ui.rt.state.recent.entries().contains(&copy));
