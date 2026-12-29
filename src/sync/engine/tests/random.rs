@@ -230,6 +230,7 @@ impl Person {
     /// 大文字と小文字を区別するディスクでは、同期が受け取っている間に人が作ったファイルが、
     /// 大文字と小文字だけ違う名前で並ぶことがある。どちらも残り、画面が知らせるので、人が片方の名前を変える。
     /// 人が作っていないのに並んだなら、同期の間違い。
+    /// ここで見逃すことは、`a_file_made_while_receiving_is_found_in_any_case` が確かめる。
     fn part_same_names(&mut self, name: usize, folder: &Path) {
         let mut seen = BTreeSet::new();
         for path in shown(folder) {

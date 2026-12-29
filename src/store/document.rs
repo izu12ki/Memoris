@@ -383,7 +383,8 @@ fn beside_start() -> String {
 }
 
 /// このアプリの `Beside` の名前か。書いている間にフォルダの名前が変わると、消せずに残る。
-/// 使っている間は書くための鍵を持っているか、同期のスレッドの中なので、同期が鍵を取れば、残ったものだけになる。
+/// メモのフォルダでは、使っている間は書くための鍵を持っているか、同期のスレッドの中なので、同期が鍵を取れば、
+/// 残ったものだけになる。設定フォルダには鍵を持たずに書くが、それがメモのフォルダの中にあれば、同期は動かない。
 pub(crate) fn is_beside(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| name.starts_with(&beside_start()) && name.ends_with(BESIDE_END))
 }
