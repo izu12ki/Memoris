@@ -26,6 +26,8 @@ For another computer, use **Copy connection code** and **Paste connection code**
 | All pictures together | 9.5 GB | Memoris, to stop before R2's free 10 GB |
 | Deleted notes and pictures | kept 30 days | Memoris |
 
+The Worker decides only which names it accepts, how large a file may be and how much fits in all. Which files are synced is up to the app: the Worker takes any kind of file, keeps `.md` files in the Durable Object and puts everything else in R2, where it counts as a picture. It also keeps the time each file was last changed, as the app reports it.
+
 The Worker refuses a file over its limit, and anything that needs more space once a total is reached. Deleting still works, and the space comes back 30 days later. The total for notes is the size of the Durable Object's database, so it includes deleted notes that are still kept. It stops early because at 1 GB Cloudflare refuses new and changed rows, and a deletion writes some too. Cloudflare's free amounts are for your whole account, and R2 use beyond them is billed.
 
 ## Get a deleted file back

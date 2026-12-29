@@ -138,7 +138,7 @@ Point at a note in the sidebar and click the pin to pin or unpin it. Right-click
 
 ## Sync
 
-You can use the same notes on several computers, through a server in your own Cloudflare account. Sync is off until you set it up, and without it your notes never leave your device. It syncs the `.md` notes and the pictures (PNG, JPEG, GIF, WebP) in your notes folder, not your settings or pins. Files and folders whose names start with `.` are never synced, and are not listed as skipped. Do not use it on a folder that iCloud Drive or Dropbox already syncs.
+You can use the same notes on several computers, through a server in your own Cloudflare account. Sync is off until you set it up, and without it your notes never leave your device. It syncs the `.md` notes and the pictures (PNG, JPEG, GIF, WebP) in your notes folder, not your settings or pins. Files and folders whose names start with `.` are never synced, and are not listed as skipped. The time a file was last changed is synced too. Do not use it on a folder that iCloud Drive or Dropbox already syncs.
 
 ### Set it up
 
@@ -151,7 +151,7 @@ You need a Cloudflare account and a GitHub or GitLab account. Sync also uses you
 
 On your other computers, you do not set up Cloudflare again: press **Copy connection code** on the first one and **Paste connection code** on the other. **Stop syncing** leaves your notes both on the device and in Cloudflare. Updating Memoris does not update the server in your account.
 
-Memoris syncs while it is open: shortly after launch, when you come back to the window, a few seconds after a save, every minute while the window is in front, and when you quit. Quitting waits at most 2 seconds; what was not sent goes at the next launch. Offline, you can keep writing; changes are sent once you are connected.
+Memoris syncs while it is open: shortly after launch, when you come back to the window, a few seconds after a save, every minute while the window is in front, and when you quit. When you quit, it sends what you typed and had not sent yet, and waits at most 2 seconds. What was not sent, and changes made by other apps since the last sync, go at the next launch. Offline, you can keep writing; changes are sent once you are connected.
 
 If two computers changed the same note, the version that reached Cloudflare first keeps the name, and the other is saved beside it as `name (conflict date time).md`. When you connect a folder for the first time, its notes and those in Cloudflare are combined in the same way.
 
@@ -189,9 +189,11 @@ The computers that receive a deletion are not asked. They move the file to the `
 | Deleted notes and pictures | kept 30 days | Memoris |
 
 - A file over its limit is not synced. It stays on your device and is listed in Settings → Sync.
-- When storage is full, sync shows “Storage full” and Cloudflare takes nothing that needs more space. Your notes are still saved on your device. Deleting still works and frees space 30 days later. A file that you move or rename meanwhile, without editing it, keeps its old name on your other computers until there is space; a new file under that old name waits too.
-- The bottom right of the window shows how much you use, and changes colour from 80% of 1 GB or 10 GB. It counts only what Memoris stores. Cloudflare's free amounts are for your whole account, and R2 use beyond them is billed.
-- The free plan also has a daily limit. If you reach it, sync waits until 00:00 UTC.
+- A file whose name has characters that do not work on every system, such as `\`, is not synced either, and is listed in the same place.
+- If you change only upper and lower case in a folder's name, the change is not passed on to your other computers.
+- When storage is full, sync shows “Storage full” and Cloudflare takes nothing that needs more space. Your notes are still saved on your device, and what fits is still synced. The rest is tried again when space frees up, when you press **Sync now**, and at the next launch. Deleting still works and frees space 30 days later. A file that you move or rename meanwhile, without editing it, keeps its old name on your other computers until there is space; a new file under that old name waits too.
+- The bottom right of the window shows how much you use, and changes colour from 80% of 1 GB or 10 GB, or while some files are not synced. Press it to open Settings → Sync. It counts only what Memoris stores. Cloudflare's free amounts are for your whole account, and R2 use beyond them is billed.
+- The free plan also has a daily limit. If you reach it, Memoris says so and sync waits until 00:00 UTC, or a little longer.
 
 ### Who can read your notes
 
