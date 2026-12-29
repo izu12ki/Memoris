@@ -794,14 +794,17 @@ fn three_devices_always_agree() {
     // `removed` へ移さずに消す、印を付ける前に送る、遅れて届いた文章で置き換える、
     // 調べたときの中身を覚える、途中まで書いたものを忘れる、
     // 済んだ印を消さない
+    // Windows は、小さなファイルを何十万回も読み書きするのが遅い。間違いを見つけた種はすべて残し、
+    // ほかは種類ごとに数を減らす。減らした種も、Linux と macOS では確かめる
+    let some = |all: u64| if cfg!(windows) { all / 4 } else { all };
     agree_on_all(
-        (0..70)
+        (0..some(70))
             .chain([99, 607, 1277, 112, 369, 760, 2439, 6267, 343])
-            .chain(GAPS..GAPS + 30)
-            .chain(FULL..FULL + 30)
+            .chain(GAPS..GAPS + some(30))
+            .chain(FULL..FULL + some(30))
             // 移した先が消えたのに尋ねない
             .chain([FULL + 105])
-            .chain(DELETES..DELETES + 12),
+            .chain(DELETES..DELETES + some(12)),
     );
 }
 
