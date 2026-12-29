@@ -4254,6 +4254,55 @@ fn many_missing_notes_are_deleted_or_restored_as_chosen() {
     assert_eq!((ui.phase(), cloud.text("b.md").is_some()), (&Phase::Stopped(Stopped::ManyGone(3)), true));
 }
 
+/// つながらない間は、尋ねずに「つながらない」と出す。その間の答えは、つながったときに、尋ねたものにだけ使う。
+#[test]
+fn an_answer_given_offline_is_used_once_online() {
+    for (covers_all, restores) in [(true, false), (false, false), (true, true)] {
+        let cloud = Cloud::new();
+        let mut ui = all_gone(&cloud);
+        let mut asked = ui.rt.state.syncing.gone.clone();
+        cloud.road().status = Some(0);
+        if !covers_all {
+            asked.pop_first();
+        }
+        let answer = if restores { Answer::RestoreFromServer } else { Answer::DeleteEverywhere(asked) };
+        ui.rt.update(|s, _| s.answer_many_gone(answer));
+        ui.poll();
+        ui.finish_round();
+        assert_eq!((ui.phase(), ui.has("many-gone")), (&Phase::Stopped(Stopped::Offline), false));
+        assert_eq!(cloud.server.rows().iter().filter(|row| row.deleted).count(), 0);
+        ui.sync_now();
+        cloud.road().status = None;
+        ui.sync_now();
+        if !covers_all {
+            assert_eq!(ui.rt.state.syncing.question(), Some(3));
+            assert!(cloud.text("b.md").is_some() && cloud.text("c.md").is_some());
+            continue;
+        }
+        assert_eq!((ui.phase(), ui.has("many-gone")), (&Phase::Ready, false));
+        assert_eq!(
+            (cloud.text("b.md").is_some(), ui.names().len()),
+            (restores, if restores { 3 } else { 0 })
+        );
+    }
+}
+
+/// 尋ねている間につながらなくなっても、つながれば、また尋ねる。
+#[test]
+fn the_question_about_missing_notes_comes_back_after_being_offline() {
+    let cloud = Cloud::new();
+    let mut ui = all_gone(&cloud);
+    cloud.road().status = Some(0);
+    ui.sync_now();
+    assert_eq!((ui.phase(), ui.has("many-gone")), (&Phase::Stopped(Stopped::Offline), false));
+    cloud.road().status = None;
+    ui.sync_now();
+    assert_eq!(ui.rt.state.syncing.question(), Some(3));
+    ui.click("delete-everywhere");
+    ui.finish_round();
+    assert_eq!((ui.phase(), cloud.text("b.md")), (&Phase::Ready, None));
+}
+
 /// 尋ねている間に離れても、開いているメモは失わない。
 #[test]
 fn leaving_while_asked_about_missing_notes_keeps_the_open_one() {
