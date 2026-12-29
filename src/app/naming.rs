@@ -36,6 +36,22 @@ impl State {
         };
     }
 
+    /// 開いているメモの本文が、ディスクの内容に入れ替わった。`shown` は、直前の画面の `shown_title`。
+    /// 題名が同じなら、直している途中の題名は使う人が書いたものなので、離れたときに名前を合わせる。
+    pub(super) fn rewatch_name(&mut self, shown: Option<&str>) {
+        if !self.naming.follows || self.shown_title().as_deref() != shown {
+            return self.watch_name();
+        }
+        // 入れ替わってキャレットが題名の行から外れても、離れたことに気づけるようにする。
+        self.naming.in_title |= title_in(&self.edit.text) != self.naming.title;
+    }
+
+    /// 画面の題名。空の題名と、題名の行がないことを分ける。
+    pub(super) fn shown_title(&self) -> Option<String> {
+        let text = &self.edit.text;
+        store::heading(text).map(|heading| text[heading.title].to_owned())
+    }
+
     /// Memoris が付けた名前か。ほかで付けた名前と、日付で開く今日のノートは変えない。
     fn is_named_by_title(&self, path: &Path, title: Option<&str>) -> bool {
         let (Some(folder), Some(title)) = (&self.config.folder, title) else { return false };
@@ -56,8 +72,7 @@ impl State {
 
     /// 題名の行を離れていれば、名前を合わせる。`tick` で毎回呼ぶ。名前か本文が変わったかもしれなければ true。
     pub(super) fn left_title(&mut self) -> bool {
-        // 絵文字などの一覧は、閉じると題名に戻る。
-        if self.popup.is_some() || self.is_composing_anywhere() {
+        if self.is_held_in_title() {
             return false;
         }
         // 題名を消して打ち直す途中では、行がなくなることもある。そのときは、メモを離れるまで待つ。
@@ -67,6 +82,16 @@ impl State {
             self.settle_title();
         }
         left
+    }
+
+    /// 絵文字などの一覧は閉じると題名に戻り、変換は確定するまで待つ。
+    fn is_held_in_title(&self) -> bool {
+        self.popup.is_some() || self.is_composing_anywhere()
+    }
+
+    /// 次の `left_title` で、名前を合わせるか。
+    pub(super) fn will_settle_title(&self) -> bool {
+        self.naming.in_title && self.is_in_title() == Some(false) && !self.is_held_in_title()
     }
 
     /// 題名が空なら補い、変わっていればファイルの名前を合わせる。変換を確定してから呼ぶ。

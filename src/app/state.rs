@@ -567,7 +567,10 @@ impl State {
         // 過ぎた時刻は、変換が終わるのを待っている保存。次の入力で起きる。
         let waits = [self.next_save(), rests, spell, self.sync_due()];
         let next = waits.into_iter().flatten().filter(|&t| t > clock).reduce(f64::min);
-        if let Some(next) = next {
+        if self.will_settle_title() {
+            // このフレームの中で本文が入れ替わり、題名の行から外れた。
+            tx.wake_after(Duration::ZERO);
+        } else if let Some(next) = next {
             tx.wake_after(Duration::from_secs_f64(next - clock));
         }
         redraw || blinked != self.caret_blinks() || checked != self.checks_spelling()
@@ -694,11 +697,12 @@ impl State {
         match Document::open(&path) {
             Ok(mut doc) => {
                 doc.conflict_label = self.words().conflict_label;
+                let shown = self.shown_title();
                 self.replace_text(&doc.text);
                 self.doc = Some(doc);
                 self.sync_list();
                 self.is_back();
-                self.watch_name();
+                self.rewatch_name(shown.as_deref());
             }
             Err(OpenError::NotUtf8) => self.notice = Some(Notice::NotUtf8),
             Err(OpenError::Io(_)) => {}
@@ -780,8 +784,9 @@ impl State {
             }
             Ok(SaveOutcome::Conflict { copy }) => {
                 let text = self.doc.as_ref().map(|d| d.text.clone()).unwrap_or_default();
+                let shown = self.shown_title();
                 self.replace_text(&text);
-                self.watch_name();
+                self.rewatch_name(shown.as_deref());
                 self.syncing.saved();
                 // 知らせを見る前に終了しても、一覧から見つけられるようにする。
                 let _ = self.recent.touch(&copy);
