@@ -1,7 +1,7 @@
 //! 同期の間に、画面の保存がどれだけ待たされるか。単体テストと違い、ディスクに届くまで本当に待つ。
 use memoris::store::Document;
 use memoris::sync::fake::FakeServer;
-use memoris::sync::{Hooks, Places, Remote, Upload, sync};
+use memoris::sync::{Hooks, Places, Refused, Remote, Upload, sync};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use std::{fs, thread};
@@ -24,7 +24,8 @@ fn saving_does_not_wait_for_sync() {
     let now = jiff::civil::date(2026, 12, 29).at(12, 0, 0, 0);
     let round = || {
         let hooks = Hooks { stop: &|| false, removing: &|_| {}, renamed: &|_, _| {}, copied: &|_| {} };
-        let report = sync(&places, &Remote::new(server.clone()), "競合", "daily", None, now, &hooks);
+        let remote = Remote::new(server.clone());
+        let report = sync(&places, &remote, &mut Refused::default(), "競合", "daily", None, now, &hooks);
         assert_eq!((report.stopped, report.work_left), (None, false));
     };
     let put = |path: String, body: Vec<u8>| {

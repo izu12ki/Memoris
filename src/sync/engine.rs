@@ -79,6 +79,33 @@ pub struct Report {
     pub work_left: bool,
 }
 
+/// サーバーがいっぱいで断られたファイル。アプリが動いている間だけ覚え、同じものを送り続けないために使う。
+/// 使う人が「今すぐ同期」を押したら、新しいものに替える。
+#[derive(Debug, Default)]
+pub struct Refused {
+    /// パスの `key` と、断られた中身の `hash`。
+    files: BTreeMap<String, String>,
+    /// 最後に聞いた使用量。
+    usage: Option<Usage>,
+}
+
+impl Refused {
+    /// 使用量が前より減っていれば、空きができたかもしれないので、すべて忘れて true。
+    fn follow(&mut self, usage: Option<Usage>) -> bool {
+        let Some(now) = usage else { return false };
+        let before = self.usage.replace(now);
+        let has_dropped = before.is_some_and(|old| now.notes < old.notes || now.images < old.images);
+        if has_dropped {
+            self.files.clear();
+        }
+        has_dropped
+    }
+
+    fn has(&self, file: &Outgoing) -> bool {
+        self.files.get(&file.key) == Some(&file.local.hash)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stopped {
     Offline,
@@ -118,10 +145,12 @@ pub struct Hooks<'a> {
     pub copied: &'a dyn Fn(&Path),
 }
 
-/// 1 回の同期を行う。画面とは別のスレッドで呼ぶ。
+/// 1 回の同期を行う。画面とは別のスレッドで呼ぶ。`refused` は、次の回にも渡す。
+#[expect(clippy::too_many_arguments, reason = "1 回ごとに決まるものは、まとめても意味が増えない")]
 pub fn sync<T: Transport>(
     places: &Places,
     remote: &Remote<T>,
+    refused: &mut Refused,
     conflict_label: &str,
     daily: &str,
     answer: Option<Answer>,
@@ -139,7 +168,7 @@ pub fn sync<T: Transport>(
         return Report { stopped: Some(Stopped::FolderMissing), ..Report::default() };
     };
     let record = known.unwrap_or_else(|| Record::new(String::new(), &places.folder));
-    let mut round = Round::new(places, remote, conflict_label, daily, now, hooks, root, record);
+    let mut round = Round::new(places, remote, refused, conflict_label, daily, now, hooks, root, record);
     let finished = round.run(answer);
     let saved = round.save();
     if finished.is_ok() {
@@ -230,6 +259,7 @@ struct Plan {
 struct Round<'a, T: Transport> {
     places: &'a Places,
     remote: &'a Remote<T>,
+    full: &'a mut Refused,
     conflict_label: &'a str,
     /// デイリーノートのフォルダ。区切りは `/`。
     daily: String,
@@ -266,6 +296,7 @@ impl<'a, T: Transport> Round<'a, T> {
     fn new(
         places: &'a Places,
         remote: &'a Remote<T>,
+        full: &'a mut Refused,
         conflict_label: &'a str,
         daily: &str,
         now: DateTime,
@@ -276,6 +307,7 @@ impl<'a, T: Transport> Round<'a, T> {
         Round {
             places,
             remote,
+            full,
             conflict_label,
             daily: relative(daily),
             now,
@@ -361,7 +393,12 @@ impl<T: Transport> Round<'_, T> {
         let (gone, mut moved): (Vec<_>, Vec<_>) =
             deletions.into_iter().partition(|(key, ..)| lost.contains(key));
         let mut again = self.delete(gone)?;
-        let mut waiting = outgoing;
+        // 前に断られたものは、今断られたのと同じ。それを待つものも、待ったままになる
+        let (refused, mut waiting): (Vec<_>, Vec<_>) =
+            outgoing.into_iter().partition(|file| self.full.has(file));
+        if !refused.is_empty() {
+            self.leave(Stopped::Full);
+        }
         while !waiting.is_empty() {
             let (ready, rest): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|file| {
                 self.live_hash(&file.key) == Some(&file.local.hash) || self.may_replace(&file.key, &kept)
@@ -486,6 +523,16 @@ impl<T: Transport> Round<'_, T> {
         has_usable_name(path, self.places.windows)
     }
 
+    /// 一部だけできなかった。いっぱいなことを先に知らせ、ほかの理由は、残りがあることだけを伝える。
+    fn leave(&mut self, why: Stopped) {
+        if self.unfinished.is_none() {
+            self.unfinished = Some(why);
+        } else if (self.unfinished == Some(Stopped::Full)) != (why == Stopped::Full) {
+            self.unfinished = Some(Stopped::Full);
+            self.work_left = true;
+        }
+    }
+
     /// フォルダを調べる。前の回の「できなかったもの」は、ここで数え直す。
     fn look(&mut self) -> Result<(), Halted> {
         self.scan = scan(&self.places.folder, &self.record).map_err(|_| Some(Stopped::FolderMissing))?;
@@ -585,7 +632,9 @@ impl<T: Transport> Round<'_, T> {
             self.record = Record::new(server, &self.places.folder);
             self.waiting.clear();
             self.is_dirty = true;
+            *self.full = Refused::default();
         }
+        self.full.follow(self.remote.usage());
         // 覚えられないなら、何かを動かす前にやめる
         self.save()
     }
@@ -1283,7 +1332,7 @@ impl<T: Transport> Round<'_, T> {
             | ErrorKind::InvalidInput => drop(self.skipped.insert(path.to_owned(), Skip::BadName)),
             // 書く間に、手元が変わった
             ErrorKind::NotFound | ErrorKind::AlreadyExists => self.work_left = true,
-            _ => drop(self.unfinished.get_or_insert(Stopped::Disk(format!("{path}: {error}")))),
+            _ => self.leave(Stopped::Disk(format!("{path}: {error}"))),
         }
     }
 
@@ -1373,7 +1422,9 @@ impl<T: Transport> Round<'_, T> {
             }
             self.save()?;
             let mut answers = Answers::default();
-            for ((file, hash, before), answer) in sent.into_iter().zip(self.remote.put(uploads)) {
+            let answers_now = self.remote.put(uploads);
+            let has_room = self.full.follow(self.remote.usage());
+            for ((file, hash, before), answer) in sent.into_iter().zip(answers_now) {
                 let Outgoing { key, local, .. } = file;
                 match answer {
                     Ok(row) if !row.deleted && row.hash == hash && super::key(&row.path) == *key => {
@@ -1388,10 +1439,18 @@ impl<T: Transport> Round<'_, T> {
                         if failure.is_refusal() {
                             self.undoubt(key, |doubt| {
                                 doubt.sent.remove(&hash);
-                                doubt.sent.extend(before.map(|before| (hash, before)));
+                                doubt.sent.extend(before.map(|before| (hash.clone(), before)));
                             });
                         }
-                        self.refused(key, &local.path, failure, &mut answers);
+                        if failure == Failure::Full {
+                            self.leave(Stopped::Full);
+                            // 同じまとまりの、ほかのファイルが空きを作ったのなら、次の回に送ってみる
+                            if !has_room {
+                                self.full.files.insert(key.clone(), hash);
+                            }
+                        } else {
+                            self.refused(key, &local.path, failure, &mut answers);
+                        }
                     }
                 }
             }
@@ -1405,7 +1464,7 @@ impl<T: Transport> Round<'_, T> {
         match failure {
             Failure::Offline => {
                 answers.has_doubt = true;
-                self.unfinished.get_or_insert(Stopped::Offline);
+                self.leave(Stopped::Offline);
             }
             Failure::Stale(row) if super::key(&row.path) == key => {
                 self.wait_for(row);
@@ -1561,7 +1620,7 @@ mod tests {
     use super::super::{Method, Offline, Request, Response, start_over};
     use super::*;
     use crate::store::is_writing;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::io::Write as _;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
@@ -1575,6 +1634,8 @@ mod tests {
     struct Device {
         dir: TempDir,
         places: Places,
+        /// アプリを起動し直すと、忘れる。
+        refused: RefCell<Refused>,
     }
 
     impl Device {
@@ -1583,7 +1644,11 @@ mod tests {
             let at = |name: &str| dir.path().join(name);
             fs::create_dir(at("notes")).unwrap();
             let (folder, record, removed) = (at("notes"), at("config/sync.json"), at("config/removed"));
-            Device { places: Places { folder, record, removed, windows: false }, dir }
+            Device {
+                places: Places { folder, record, removed, windows: false },
+                dir,
+                refused: RefCell::default(),
+            }
         }
 
         fn with(files: &[(&str, &str)]) -> Device {
@@ -1623,7 +1688,8 @@ mod tests {
         }
 
         fn run<T: Transport>(&self, transport: T, answer: Option<Answer>) -> Report {
-            sync(&self.places, &Remote::new(transport), "競合", "daily", answer, NOW, &hooks(&|| false))
+            let (remote, mut refused) = (Remote::new(transport), self.refused.borrow_mut());
+            sync(&self.places, &remote, &mut refused, "競合", "daily", answer, NOW, &hooks(&|| false))
         }
 
         /// `stop` が true を返すところか、`Killed` の要求で、記録を保存せずに終わる。終わったら true。
@@ -1639,12 +1705,21 @@ mod tests {
         ) -> bool {
             let stop = || if kill() { std::panic::resume_unwind(Box::new("killed")) } else { false };
             let remote = Remote::new(transport);
-            let run = || sync(&self.places, &remote, "競合", "daily", answer.clone(), NOW, &hooks(&stop));
+            let mut refused = self.refused.take();
+            let run = || {
+                sync(&self.places, &remote, &mut refused, "競合", "daily", answer.clone(), NOW, &hooks(&stop))
+            };
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err()
         }
 
         fn sync(&self, server: &FakeServer) -> Report {
             self.run(server.clone(), None)
+        }
+
+        /// 使う人が「今すぐ同期」を押した。
+        fn sync_now(&self, server: &FakeServer) -> Report {
+            self.refused.take();
+            self.sync(server)
         }
 
         /// 送ってから `minutes` 分が過ぎたことにする。負の数なら、時計が戻ったことにする。
@@ -1661,7 +1736,7 @@ mod tests {
 
         /// すべて済み、飛ばしたものもない。
         fn sync_all(&self, server: &FakeServer) -> Report {
-            let report = self.sync(server);
+            let report = self.sync_now(server);
             assert_eq!((&report.stopped, &report.skipped), (&None, &BTreeMap::new()));
             assert_eq!(self.record().waiting, []);
             report
@@ -2775,6 +2850,7 @@ mod tests {
             a.run(answering(&server, Method::Put, "a.md", status, body), None);
             assert_eq!(a.record().doubts, BTreeMap::new(), "{status}");
         }
+        a.refused.take();
         // 約束にない答えでは、分からない
         a.run(answering(&server, Method::Put, "a.md", 500, ""), None);
         assert_eq!(a.record().doubts.len(), 1);
@@ -2975,7 +3051,16 @@ mod tests {
             let (record, removed) = (config.join("sync.json"), config.join("removed"));
             let places = Places { folder: folder.clone(), record, removed, windows: false };
             let remote = Remote::new(server.clone());
-            let report = sync(&places, &remote, "競合", "daily", None, NOW, &hooks(&|| false));
+            let report = sync(
+                &places,
+                &remote,
+                &mut Refused::default(),
+                "競合",
+                "daily",
+                None,
+                NOW,
+                &hooks(&|| false),
+            );
             assert_eq!(report.stopped, Some(Stopped::SettingsInside), "{config:?}");
         }
         assert_eq!((server.rows().len(), device.files()), (0, map(&[("a.md", "a")])));
@@ -2990,7 +3075,16 @@ mod tests {
         assert!(!a.places.folder.exists());
 
         let places = Places { folder: moved, ..a.places };
-        let report = sync(&places, &Remote::new(NeverSends), "競合", "daily", None, NOW, &hooks(&|| false));
+        let report = sync(
+            &places,
+            &Remote::new(NeverSends),
+            &mut Refused::default(),
+            "競合",
+            "daily",
+            None,
+            NOW,
+            &hooks(&|| false),
+        );
         assert_eq!(report.stopped, Some(Stopped::FolderChanged));
         assert_eq!(last_seq(&server), 1);
     }
@@ -3182,7 +3276,9 @@ mod tests {
         let report = b.run(full("b.md"), None);
         assert_eq!(report.stopped, Some(Stopped::Full));
         assert_eq!((b.read("a.md"), b.read("p.png")), (Some("two".into()), Some("p".into())));
+        assert_eq!(server.body("c.md"), Some("c".into()));
         // 画像だけがいっぱいでも、メモは送る
+        b.refused.take();
         b.write("q.png", "q");
         assert_eq!(b.run(full("q.png"), None).stopped, Some(Stopped::Full));
         assert_eq!(server.body("b.md"), Some(b"from b".to_vec()));
@@ -3517,8 +3613,16 @@ mod tests {
                 count.get() > limit
             };
             let seq = last_seq(&server);
-            let report =
-                sync(&b.places, &Remote::new(server.clone()), "競合", "daily", None, NOW, &hooks(&stop));
+            let report = sync(
+                &b.places,
+                &Remote::new(server.clone()),
+                &mut Refused::default(),
+                "競合",
+                "daily",
+                None,
+                NOW,
+                &hooks(&stop),
+            );
             assert_eq!(report.stopped, None);
             if limit == 0 {
                 assert_eq!(last_seq(&server), seq);
@@ -3576,7 +3680,8 @@ mod tests {
         // やめるように言われた
         a.write("a.md", "2");
         let remote = Remote::new(server.clone());
-        let report = sync(&a.places, &remote, "競合", "daily", None, NOW, &hooks(&|| true));
+        let report =
+            sync(&a.places, &remote, &mut Refused::default(), "競合", "daily", None, NOW, &hooks(&|| true));
         assert_eq!((report.stopped, report.work_left), (None, true));
         assert!(!a.sync(&server).work_left);
 
@@ -3749,6 +3854,93 @@ mod tests {
                 "Put /v1/files/c.png"
             ]
         );
+    }
+
+    /// 送った要求を `log` に入れる。
+    fn logging(server: &FakeServer, method: Method, log: &Arc<Mutex<Vec<String>>>) -> impl Transport {
+        let seen = log.clone();
+        let before = move |request: &Request| {
+            if request.method == method {
+                seen.lock().unwrap().push(request.target.replace("/v1/files/", ""));
+            }
+            None
+        };
+        Meddler { server: server.clone(), before }
+    }
+
+    /// いっぱいで断られても、入るものは送る。断られたものは、中身か使用量か、使う人が変えるまで、送り直さない。
+    #[test]
+    fn what_a_full_server_refused_is_not_sent_again_and_again() {
+        let (server, a, _) = pair(&[("a.md", "0123456789"), ("b.md", "b")]);
+        server.leave_room(Some(3));
+        // 1 つ目のまとまりは、すべて入らない
+        let large: Vec<_> = (0..GROUP_FILES).map(|n| format!("large{n}.md")).collect();
+        large.iter().for_each(|path| a.write(path, &format!("a large note {path}")));
+        a.write("z.md", "z");
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sent = || {
+            let report = a.run(logging(&server, Method::Put, &log), None);
+            assert_eq!(report.stopped, Some(Stopped::Full));
+            std::mem::take(&mut *log.lock().unwrap())
+        };
+        assert_eq!(sent().len(), large.len() + 1);
+        assert_eq!(server.body("z.md"), Some("z".into()));
+        for _ in 0..2 {
+            assert_eq!(sent(), [""; 0]);
+        }
+        // 中身を変えたものだけ、また送ってみる
+        a.write("large0.md", "another large note");
+        assert_eq!(sent(), ["large0.md"]);
+        // 使用量が増えても送らない。減れば、次の回に、すべて送ってみる
+        a.write("b.md", "bb");
+        assert_eq!(sent(), ["b.md"]);
+        a.write("a.md", "");
+        assert_eq!(sent(), ["a.md"]);
+        assert_eq!(sent().len(), large.len());
+        assert_eq!(sent(), [""; 0]);
+        assert_eq!(a.read("large0.md"), Some("another large note".into()));
+        // 使う人が頼めば、送ってみる
+        a.refused.take();
+        assert_eq!(sent().len(), large.len());
+        server.leave_room(None);
+        a.sync_all(&server);
+        assert_eq!(live(&server), a.files());
+    }
+
+    /// 答えのないものもあれば、いっぱいなだけではなく、まだ送るものがある。
+    #[test]
+    fn a_full_server_does_not_hide_that_work_is_left() {
+        for fails in [false, true] {
+            let (server, a, _) = pair(&[("c.md", "c")]);
+            server.leave_room(Some(3));
+            for path in ["a.md", "y.md"] {
+                a.write(path, "a large note");
+            }
+            a.write("b.md", "b");
+            let other = server.clone();
+            let fail = move || other.fail_next(usize::from(fails));
+            let report = a.run(just_before(&server, Method::Put, "b.md", fail), None);
+            assert_eq!((report.stopped, report.work_left), (Some(Stopped::Full), fails));
+        }
+    }
+
+    /// 断られたものがあっても、中身が届いた移動は終える。届いていないものの前の名前は、残す。
+    #[test]
+    fn moves_that_arrived_are_finished_on_a_full_server() {
+        let (server, a, b) = pair(&[("small.md", "s"), ("large.md", OLD_TEXT), ("c.md", "c")]);
+        server.leave_room(Some(3));
+        fs::rename(a.at("small.md"), a.at("moved small.md")).unwrap();
+        fs::rename(a.at("large.md"), a.at("moved large.md")).unwrap();
+        for _ in 0..2 {
+            assert_eq!(a.sync(&server).stopped, Some(Stopped::Full));
+            let want = [("moved small.md", "s"), ("large.md", OLD_TEXT), ("c.md", "c")];
+            assert_eq!(live(&server), map(&want));
+        }
+        a.sync_now(&server);
+        server.leave_room(None);
+        a.sync_all(&server);
+        b.sync_all(&server);
+        assert_eq!((live(&server), b.files()), (a.files(), a.files()));
     }
 
     /// 移したファイルを新しい名前で送れなければ、ほかの端末には、前の名前のまま残す。
@@ -4877,8 +5069,11 @@ mod tests {
                     is_over
                 };
                 let remote = Remote::new(transport);
+                // 途中で終われば、断られたことも忘れる
+                let mut refused = device.refused.take();
                 let run = || {
-                    sync(&device.places, &remote, "競合", "daily", answer.clone(), clock.get(), &hooks(&stop))
+                    let (answer, now) = (answer.clone(), clock.get());
+                    sync(&device.places, &remote, &mut refused, "競合", "daily", answer, now, &hooks(&stop))
                 };
                 if seed >= GAPS && odds > 0 {
                     let (person, folder) = (person_for_gap.clone(), device.places.folder.clone());
@@ -4906,6 +5101,7 @@ mod tests {
                     },
                 };
                 log(format!("  → {report:?}"));
+                device.refused.replace(refused);
                 match report.stopped.clone() {
                     Some(Stopped::ManyGone(_)) => {
                         let gone = report.gone.clone();
@@ -4963,6 +5159,11 @@ mod tests {
                 }
             }
         };
+        // 空きができたと知って、どの端末でも「今すぐ同期」を押す
+        let make_room = || {
+            server.leave_room(None);
+            devices.iter().for_each(|device| drop(device.refused.take()));
+        };
         for _ in 0..60 {
             if roll(8) == 0 {
                 log("途中にあった要求が届く".into());
@@ -5013,7 +5214,7 @@ mod tests {
                     person.written += 1;
                     format!("<{}>", person.written)
                 };
-                server.leave_room(None);
+                make_room();
                 sync_one(other, 0, usize::MAX, false);
                 let copies = 1 + roll(8);
                 for n in 0..24 {
@@ -5088,7 +5289,7 @@ mod tests {
                 }
             }
         }
-        server.leave_room(None);
+        make_room();
         server.deliver_late();
         let mut seq = 0;
         for round in 0..3 {
@@ -5220,7 +5421,9 @@ mod tests {
         let (remote, never) = (Remote::new(FakeServer::default()), || false);
         let (hooks, root) = (hooks(&never), fs::metadata(&device.places.folder).unwrap());
         let record = Record::new(String::new(), &device.places.folder);
-        let mut round = Round::new(&device.places, &remote, "競合", "daily", NOW, &hooks, root, record);
+        let mut full = Refused::default();
+        let mut round =
+            Round::new(&device.places, &remote, &mut full, "競合", "daily", NOW, &hooks, root, record);
         assert!(round.look().is_ok());
         for (path, trusts) in [("new.png", false), ("old.png", true)] {
             let Ok(Some(mut seen)) = round.read_unchanged(&round.scan.files[path]) else { panic!("{path}") };
@@ -5282,7 +5485,16 @@ mod tests {
             told.lock().unwrap().push((file.to_owned(), file.exists(), is_locked));
         };
         let hooks = Hooks { removing: &removing, ..hooks(&|| false) };
-        let report = sync(&b.places, &Remote::new(server), "競合", "daily", None, NOW, &hooks);
+        let report = sync(
+            &b.places,
+            &Remote::new(server),
+            &mut Refused::default(),
+            "競合",
+            "daily",
+            None,
+            NOW,
+            &hooks,
+        );
         assert_eq!(*told.lock().unwrap(), [(b.at("a.md"), true, true)]);
         assert_eq!(report.removed, [b.at("a.md")]);
         assert!(!b.at("a.md").exists());
@@ -5298,7 +5510,16 @@ mod tests {
         let told = Mutex::new(Vec::new());
         let renamed = |old: &Path, new: &Path| told.lock().unwrap().push((old.to_owned(), new.to_owned()));
         let hooks = Hooks { renamed: &renamed, ..hooks(&|| false) };
-        let report = sync(&b.places, &Remote::new(server), "競合", "daily", None, NOW, &hooks);
+        let report = sync(
+            &b.places,
+            &Remote::new(server),
+            &mut Refused::default(),
+            "競合",
+            "daily",
+            None,
+            NOW,
+            &hooks,
+        );
         assert_eq!(*told.lock().unwrap(), [(b.at("a.md"), b.at("A.md"))]);
         assert_eq!(b.files(), map(&[("A.md", "a"), ("b.md", "b2")]));
         assert!(report.written.contains(&b.at("b.md")), "{:?}", report.written);

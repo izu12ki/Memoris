@@ -18,7 +18,7 @@ pub use account::{
 pub use curl::{Cancel, Curl, MIN_CURL};
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
 pub(crate) use engine::stopped;
-pub use engine::{Answer, Hooks, Places, Report, Skip, Stopped, sync};
+pub use engine::{Answer, Hooks, Places, Refused, Report, Skip, Stopped, sync};
 pub(crate) use files::is_inside;
 #[cfg(test)]
 pub(crate) use files::{KEEP_REMOVED_DAYS, REMOVED_MARK};

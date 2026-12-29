@@ -3809,6 +3809,62 @@ fn a_daily_limit_waits_for_midnight() {
     assert_eq!((cloud.rounds(), ui.phase()), (rounds + 1, &Phase::Ready));
 }
 
+/// いっぱいのサーバーに、同じ大きなメモを毎分送り続けない。その間も、入るものは送る。
+#[test]
+fn a_full_server_is_asked_again_only_by_the_person() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    fs::write(ui.notes().join("large.md"), "a large note").unwrap();
+    fs::write(ui.notes().join("bad\\name.md"), "").unwrap();
+    cloud.server.leave_room(Some(3));
+    ui.sync_now();
+    assert_eq!(ui.phase(), &Phase::Stopped(Stopped::Full));
+    #[cfg(unix)]
+    assert_eq!(ui.rt.state.syncing.skipped.len(), 1, "いっぱいでも、同期していないファイルが分かる");
+    // 状態と変更を聞くだけ
+    let requests = cloud.road().requests;
+    ui.wait(60.5);
+    ui.finish_round();
+    assert_eq!((cloud.road().requests, ui.phase()), (requests + 2, &Phase::Stopped(Stopped::Full)));
+    ui.typed("b");
+    ui.wait(4.0);
+    ui.finish_round();
+    assert_eq!(cloud.text("t.md").as_deref(), Some("ab"));
+    // 空きができたことは、使う人が知っている
+    cloud.server.leave_room(None);
+    ui.wait(60.5);
+    ui.finish_round();
+    assert_eq!(cloud.text("large.md"), None);
+    ui.sync_now();
+    assert_eq!((ui.phase(), cloud.text("large.md").is_some()), (&Phase::Ready, true));
+}
+
+/// 大きなメモが 1 つ入らないだけなら、終了するときに、書いたばかりの文章は送る。送るものがなければ、待たない。
+#[test]
+fn quitting_sends_what_fits_on_a_full_server() {
+    for writes in [true, false] {
+        let cloud = Cloud::new();
+        let mut ui = Ui::synced("a", &cloud);
+        fs::write(ui.notes().join("large.md"), "a large note").unwrap();
+        cloud.server.leave_room(Some(3));
+        ui.typed("b");
+        ui.wait(4.0);
+        ui.finish_round();
+        assert_eq!(ui.phase(), &Phase::Stopped(Stopped::Full));
+        let rounds = cloud.rounds();
+        if writes {
+            ui.typed("c");
+        }
+        ui.rt.request_quit(rune::QuitReason::User);
+        wait_for("終了", || {
+            ui.rt.frame(0.0);
+            ui.rt.quit_cleanup_status() == rune::QuitCleanupStatus::Completed
+        });
+        assert_eq!(cloud.rounds(), rounds + usize::from(writes));
+        assert_eq!(cloud.text("t.md").as_deref(), Some(if writes { "abc" } else { "ab" }));
+    }
+}
+
 #[test]
 fn a_refused_key_waits_for_the_person() {
     let cloud = Cloud::new();
