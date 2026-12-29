@@ -69,5 +69,8 @@ jobs:
           npx wrangler dev --local --port 8787 --var "MEMORIS_KEY:$MEMORIS_SYNC_KEY" > wrangler.log 2>&1 &
           worker=$!
           trap 'kill "$worker"; tail -n 40 wrangler.log' EXIT
-          curl --silent --output /dev/null --retry 60 --retry-delay 1 --retry-connrefused "$MEMORIS_SYNC_URL"
-          cargo test --locked --lib -- --ignored speaks_to_a_real_worker
+          curl --silent --output /dev/null --retry 60 --retry-delay 1 --retry-connrefused --max-time 5 "$MEMORIS_SYNC_URL"
+          # 名前が変わって 1 つも動かなくても、cargo は成功するので、動いた数も見る
+          set -o pipefail
+          cargo test --locked --lib -- --ignored speaks_to_a_real_worker | tee test.log
+          grep --quiet ' 1 passed' test.log

@@ -3922,6 +3922,8 @@ fn an_edit_from_another_device_arrives_in_the_open_note() {
     ui.rt.update(|s, _| s.sync_now());
     ui.poll();
     ui.composing("へん");
+    // 始まる前は、もう終わったように見える
+    wait_for("要求", || cloud.road().is_waiting);
     cloud.open();
     wait_for("同期の終わり", || cloud.is_idle());
     assert_eq!(ui.on_disk(), "次");
