@@ -158,7 +158,7 @@ pub struct Syncing {
     timing: Timing,
     /// 前の `tick` の後に、保存した。
     saved: bool,
-    /// 次の 1 回にだけ使う。
+    /// 次の 1 回にだけ使う。その回が調べ終える前に止まれば、その次に使う。
     answer: Option<Answer>,
     fates: Fates,
     /// 今の回か、つなぐことを始める前の様子。
@@ -635,7 +635,7 @@ struct Round {
 }
 
 enum Reply {
-    Synced(Account, Report),
+    Synced(Account, Box<Report>),
     NoKey(KeyProblem),
     Prepared(Handing, Result<String, KeyProblem>),
     Connected(Account),
@@ -725,7 +725,7 @@ impl Worker {
         };
         let report =
             sync::sync(&places, &remote, round.conflict_label, &round.daily, round.answer, now(), &hooks);
-        Ok(Reply::Synced(account, report))
+        Ok(Reply::Synced(account, Box::new(report)))
     }
 
     /// サーバーに確かめてから覚える。途中でできなければ、前の接続に戻す。
@@ -839,7 +839,7 @@ impl State {
         self.syncing.order(&self.config_dir, Job::Forget);
     }
 
-    /// `ManyGone` への答え。次の 1 回にだけ効く。
+    /// `ManyGone` への答え。次に、何がなくなったかを調べ終えた 1 回にだけ効く。
     pub fn answer_many_gone(&mut self, answer: Answer) {
         if let Answer::DeleteEverywhere(keys) = &answer {
             self.let_go_of(keys);
@@ -944,7 +944,7 @@ impl State {
         match reply {
             Reply::Synced(account, report) => {
                 self.syncing.account = Some(account);
-                self.take_report(report);
+                self.take_report(*report);
             }
             Reply::NoKey(problem) => {
                 self.syncing.phase = Phase::NoKey(problem);
@@ -1100,10 +1100,12 @@ impl State {
 
     fn take_report(&mut self, report: Report) {
         let time = (self.syncing.outside.time)();
-        let Syncing { usage, last, skipped, gone, timing, .. } = &mut self.syncing;
+        let Syncing { usage, last, skipped, gone, timing, answer, .. } = &mut self.syncing;
         timing.finished(report.stopped.as_ref(), report.work_left, self.clock, time);
         *usage = report.usage.or(*usage);
         *gone = report.gone;
+        // つながらずに使わなかった答えは、次の回に使う
+        *answer = answer.take().or(report.answer);
         if report.stopped.is_none() {
             (*last, *skipped) = (Some(now()), report.skipped);
         }
