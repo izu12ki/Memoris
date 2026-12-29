@@ -1,6 +1,6 @@
 //! OS に入っている curl での通信。通信の仕組みを常駐させない。
 //! 鍵は curl の標準入力だけに渡し、引数、環境変数、ファイルには書かない。
-use super::{Method, Offline, Request, Response, Transport};
+use super::{CurlProblem, Method, Offline, Request, Response, Transport};
 use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::BuildHasher as _;
@@ -13,6 +13,9 @@ use std::time::Duration;
 /// 1 回の curl で送る数と、中身の合計。
 const MAX_REQUESTS: usize = 32;
 const MAX_BYTES: usize = 32_000_000;
+
+/// 使える、いちばん古い curl。`%{exitcode}` がこの版からある。
+pub const MIN_CURL: (u32, u32) = (7, 75);
 
 /// 答えの大きさの上限。いちばん大きい画像（25,000,000 バイト）より少し大きい。
 const MAX_ANSWER: u32 = 26_000_000;
@@ -92,21 +95,25 @@ impl Curl {
         Curl { cancel, ..self }
     }
 
-    fn command(&self, folder: &Path) -> Command {
+    fn bare_command(&self) -> Command {
         let mut curl = Command::new(&self.program);
         // --disable は、最初にあるときだけ .curlrc を読まない
-        curl.args(["--disable", "--silent", "--parallel", "--parallel-max", "6", "--config", "-"])
-            // 設定にはファイル名だけを書く
-            .current_dir(folder)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        curl.arg("--disable").stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt as _;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             curl.creation_flags(CREATE_NO_WINDOW);
         }
+        curl
+    }
+
+    fn command(&self, folder: &Path) -> Command {
+        let mut curl = self.bare_command();
+        curl.args(["--silent", "--parallel", "--parallel-max", "6", "--config", "-"])
+            // 設定にはファイル名だけを書く
+            .current_dir(folder)
+            .stdin(Stdio::piped());
         curl
     }
 
@@ -204,6 +211,25 @@ impl Transport for Curl {
     fn send(&self, requests: &[Request]) -> Vec<Result<Response, Offline>> {
         batches(requests).into_iter().flat_map(|batch| self.send_batch(batch)).collect()
     }
+
+    fn curl_problem(&self) -> Option<CurlProblem> {
+        if self.cancel.is_cancelled() {
+            return None;
+        }
+        match self.bare_command().arg("--version").stdin(Stdio::null()).output() {
+            Ok(done) => {
+                let found = version(&String::from_utf8_lossy(&done.stdout));
+                found.is_some_and(|found| found < MIN_CURL).then_some(CurlProblem::TooOld)
+            }
+            Err(e) => (e.kind() == io::ErrorKind::NotFound).then_some(CurlProblem::Missing),
+        }
+    }
+}
+
+/// `curl --version` の 1 行目「curl 8.5.0 (…」にある版。
+fn version(shown: &str) -> Option<(u32, u32)> {
+    let mut numbers = shown.strip_prefix("curl ")?.split(['.', ' ']).map(str::parse);
+    Some((numbers.next()?.ok()?, numbers.next()?.ok()?))
 }
 
 /// 送る中身と答えを置く、本人だけが読めるフォルダ。使い終わると消える。
@@ -307,8 +333,8 @@ fn headers(head: &str) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::Remote;
     use super::super::fake::PAGE_ROWS;
+    use super::super::{Remote, Stopped};
     use super::*;
     use std::io::{BufRead as _, BufReader};
     use std::net::{TcpListener, TcpStream};
@@ -720,6 +746,32 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_curl_is_told_from_being_offline() {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (mut curl, temp) = curl(&format!("http://127.0.0.1:{port}"), KEY);
+        let stopped = |curl: Curl| Remote::new(curl).explain(Stopped::Offline);
+        assert_eq!(curl.curl_problem(), None);
+        curl.program = "memoris-no-such-curl".into();
+        assert_eq!(curl.curl_problem(), Some(CurlProblem::Missing));
+        // 作業用のフォルダを作れないのは、curl のせいではない
+        let no_folder = Curl { program: "curl".into(), temp: temp.path().join("missing"), ..curl };
+        assert_eq!(stopped(no_folder), Stopped::Offline);
+    }
+
+    #[test]
+    fn reads_the_version_of_curl() {
+        for (shown, want) in [
+            ("curl 7.74.0 (x86_64-pc-linux-gnu) libcurl/7.88.1 OpenSSL/3\nRelease-Date: 2020", Some((7, 74))),
+            ("curl 7.9 (x86)", Some((7, 9))),
+            ("curl 8.5.0-DEV (aarch64)", Some((8, 5))),
+            ("curl: option --version: is unknown", None),
+            ("", None),
+        ] {
+            assert_eq!(version(shown), want, "{shown}");
+        }
+    }
+
+    #[test]
     fn is_offline_without_a_server_or_curl() {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         let (mut curl, temp) = curl(&format!("http://127.0.0.1:{port}"), KEY);
@@ -784,6 +836,28 @@ mod tests {
             let curl = Curl { program: script(&dir, text), ..curl };
             assert_eq!(bodies(curl.send(&["/0", "/1", "/2"].map(get))), [None, Some(b"two".to_vec()), None]);
             assert!(is_empty(&temp));
+        }
+
+        /// 版は、つながらなかった後にだけ調べる。
+        #[test]
+        fn an_old_curl_is_told_from_being_offline() {
+            for (shown, want) in [("7.74.0", Some(CurlProblem::TooOld)), ("7.75.0", None), ("10.0.0", None)] {
+                let dir = tempfile::tempdir().unwrap();
+                let calls = dir.path().join("calls");
+                let text = format!(
+                    "echo \"$*\" >> '{}'\ncase \"$*\" in *--version) echo 'curl {shown} (x)'; exit;; esac\n\
+                    cat > /dev/null; exit 2",
+                    calls.display()
+                );
+                let (curl, _temp) = curl("https://example.com", KEY);
+                let curl = Curl { program: script(&dir, &text), ..curl };
+                assert_eq!(bodies(curl.send(&[get("/")])), [None]);
+                let count = || fs::read_to_string(&calls).unwrap().matches("--version").count();
+                assert_eq!((count(), curl.curl_problem(), count()), (0, want, 1), "{shown}");
+                // やめたのなら、もう何も起動しない
+                curl.cancel.cancel();
+                assert_eq!((curl.curl_problem(), count()), (None, 1));
+            }
         }
 
         #[test]

@@ -4,7 +4,8 @@ use memoris::app::{self, Notice, Staged, State, Status};
 use memoris::store::{Config, Scheme};
 use memoris::sync::fake::FakeServer;
 use memoris::sync::{
-    Account, Answer, Cancel, Method, Offline, Remote, Request, Response, Stopped, Transport, Upload,
+    Account, Answer, Cancel, CurlProblem, Method, Offline, Remote, Request, Response, Stopped, Transport,
+    Upload,
 };
 use rune::{App, AppSpec, ClipboardContent, Env, Ime, Key, KeyEvent, Mods, Runtime};
 use std::path::{Path, PathBuf};
@@ -3351,6 +3352,8 @@ struct Road {
     is_deadly: bool,
     /// サーバーの代わりに、いつもこの状態で答える。
     status: Option<u16>,
+    /// つながらなかったときに、curl を調べると分かること。
+    curl: Option<CurlProblem>,
     /// 通信を始めた回数。同期の 1 回と、つなぐときの 1 回ごとに増える。
     rounds: usize,
     /// 通信を終えた回数。
@@ -3407,6 +3410,10 @@ impl Transport for Line {
         };
         requests.iter().map(one).collect()
     }
+
+    fn curl_problem(&self) -> Option<CurlProblem> {
+        self.0.road().curl
+    }
 }
 
 impl Keys for Cloud {
@@ -3437,6 +3444,7 @@ impl Cloud {
             shut: None,
             is_waiting: false,
             is_deaf: false,
+            curl: None,
             is_deadly: false,
             status: None,
             rounds: 0,
@@ -3706,6 +3714,40 @@ fn text_saved_on_leaving_the_window_is_sent_from_the_background() {
     assert_eq!(cloud.text("t.md").as_deref(), Some("ab"));
     ui.wait(500.0);
     assert_eq!((cloud.rounds(), ui.rt.next_wake()), (3, None));
+}
+
+/// curl がないか古いなら、そう出す。直れば、つながらなかったときと同じように、自分で続ける。
+#[test]
+fn a_missing_or_old_curl_is_named_and_tried_again() {
+    for (why, short, want) in [
+        (CurlProblem::Missing, "curl がありません", "curl 7.75 以降をインストール"),
+        (CurlProblem::TooOld, "curl が古すぎます", "7.75 以降に更新"),
+    ] {
+        let cloud = Cloud::new();
+        // 初めてつなぐとき。理由は欄の下に出す
+        (cloud.road().status, cloud.road().curl) = (Some(0), Some(why));
+        let mut ui = Ui::unconnected("a", &cloud);
+        open_sync_page(&mut ui);
+        ui.rt.update(|s, _| s.connect(account('a')));
+        ui.finish_round();
+        assert!(has_in_settings(&mut ui, "sync-failure"));
+        let shown = settings_text(&mut ui);
+        assert!(shown.contains(want), "{shown}");
+
+        cloud.road().status = None;
+        let mut ui = Ui::synced("a", &cloud);
+        cloud.road().status = Some(0);
+        ui.sync_now();
+        assert_eq!(ui.phase(), &Phase::Stopped(Stopped::Curl(why)));
+        assert!(ui.shown().contains(short), "{}", ui.shown());
+        let rounds = cloud.rounds();
+        ui.wait(4.5);
+        assert_eq!(cloud.rounds(), rounds);
+        cloud.road().status = None;
+        ui.wait(0.55);
+        ui.finish_round();
+        assert_eq!((cloud.rounds(), ui.phase()), (rounds + 1, &Phase::Ready));
+    }
 }
 
 #[test]
@@ -5220,6 +5262,8 @@ fn every_way_to_stop_has_words() {
     let stops = || {
         [
             Stopped::Offline,
+            Stopped::Curl(CurlProblem::Missing),
+            Stopped::Curl(CurlProblem::TooOld),
             Stopped::Unauthorized,
             Stopped::Misconfigured,
             Stopped::DailyLimit,

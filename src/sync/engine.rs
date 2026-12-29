@@ -7,8 +7,8 @@ use super::files::{
 use super::remote::is_safe;
 use super::scan::{is_gone, is_same_folder};
 use super::{
-    Action, Change, Doubt, Entry, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record, Remote, Row,
-    Scan, Sending, Transport, Upload, Usage, decide, has_usable_name, key, scan, too_many,
+    Action, Change, CurlProblem, Doubt, Entry, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record,
+    Remote, Row, Scan, Sending, Transport, Upload, Usage, decide, has_usable_name, key, scan, too_many,
 };
 use crate::store::{Replacement, Stamp, conflict_path, daily_start, wait_for_disk, writing_after_others};
 use jiff::ToSpan as _;
@@ -77,6 +77,8 @@ pub struct Report {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stopped {
     Offline,
+    /// この端末の curl では、つなげない。
+    Curl(CurlProblem),
     Unauthorized,
     Misconfigured,
     DailyLimit,
@@ -140,11 +142,13 @@ pub fn sync<T: Transport>(
     let unusable = round.waiting.values().filter(|row| !row.deleted && !round.is_usable(&row.path));
     let skipped =
         unusable.map(|row| (row.path.clone(), Skip::BadName)).chain(round.skipped.clone()).collect();
+    let work_left = round.work_left || finished == Err(None);
+    let stopped = finished.err().flatten().or(round.unfinished).or(saved.err().flatten());
     Report {
         usage: remote.usage(),
         skipped,
-        work_left: round.work_left || finished == Err(None),
-        stopped: finished.err().flatten().or(round.unfinished).or(saved.err().flatten()),
+        work_left,
+        stopped: stopped.map(|why| remote.explain(why)),
         ..round.report
     }
 }

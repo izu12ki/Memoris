@@ -1,6 +1,6 @@
 //! サーバーへの頼みごとと、その答えの読み取り。
 //! 答えは信用しない。届いた行のパスは `row` で確かめ、使えないものは外へ出さない。
-use super::{Method, Offline, Request, Response, Transport};
+use super::{Method, Offline, Request, Response, Stopped, Transport};
 use crate::store::IMAGE_EXTENSIONS;
 use rune_json::Value;
 use rune_sha::{hex_lower, sha256};
@@ -156,6 +156,14 @@ impl<T: Transport> Remote<T> {
     /// 最後に聞いた使用量。
     pub fn usage(&self) -> Option<Usage> {
         self.usage.get()
+    }
+
+    /// つながらずに止まったのなら、curl のせいかを調べて、理由を詳しくする。
+    pub fn explain(&self, stopped: Stopped) -> Stopped {
+        match stopped {
+            Stopped::Offline => self.transport.curl_problem().map_or(Stopped::Offline, Stopped::Curl),
+            other => other,
+        }
     }
 
     fn ask(&self, target: String) -> Result<Response, Failure> {
