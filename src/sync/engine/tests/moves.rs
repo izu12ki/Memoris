@@ -1,0 +1,559 @@
+//! 題名を直したメモを、ほかの端末でも同じメモとして扱うこと。
+use super::*;
+use crate::sync::{Doubt, moved_text};
+
+const OLD: &str = "無題 1.md";
+const NEW: &str = "買い物.md";
+const FIRST: &str = "# 無題 1";
+const TEXT: &str = "# 買い物";
+const MARK: &str = "Memoris moved this note";
+
+/// 印の文が、フォルダにも `removed` にもない。
+fn has_no_mark(device: &Device) {
+    for (path, text) in device.files().into_iter().chain(device.removed()) {
+        assert!(!text.contains(MARK), "{path}: {text}");
+    }
+}
+
+/// 何も残っていないところまで進み、どちらの端末にも `files` だけがある。
+fn settled(server: &FakeServer, devices: [&Device; 2], files: &[(&str, &str)]) {
+    for _ in 0..2 {
+        devices.iter().for_each(|device| drop(device.sync_all(server)));
+    }
+    for device in devices {
+        assert_eq!(device.files(), map(files));
+        assert_eq!((device.moves(), device.record().doubts), (Moves::default(), BTreeMap::new()));
+        has_no_mark(device);
+    }
+    assert_eq!(live(server), map(files));
+}
+
+/// 受け取る前に、本文も変わっていた。
+#[test]
+fn a_new_title_moves_the_file_on_the_other_device() {
+    let (server, a, b) = pair(&[(OLD, FIRST)]);
+    a.retitle(OLD, NEW, TEXT);
+    a.sync_all(&server);
+    a.write(NEW, "# 買い物\n卵");
+    a.sync_all(&server);
+    let renamed = b.sync_watching(&server);
+    assert_eq!(renamed, [(b.at(OLD), b.at(NEW))]);
+    assert_eq!(b.files(), map(&[(NEW, "# 買い物\n卵")]));
+    assert_eq!((b.removed(), live(&server)), (map(&[]), b.files()));
+    assert_eq!(a.moves(), Moves::default());
+}
+
+#[test]
+fn a_chain_of_titles_is_followed_to_the_end() {
+    let (server, a, b) = pair(&[("a.md", "# a"), ("other.md", "other")]);
+    a.retitle("a.md", "b.md", "# b");
+    a.sync_all(&server);
+    a.retitle("b.md", "c.md", "# c");
+    a.sync_all(&server);
+    assert_eq!(b.sync_watching(&server), [(b.at("a.md"), b.at("c.md"))]);
+    assert_eq!((b.files(), b.removed()), (map(&[("c.md", "# c"), ("other.md", "other")]), map(&[])));
+
+    a.retitle("c.md", "d.md", "# d");
+    a.sync_all(&server);
+    a.retitle("d.md", "c.md", "# c, again");
+    a.sync_all(&server);
+    assert_eq!(b.sync_watching(&server), []);
+    assert_eq!((b.files(), b.removed()), (map(&[("c.md", "# c, again"), ("other.md", "other")]), map(&[])));
+}
+
+#[test]
+fn retitling_everything_offline_does_not_ask() {
+    for count in [2, 12] {
+        let files: Vec<_> = (0..count).map(|n| (format!("{n}.md"), format!("text {n}"))).collect();
+        let files: Vec<_> = files.iter().map(|(path, text)| (&**path, &**text)).collect();
+        let (server, a, b) = pair(&files);
+        for (path, text) in &files {
+            a.retitle(path, &format!("title {path}"), &format!("new {text}"));
+        }
+        let report = a.sync(&server);
+        assert_eq!((report.stopped, report.gone), (None, BTreeSet::new()));
+        assert_eq!(b.sync_watching(&server).len(), count);
+        assert_eq!((b.files(), live(&server), b.removed()), (a.files(), a.files(), map(&[])));
+        assert_eq!(b.files().len(), count);
+    }
+}
+
+/// 移したものは尋ねる件数に入れず、「戻す」と答えても、前の名前を戻さない。
+#[test]
+fn deleted_notes_are_asked_about_without_the_retitled_one() {
+    let names: Vec<_> = (0..10).map(|n| format!("{n}.md")).collect();
+    let mut files: Vec<_> = names.iter().map(|path| (&**path, "text")).collect();
+    files.push((OLD, FIRST));
+    let (server, a, b) = pair(&files);
+    a.retitle(OLD, NEW, TEXT);
+    names.iter().for_each(|path| a.delete(path));
+    let report = a.run(only_looks(&server), None);
+    assert_eq!(report.gone, names.iter().cloned().collect());
+    assert_eq!(a.run(server.clone(), Some(Answer::RestoreFromServer)).stopped, None);
+    *files.last_mut().unwrap() = (NEW, TEXT);
+    settled(&server, [&a, &b], &files);
+}
+
+#[test]
+fn the_old_name_stays_until_the_new_one_arrives() {
+    let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+    let before = map(&[(OLD, FIRST), ("other.md", "other")]);
+    server.leave_room(Some(0));
+    a.retitle(OLD, NEW, "# 買い物\n長くなった文章");
+    // 空いた名前を、別の短いメモが使っても、前の文章の上に書かない
+    for reuses in [false, true] {
+        if reuses {
+            a.write(OLD, "s");
+        }
+        assert_eq!(a.sync(&server).stopped, Some(Stopped::Full));
+        b.sync_all(&server);
+        assert_eq!((live(&server), b.files()), (before.clone(), before.clone()), "{reuses}");
+    }
+    a.delete(OLD);
+    server.leave_room(None);
+    a.sync_all(&server);
+    assert_eq!(b.sync_watching(&server), [(b.at(OLD), b.at(NEW))]);
+    settled(&server, [&a, &b], &[(NEW, "# 買い物\n長くなった文章"), ("other.md", "other")]);
+}
+
+/// 印だけが入らないなら、今までどおりの削除にする。
+#[test]
+fn a_mark_that_does_not_fit_becomes_a_plain_deletion() {
+    let (server, a, b) = pair(&[(OLD, ""), ("other.md", "other")]);
+    a.retitle(OLD, NEW, "x");
+    server.leave_room(Some(1));
+    a.sync_all(&server);
+    b.sync_all(&server);
+    settled(&server, [&a, &b], &[(NEW, "x"), ("other.md", "other")]);
+}
+
+/// 要求がどうなったか。
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Cut {
+    Never,
+    Late,
+    AnswerLost,
+}
+
+/// `path` への初めての `method` の要求で、つながらなくなるか、アプリが終わる。
+fn cut(server: &FakeServer, device: &Device, method: Method, path: &str, how: Cut, kill: bool) {
+    let (other, wanted) = (server.clone(), path.to_owned());
+    let before = move |request: &Request| {
+        let path = request.target.strip_prefix("/v1/files/").and_then(crate::sync::fake::file_path);
+        if request.method == method && path.as_ref() == Some(&wanted) {
+            if how == Cut::Late {
+                other.hold_next(1, 0);
+            }
+            if how != Cut::Never {
+                let _ = other.send(std::slice::from_ref(request));
+            }
+            if kill {
+                std::panic::resume_unwind(Box::new("killed"));
+            }
+            other.fail_next(1000);
+        }
+        None
+    };
+    let killed = device.run_until_killed(Meddler { server: server.clone(), before }, &|| false);
+    assert_eq!(killed, kill);
+    server.fail_next(0);
+}
+
+/// 送る側が、新しい名前、印、削除のどこで切れても、続きから進む。
+#[test]
+fn an_interrupted_move_goes_on() {
+    let places = [(Method::Put, NEW), (Method::Put, OLD), (Method::Delete, OLD)];
+    for (method, path) in places {
+        for how in [Cut::Never, Cut::Late, Cut::AnswerLost] {
+            for (kill, late_first) in [(false, false), (false, true), (true, false), (true, true)] {
+                let case = format!("{method:?} {path} {how:?} {kill} {late_first}");
+                let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+                a.retitle(OLD, NEW, TEXT);
+                cut(&server, &a, method, path, how, kill);
+                b.sync_all(&server);
+                has_no_mark(&b);
+                assert!(b.files().len() >= 2, "{case}");
+                if late_first {
+                    server.deliver_late();
+                    b.sync_all(&server);
+                    has_no_mark(&b);
+                }
+                a.sync_all(&server);
+                server.deliver_late();
+                for _ in 0..2 {
+                    a.sync_all(&server);
+                    b.sync_all(&server);
+                }
+                let want = map(&[(NEW, TEXT), ("other.md", "other")]);
+                assert_eq!(
+                    (a.files(), b.files(), live(&server)),
+                    (want.clone(), want.clone(), want),
+                    "{case}"
+                );
+                has_no_mark(&a);
+                has_no_mark(&b);
+                assert_eq!(a.moves(), Moves::default(), "{case}");
+            }
+        }
+    }
+}
+
+/// 印を送って終わった後に記録をなくしても、印をサーバーに残さない。
+#[test]
+fn a_mark_is_cleared_even_after_the_record_is_lost() {
+    let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+    a.retitle(OLD, NEW, TEXT);
+    cut(&server, &a, Method::Delete, OLD, Cut::Never, true);
+    fs::remove_file(&a.places.record).unwrap();
+    // つながらない回では、覚えた名前を捨てない
+    server.fail_next(1);
+    assert_eq!(a.sync(&server).stopped, Some(Stopped::Offline));
+    settled(&server, [&a, &b], &[(NEW, TEXT), ("other.md", "other")]);
+}
+
+/// 受け取る側が、聞かれるたびのどこで終わっても、同じところへ進む。
+#[test]
+fn a_receiver_killed_while_moving_goes_on() {
+    for is_finished in [true, false] {
+        for limit in 0.. {
+            let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+            a.retitle(OLD, NEW, TEXT);
+            if is_finished {
+                a.sync_all(&server);
+            } else {
+                cut(&server, &a, Method::Delete, OLD, Cut::Never, true);
+            }
+            let left = AtomicUsize::new(limit);
+            let kill =
+                || left.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_err();
+            let killed = b.run_until_killed(server.clone(), &kill);
+            has_no_mark(&b);
+            settled(&server, [&a, &b], &[(NEW, TEXT), ("other.md", "other")]);
+            assert_eq!(b.removed(), map(&[]), "{limit}");
+            if !killed {
+                assert!(limit > 3);
+                break;
+            }
+        }
+    }
+}
+
+/// 名前を変える直前と直後、新しい中身を書く直前に終わる。
+#[test]
+fn a_receiver_killed_beside_the_rename_goes_on() {
+    for step in 0..3 {
+        for edits in [false, true] {
+            let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+            a.retitle(OLD, NEW, TEXT);
+            a.sync_all(&server);
+            let die = || std::panic::resume_unwind(Box::new("killed"));
+            let count = std::cell::Cell::new(0);
+            if step != 1 {
+                gap::set(Some(Box::new(move || {
+                    count.set(count.get() + 1);
+                    if count.get() > step / 2 {
+                        die()
+                    }
+                })));
+            }
+            let renamed = |_: &Path, _: &Path| {
+                if step == 1 {
+                    die()
+                }
+            };
+            let hooks = Hooks { renamed: &renamed, ..hooks(&|| false) };
+            let (remote, mut refused) = (Remote::new(server.clone()), Refused::default());
+            let run = || sync(&b.places, &remote, &mut refused, "競合", "daily", None, NOW, &hooks);
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).is_err());
+            gap::set(None);
+            let now = if step == 0 { OLD } else { NEW };
+            assert_eq!(b.files(), map(&[(now, FIRST), ("other.md", "other")]), "{step}");
+            if edits {
+                b.write(now, "b が書いた");
+                for _ in 0..2 {
+                    b.sync_all(&server);
+                    a.sync_all(&server);
+                }
+                assert_eq!((a.files(), live(&server)), (b.files(), b.files()));
+                let texts: BTreeSet<_> = b.files().into_values().collect();
+                assert_eq!(texts, ["b が書いた", TEXT, "other"].map(String::from).into(), "{step}");
+                has_no_mark(&b);
+            } else {
+                settled(&server, [&a, &b], &[(NEW, TEXT), ("other.md", "other")]);
+                assert_eq!(b.removed(), map(&[]));
+            }
+        }
+    }
+}
+
+#[test]
+fn different_titles_on_two_devices_keep_both_texts() {
+    let (server, a, b) = pair(&[(OLD, FIRST)]);
+    a.retitle(OLD, "x.md", "# x\na");
+    b.retitle(OLD, "y.md", "# y\nb");
+    for device in [&a, &b, &a, &b] {
+        device.sync_all(&server);
+    }
+    settled(&server, [&a, &b], &[("x.md", "# x\na"), ("y.md", "# y\nb")]);
+}
+
+#[test]
+fn text_added_elsewhere_survives_a_new_title() {
+    // 印だけが届いて、まだ消えていないところでも
+    for is_finished in [true, false] {
+        let (server, a, b) = pair(&[(OLD, FIRST)]);
+        b.write(OLD, "# 無題 1\nb");
+        a.retitle(OLD, NEW, "# 買い物\na");
+        if is_finished {
+            a.sync_all(&server);
+        } else {
+            cut(&server, &a, Method::Delete, OLD, Cut::Never, true);
+        }
+        for device in [&b, &a, &b, &a] {
+            device.sync_all(&server);
+        }
+        settled(&server, [&a, &b], &[(OLD, "# 無題 1\nb"), (NEW, "# 買い物\na")]);
+    }
+}
+
+#[test]
+fn a_name_already_there_is_not_overwritten() {
+    let (server, a, b) = pair(&[(OLD, FIRST)]);
+    b.write(NEW, "b だけにある");
+    a.retitle(OLD, NEW, TEXT);
+    a.sync_all(&server);
+    assert_eq!(b.sync_watching(&server), [(b.at(OLD), b.at(NEW))]);
+    let copy = "買い物 (競合 2026-12-28 153045).md";
+    assert_eq!(b.files(), map(&[(NEW, TEXT), (copy, "b だけにある")]));
+    assert_eq!(b.removed().into_values().collect::<Vec<_>>(), [FIRST]);
+}
+
+#[test]
+fn a_file_changed_while_moving_is_left_alone() {
+    let (server, a, b) = pair(&[(OLD, FIRST)]);
+    a.retitle(OLD, NEW, TEXT);
+    a.sync_all(&server);
+    let (file, mut done) = (b.at(OLD), false);
+    gap::set(Some(Box::new(move || {
+        if !std::mem::replace(&mut done, true) {
+            fs::write(&file, "b が書いた").unwrap();
+        }
+    })));
+    let report = b.sync(&server);
+    gap::set(None);
+    assert!(report.work_left);
+    assert_eq!(b.files(), map(&[(OLD, "b が書いた"), (NEW, TEXT)]));
+    settled(&server, [&b, &a], &[(OLD, "b が書いた"), (NEW, TEXT)]);
+}
+
+/// 確かめてから名前を変えるまでの間にできたファイルにも、上書きしない。
+#[test]
+fn a_file_made_while_moving_is_not_overwritten() {
+    let (server, a, b) = pair(&[(OLD, FIRST)]);
+    a.retitle(OLD, NEW, TEXT);
+    a.sync_all(&server);
+    let (file, mut done) = (b.at(NEW), false);
+    gap::set(Some(Box::new(move || {
+        if !std::mem::replace(&mut done, true) {
+            fs::write(&file, "b が書いた").unwrap();
+        }
+    })));
+    let report = b.sync(&server);
+    gap::set(None);
+    assert!(report.work_left);
+    assert_eq!(b.files(), map(&[(OLD, FIRST), (NEW, "b が書いた")]));
+    b.sync_all(&server);
+    assert_eq!(b.read(NEW), Some(TEXT.into()));
+    assert!(b.files().values().any(|text| text == "b が書いた"));
+}
+
+/// 同期の間に変えた名前も、削除ではなく移動として伝える。
+#[test]
+fn a_title_changed_during_a_round_is_still_a_move() {
+    let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+    let (folder, moves) = (a.places.folder.clone(), a.places.moves.clone());
+    a.write("new.md", "new");
+    let retitle = move || {
+        fs::rename(folder.join(OLD), folder.join(NEW)).unwrap();
+        Moves::add(&moves, &[(key(OLD), key(NEW))]).unwrap();
+        fs::write(folder.join(NEW), TEXT).unwrap();
+    };
+    let other = server.clone();
+    let act = move || {
+        retitle();
+        put(&other, "from-b.md", 0, "b");
+    };
+    a.run(just_before(&server, Method::Put, "new.md", act), None);
+    a.sync_all(&server);
+    assert_eq!(b.sync_watching(&server), [(b.at(OLD), b.at(NEW))]);
+    assert_eq!((b.files(), b.removed()), (a.files(), map(&[])));
+}
+
+/// 送ったことのない `a` を `b` にした後、空いた名前の別のメモを `c` にする。
+#[test]
+fn a_reused_name_leads_to_its_own_new_title() {
+    let (server, a, b) = pair(&[("other.md", "other")]);
+    a.write("a.md", "# a");
+    a.retitle("a.md", "b.md", "# b");
+    a.write("a.md", "# another a");
+    a.sync_all(&server);
+    assert_eq!(a.moves(), Moves::default());
+    b.sync_all(&server);
+    a.retitle("a.md", "c.md", "# c");
+    a.sync_all(&server);
+    assert_eq!(b.sync_watching(&server), [(b.at("a.md"), b.at("c.md"))]);
+    settled(&server, [&a, &b], &[("b.md", "# b"), ("c.md", "# c"), ("other.md", "other")]);
+}
+
+/// 同じことを、別のメモを送っている回の間にする。正しい行き先が分からないので、ただの削除にする。
+#[test]
+fn a_reused_name_retitled_during_the_round_never_leads_to_the_first_note() {
+    let (server, a, b) = pair(&[("other.md", "other")]);
+    a.write("a.md", "# a");
+    a.retitle("a.md", "b.md", "# b");
+    a.write("a.md", "# another a");
+    let (folder, moves, other) = (a.places.folder.clone(), a.places.moves.clone(), server.clone());
+    a.write("z.png", "picture");
+    let act = move || {
+        // `a.md` を送り終えて、画像を送るところ
+        fs::rename(folder.join("a.md"), folder.join("c.md")).unwrap();
+        Moves::add(&moves, &[("a.md".into(), "c.md".into())]).unwrap();
+        put(&other, "elsewhere.md", 0, "elsewhere");
+    };
+    // 初めの回は途中で終わったので、前の行が残っている
+    cut(&server, &a, Method::Put, "z.png", Cut::Never, true);
+    b.sync_all(&server);
+    assert_eq!((b.read("a.md"), a.moves().get("a.md")), (Some("# another a".into()), Some("b.md")));
+    a.run(just_before(&server, Method::Put, "z.png", act), None);
+    a.sync_all(&server);
+    let renamed = b.sync_watching(&server);
+    assert!(!renamed.contains(&(b.at("a.md"), b.at("b.md"))), "{renamed:?}");
+    assert_eq!(b.files(), a.files());
+    assert_eq!(a.moves(), Moves::default());
+}
+
+/// ほかの端末の変更で戻った前の名前を消しても、移動とはみなさない。
+#[test]
+fn an_old_name_brought_back_is_an_ordinary_note_again() {
+    let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+    b.write(OLD, "b が書いた");
+    b.sync_all(&server);
+    a.retitle(OLD, NEW, TEXT);
+    a.sync_all(&server);
+    assert_eq!(a.read(OLD), Some("b が書いた".into()));
+    assert_eq!(a.moves(), Moves::default());
+    a.delete(OLD);
+    a.sync_all(&server);
+    b.sync_all(&server);
+    assert_eq!(b.files(), map(&[(NEW, TEXT), ("other.md", "other")]));
+    assert_eq!(b.removed().into_values().collect::<Vec<_>>(), ["b が書いた"]);
+}
+
+/// 移した先の中身が、手元の文章より前に書かれたものなら、上書きせずに `removed` に残す。
+#[test]
+fn a_text_newer_than_the_new_name_is_put_away() {
+    let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+    b.write(OLD, "b が書いた");
+    let other = server.clone();
+    // b が受け取った後に `NEW` ができ、b は、それを知らないまま送り終える
+    let before = move |request: &Request| {
+        (request.method == Method::Put).then(|| {
+            put(&other, NEW, 0, TEXT);
+            let reply = other.send(std::slice::from_ref(request)).remove(0).ok().unwrap();
+            other.fail_next(1000);
+            reply
+        })
+    };
+    b.run(Meddler { server: server.clone(), before }, None);
+    server.fail_next(0);
+    let row = server.rows().pop().unwrap();
+    assert_eq!((&*row.path, b.record().files[&key(OLD)].seq), (OLD, row.seq));
+    let mark = put(&server, OLD, row.seq, &moved_text(NEW));
+    Remote::new(server.clone()).delete(&[(OLD.into(), mark.seq)]).remove(0).unwrap();
+    b.sync_all(&server);
+    a.sync_all(&server);
+    assert_eq!(b.files(), map(&[(NEW, TEXT), ("other.md", "other")]));
+    assert_eq!(b.removed().into_values().collect::<Vec<_>>(), ["b が書いた"]);
+    assert_eq!(a.files(), b.files());
+}
+
+/// 行き先が手元にも記録にもなければ、`hash` では分からない。中身を見て、ファイルには書かない。
+#[test]
+fn a_mark_to_an_unknown_name_is_never_written() {
+    for has_text in [false, true] {
+        let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+        if has_text {
+            b.write(OLD, "b が書いた");
+        }
+        let row = server.rows().into_iter().find(|row| row.path == OLD).unwrap();
+        put(&server, OLD, row.seq, &moved_text("どこにもない.md"));
+        for _ in 0..2 {
+            b.sync_all(&server);
+            has_no_mark(&b);
+        }
+        let want = if has_text { Some("b が書いた".to_owned()) } else { None };
+        assert_eq!(b.read(OLD), want);
+        assert!(has_text || b.removed().into_values().eq([FIRST.to_owned()]));
+        a.sync_all(&server);
+        has_no_mark(&a);
+    }
+}
+
+/// 人が書いた文章が、たまたま印と同じでも、書いた端末からなくならない。
+#[test]
+fn a_note_that_looks_like_a_mark_is_not_lost() {
+    let text = moved_text("other.md");
+    let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+    a.write(OLD, &text);
+    for _ in 0..2 {
+        a.sync_all(&server);
+        b.sync_all(&server);
+    }
+    assert_eq!(a.read(OLD), Some(text.clone()));
+    assert_eq!(b.removed().into_values().collect::<Vec<_>>(), [FIRST]);
+    // 記録をなくしても、消した印とはみなさない
+    fs::remove_file(&a.places.record).unwrap();
+    a.sync_all(&server);
+    assert_eq!(a.read(OLD), Some(text.clone()));
+    // ほかの端末が同じ名前で書いたら、控えに残す
+    b.write(OLD, "b が書いた");
+    b.sync_all(&server);
+    a.sync_all(&server);
+    assert_eq!(a.read(OLD), Some("b が書いた".into()));
+    assert!(a.files().values().any(|found| *found == text));
+    a.sync_all(&server);
+}
+
+/// 前の回が途中で終わって残した印は、尋ねる件数に入れない。
+#[test]
+fn a_mark_left_behind_is_not_a_lost_note() {
+    let (server, a, _) = pair(&[(OLD, FIRST), ("x.md", "x"), ("y.md", "y")]);
+    a.retitle(OLD, NEW, TEXT);
+    cut(&server, &a, Method::Delete, OLD, Cut::Never, true);
+    fs::rename(a.at(NEW), a.at("Finder で変えた.md")).unwrap();
+    let doubts = a.record().doubts;
+    assert_ne!(doubts.values().next(), None::<&Doubt>);
+    let report = a.sync_all(&server);
+    assert_eq!(report.gone, BTreeSet::new());
+    assert_eq!(live(&server), a.files());
+}
+
+/// 途中で終わったものを、もう 1 度移しても、前の印でまだ届いたことにしない。
+#[test]
+fn a_mark_does_not_count_as_an_arrived_note() {
+    let (server, a, b) = pair(&[("a.md", "# a"), ("other.md", "other")]);
+    a.retitle("a.md", "b.md", "# b");
+    cut(&server, &a, Method::Delete, "a.md", Cut::Never, true);
+    a.retitle(
+        "b.md",
+        "a.md",
+        "# a という、とても長くなった文章。印の文よりも長いので、空きがなければ入らない",
+    );
+    server.leave_room(Some(0));
+    assert_eq!(a.sync(&server).stopped, Some(Stopped::Full));
+    assert_eq!(server.body("b.md"), Some("# b".into()));
+    server.leave_room(None);
+    let files = a.files();
+    let files: Vec<_> = files.iter().map(|(path, text)| (&**path, &**text)).collect();
+    settled(&server, [&a, &b], &files);
+}

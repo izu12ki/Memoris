@@ -2,12 +2,13 @@
 mod doubts;
 mod full;
 mod many_gone;
+mod moves;
 mod random;
 mod table;
 
 use super::super::fake::FakeServer;
 use super::super::files::join;
-use super::super::{Method, Offline, Request, Response, Upload};
+use super::super::{Method, Moves, Offline, Request, Response, Upload};
 use super::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -33,8 +34,9 @@ impl Device {
         let at = |name: &str| dir.path().join(name);
         fs::create_dir(at("notes")).unwrap();
         let (folder, record, removed) = (at("notes"), at("config/sync.json"), at("config/removed"));
+        fs::create_dir(at("config")).unwrap();
         Device {
-            places: Places { folder, record, removed, windows: false },
+            places: Places { moves: moves_file(&folder), folder, record, removed, windows: false },
             dir,
             refused: RefCell::default(),
         }
@@ -57,6 +59,17 @@ impl Device {
 
     fn delete(&self, path: &str) {
         fs::remove_file(self.at(path)).unwrap();
+    }
+
+    /// 画面で題名を直したときと同じ。名前を変えて覚え、`text` を保存する。
+    fn retitle(&self, old: &str, new: &str, text: &str) {
+        fs::rename(self.at(old), self.at(new)).unwrap();
+        Moves::add(&self.places.moves, &[(key(old), key(new))]).unwrap();
+        self.write(new, text);
+    }
+
+    fn moves(&self) -> Moves {
+        Moves::load(&self.places.moves)
     }
 
     fn read(&self, path: &str) -> Option<String> {
@@ -104,6 +117,18 @@ impl Device {
         self.run(server.clone(), None)
     }
 
+    /// すべて済むまで同期し、`hooks.renamed` に届いた、前と今のパスを返す。
+    fn sync_watching(&self, server: &FakeServer) -> Vec<(PathBuf, PathBuf)> {
+        let renamed = RefCell::new(Vec::new());
+        let watch = |old: &Path, new: &Path| renamed.borrow_mut().push((old.to_owned(), new.to_owned()));
+        let hooks = Hooks { renamed: &watch, ..hooks(&|| false) };
+        let remote = Remote::new(server.clone());
+        let report = sync(&self.places, &remote, &mut Refused::default(), "競合", "daily", None, NOW, &hooks);
+        assert_eq!((report.stopped, report.work_left), (None, false));
+        assert_eq!(self.record().waiting, []);
+        renamed.into_inner()
+    }
+
     /// 使う人が「今すぐ同期」を押した。
     fn sync_now(&self, server: &FakeServer) -> Report {
         self.refused.take();
@@ -129,6 +154,11 @@ impl Device {
         assert_eq!(self.record().waiting, []);
         report
     }
+}
+
+/// メモのフォルダが `folder` の端末の、`renames.txt`。
+fn moves_file(folder: &Path) -> PathBuf {
+    folder.with_file_name("config").join("renames.txt")
 }
 
 /// 画面に伝えることは、捨てる。

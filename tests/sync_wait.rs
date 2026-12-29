@@ -18,6 +18,7 @@ fn saving_does_not_wait_for_sync() {
         folder: notes.clone(),
         record: config.join("sync.json"),
         removed: config.join("removed"),
+        moves: config.join("renames.txt"),
         windows: false,
     };
     let server = FakeServer::default();

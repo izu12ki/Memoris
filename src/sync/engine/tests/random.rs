@@ -317,7 +317,37 @@ impl Person {
         ));
     }
 
+    /// 題名を直して、メモの名前を変える。空いている名前なら、前に使った名前にすることもある。
+    fn retitle(&mut self, name: usize, folder: &Path) -> bool {
+        let notes: Vec<String> = shown(folder).into_iter().filter(|path| path.ends_with(".md")).collect();
+        let Some(old) = notes.get(self.dice.roll(notes.len().max(1))) else { return false };
+        let known = ["a.md", "が.md", "c.md", "題.md"][self.dice.roll(4)];
+        let is_taken = |path: &str| names(folder).iter().any(|found| key(found) == key(path));
+        let mut new = join(parent(old), known);
+        if is_taken(&new) || self.dice.one_in(2) {
+            new = join(parent(old), &format!("題 {}.md", self.steps.len()));
+        }
+        if is_taken(&new) {
+            return false;
+        }
+        self.written += 1;
+        let before = fs::read_to_string(folder.join(old)).unwrap();
+        let text = format!("{before}<{}>", self.written);
+        self.replace(name, folder, &new, &text);
+        // 文章は新しい名前にも残るので、前の名前を消しても、なくしたことにはならない
+        fs::write(folder.join(&new), &text).unwrap();
+        self.replace(name, folder, old, "");
+        fs::rename(folder.join(old), folder.join(&new)).unwrap();
+        Moves::add(&moves_file(folder), &[(key(old), key(&new))]).unwrap();
+        fs::write(folder.join(&new), &text).unwrap();
+        self.steps.push(format!("  端末 {name}: 題名を変える {old} → {new} {text:?}"));
+        true
+    }
+
     fn act_on(&mut self, name: usize, folder: &Path, path: &str) {
+        if self.seed >= TITLES && self.dice.one_in(3) && self.retitle(name, folder) {
+            return;
+        }
         let files: Vec<String> = names(folder).into_iter().collect();
         let old = files.iter().find(|found| key(found) == key(path));
         // フォルダの名前は、もうあるほうに合わせる
@@ -452,6 +482,11 @@ const GAPS: u64 = 1_000_000;
 const FULL: u64 = 2_000_000;
 /// ここからの種では、たくさんなくなったことに、いつも「削除を反映する」と答える。
 const DELETES: u64 = 3_000_000;
+/// ここからの種では、題名を直して名前を変える。
+const TITLES: u64 = 4_000_000;
+
+/// 移した印の文の始まり。
+const MARK: &str = "Memoris moved this note";
 
 /// 端末が覚えている `key`。
 fn known_to(device: &Device) -> BTreeSet<String> {
@@ -489,6 +524,12 @@ fn agree(seed: u64) {
             let asked = answer.is_some();
             let (live_before, known) = (live(&server), known_to(device));
             let files_before: BTreeSet<_> = device.files().keys().map(|path| key(path)).collect();
+            // 題名を直したメモは、文章が変わっていても、なくなってはいない
+            let titled: BTreeSet<String> = {
+                let moves = device.moves();
+                let there = moves.iter().filter(|(_, to)| files_before.contains(*to));
+                there.map(|(old, _)| old.clone()).collect()
+            };
             let (person, folder) = (person.clone(), device.places.folder.clone());
             let transport = Chaos { server: server.clone(), person, name, folder, odds };
             let left = Cell::new(limit);
@@ -522,6 +563,9 @@ fn agree(seed: u64) {
             let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
             gap::set(None);
             person_now().part_same_names(name, &device.places.folder);
+            for (path, text) in device.files().into_iter().chain(device.removed()) {
+                assert!(!text.contains(MARK), "印をファイルに書いた {path}");
+            }
             let report = match finished {
                 Ok(report) => report,
                 Err(cause) => match cause.downcast_ref::<&str>() {
@@ -569,7 +613,11 @@ fn agree(seed: u64) {
                             .filter(|(key, text)| !keys.contains(key) && !texts.contains(*text))
                             .collect();
                         assert!(lost.iter().all(|(key, _)| !files_before.contains(key)), "{lost:?}");
-                        let count = lost.iter().filter(|(key, _)| known.contains(key)).count();
+                        let is_deleted = |key: &String| known.contains(key) && !titled.contains(key);
+                        // 途中で終わった回が残した印は、文章ではない
+                        let lost: Vec<_> =
+                            lost.into_iter().filter(|(_, text)| !text.contains(MARK)).collect();
+                        let count = lost.iter().filter(|(key, _)| is_deleted(key)).count();
                         assert_eq!(too_many(known.len(), count), None, "尋ねずに消えた {lost:?}");
                     }
                     // 何も起きない回では、手元に残した文章が、サーバーからなくなることはない
@@ -804,7 +852,10 @@ fn three_devices_always_agree() {
             .chain(FULL..FULL + some(30))
             // 移した先が消えたのに尋ねない
             .chain([FULL + 105])
-            .chain(DELETES..DELETES + some(12)),
+            .chain(DELETES..DELETES + some(12))
+            .chain(TITLES..TITLES + some(40))
+            // 移した先を消し、印だけが残っている
+            .chain([TITLES + 93]),
     );
 }
 

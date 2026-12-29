@@ -6,6 +6,7 @@ use crate::store::{Replacement, Stamp, conflict_path, wait_for_disk, writing_aft
 use crate::sync::files::{
     file_name, join, keys_in, name_on_disk, names_in, parent, removed_path, write_durably,
 };
+use crate::sync::moves::is_moved_text;
 use crate::sync::scan::is_gone;
 use crate::sync::{Changes, Entry, Failure, Kind, Local, Record, Row, Transport, Unknown, key};
 use jiff::ToSpan as _;
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// 1 つのファイルを書けなかった理由。
-enum Failed {
+pub(super) enum Failed {
     /// ほかのファイルは続ける。
     One(io::Error),
     All(Halted),
@@ -194,6 +195,12 @@ impl<T: Transport> Round<'_, T> {
     ) -> Result<(), Halted> {
         for (file, body) in group.iter().zip(bodies) {
             match body {
+                // 移した先を知らない印は、中身で分かる。書かずに、消えたものとして決め直す
+                Ok(body) if file.row.kind == Kind::Note && is_moved_text(&body) => {
+                    self.marked.insert(file.row.hash.clone());
+                    self.undoubt(&file.key, |doubt| doubt.change = None);
+                    answers.again = true;
+                }
                 Ok(body) => {
                     self.check_stop()?;
                     outgoing.extend(self.take(file, &body)?);
@@ -223,6 +230,10 @@ impl<T: Transport> Round<'_, T> {
             Ok(Some(path)) => {
                 self.report.written.push(self.places.folder.join(&path));
                 self.remember(&file.key, path, &file.row, None);
+                // 前の名前が、ほかの端末の変更で戻った
+                if let Some(to) = self.moves.get(&file.key) {
+                    self.reused.insert(file.key.clone(), (to.to_owned(), file.row.hash.clone()));
+                }
             }
             Ok(None) => self.undoubt(&file.key, |doubt| doubt.change = None),
             Err(Failed::One(e)) => self.failed(&file.row.path, &e),
@@ -245,7 +256,8 @@ impl<T: Transport> Round<'_, T> {
             return Ok(None);
         };
         let new = Replacement::prepare(&seen.target, body)?.dated(modified(&file.row));
-        if file.keeps_both {
+        // 印はファイルに書かないので、同じ文章があれば、人が書いたもの。ほかの端末はそれを見ずに上書きしている
+        if file.keeps_both || is_moved_text(&seen.body) {
             let (kept, path) = self.copy_path(local);
             write_durably(&kept, &seen.body)?;
             self.touch(&kept);
@@ -256,6 +268,7 @@ impl<T: Transport> Round<'_, T> {
                 key,
                 local: Local { path, file: kept, stamp: None, ..local.clone() },
                 base: 0,
+                text: None,
             });
         }
         let kept = copy.as_ref().map(|copy| copy.local.file.as_path());
@@ -363,7 +376,7 @@ impl<T: Transport> Round<'_, T> {
     }
 
     /// `folder` に `name` を作ってよいか。
-    fn is_free(&mut self, folder: &Path, name: &str) -> io::Result<bool> {
+    pub(super) fn is_free(&mut self, folder: &Path, name: &str) -> io::Result<bool> {
         let file = folder.join(name);
         match fs::symlink_metadata(&file) {
             Ok(_) => {
@@ -431,7 +444,7 @@ impl<T: Transport> Round<'_, T> {
 
     /// サーバーでのフォルダの名前から、ディスクの上のパスと名前。なければ作る。リンクの先には入らない。
     /// 大文字と小文字や濁点の書き方だけが違うフォルダが同じ場所なら、それを使う。
-    fn enter(&mut self, folder: &str) -> io::Result<(PathBuf, String)> {
+    pub(super) fn enter(&mut self, folder: &str) -> io::Result<(PathBuf, String)> {
         if folder.is_empty() {
             return Ok((self.places.folder.clone(), String::new()));
         }
@@ -490,27 +503,15 @@ impl<T: Transport> Round<'_, T> {
         Ok(Some(join(&spelling, &rune_unicode::to_nfc(&found.to_string_lossy()))))
     }
 
-    /// ほかの端末で消したファイルを、端末から外す。
-    pub(super) fn remove(&mut self, removals: Vec<(String, Local)>) -> Result<(), Halted> {
-        if removals.is_empty() {
-            return Ok(());
-        }
+    /// `removed` に移す。`to` は、代わりに見るべきファイル。
+    pub(super) fn remove_local(
+        &mut self,
+        key: &str,
+        local: &Local,
+        to: Option<PathBuf>,
+    ) -> Result<(), Halted> {
         self.check_root()?;
-        for (key, _) in &removals {
-            self.doubt_change(key, None);
-        }
-        self.save()?;
-        for (key, local) in removals {
-            self.check_stop()?;
-            self.remove_local(&key, &local)?;
-        }
-        Ok(())
-    }
-
-    /// `removed` に移す。
-    fn remove_local(&mut self, key: &str, local: &Local) -> Result<(), Halted> {
-        self.check_root()?;
-        match self.put_away(local) {
+        match self.put_away(local, to.as_deref()) {
             Ok(true) => {
                 self.forget(key);
                 self.report.removed.push(local.file.clone());
@@ -526,7 +527,7 @@ impl<T: Transport> Round<'_, T> {
     }
 
     /// 調べたときのままなら移して true。別のディスクなら、写し終えてから消す。リンクは、先の中身を写す。
-    fn put_away(&mut self, local: &Local) -> Result<bool, Failed> {
+    fn put_away(&mut self, local: &Local, to_see: Option<&Path>) -> Result<bool, Failed> {
         let Some(seen) = self.read_unchanged(local)? else { return Ok(false) };
         let to = removed_path(&self.places.removed, &local.path, self.now)?;
         if !fs::symlink_metadata(&local.file)?.is_symlink() {
@@ -536,7 +537,7 @@ impl<T: Transport> Round<'_, T> {
             if !self.is_still(local, &seen)? {
                 return Ok(false);
             }
-            (self.hooks.removing)(&local.file);
+            self.tell_leaving(local, to_see);
             if fs::rename(&local.file, &to).is_ok() {
                 self.touch(&local.file);
                 self.touch(&to);
@@ -544,7 +545,7 @@ impl<T: Transport> Round<'_, T> {
             }
         }
         write_durably(&to, &seen.body)?;
-        let removed = self.remove_copied(local, &seen);
+        let removed = self.remove_copied(local, &seen, to_see);
         if !matches!(removed, Ok(true)) {
             // 元のファイルが残っているので、写しは要らない
             let _ = fs::remove_file(&to);
@@ -553,17 +554,24 @@ impl<T: Transport> Round<'_, T> {
     }
 
     /// `removed` に写した後の、元のファイルを消す。写した後に変わっていれば false。
-    fn remove_copied(&mut self, local: &Local, seen: &Seen) -> Result<bool, Failed> {
+    fn remove_copied(&mut self, local: &Local, seen: &Seen, to_see: Option<&Path>) -> Result<bool, Failed> {
         between();
         let _writing = writing_after_others();
         self.check_root().map_err(Failed::All)?;
         if !self.is_still(local, seen)? {
             return Ok(false);
         }
-        (self.hooks.removing)(&local.file);
+        self.tell_leaving(local, to_see);
         fs::remove_file(&local.file)?;
         self.touch(&local.file);
         Ok(true)
+    }
+
+    fn tell_leaving(&self, local: &Local, to_see: Option<&Path>) {
+        match to_see {
+            Some(to) => (self.hooks.renamed)(&local.file, to),
+            None => (self.hooks.removing)(&local.file),
+        }
     }
 }
 
