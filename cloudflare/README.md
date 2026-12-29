@@ -8,7 +8,7 @@ You need a Cloudflare account and a GitHub or GitLab account. In Memoris, open S
 
 1. Press **Open R2** and sign up for R2 first. It is free up to 10 GB, but Cloudflare asks for a payment method.
 2. Press **Start syncing**. Memoris copies a new key and opens the Deploy to Cloudflare page, which copies this code into your account and deploys it. Paste the key into `MEMORIS_KEY`.
-3. Paste the Worker's address (`https://…workers.dev`) into Memoris and press **Connect**.
+3. Find the Worker's address (`https://…workers.dev`): open **Workers & Pages** in the Cloudflare dashboard and select the Worker. Paste the address into Memoris and press **Connect**.
 
 For another computer, use **Copy connection code** and **Paste connection code**.
 
@@ -32,15 +32,23 @@ The Worker refuses a file over its limit, and new pictures once the total is rea
 
 The computers that sync keep what was deleted elsewhere in their `removed` folder (**Open deleted notes folder** in Memoris). The Worker keeps deleted files for 30 days as well. There is no screen for them yet, so ask the Worker directly. To get your key, press **Reconnect** and then **Copy key** in Memoris.
 
+These commands are for a Unix shell (bash or zsh). They keep the key out of your shell history and the process list. First run this line on its own, paste the key and press Enter (nothing is shown):
+
+```bash
+read -rs KEY
+```
+
+Then:
+
 ```bash
 URL=https://your-worker.workers.dev
-KEY=your-key
+auth() { printf 'header = "Authorization: Bearer %s"\n' "$KEY"; }
 
 # List deleted files with their id and path. If "more" is true, add ?after=<next> for the rest.
-curl -H "Authorization: Bearer $KEY" "$URL/v1/deleted"
+auth | curl --config - "$URL/v1/deleted"
 
 # Save one of them, by id.
-curl --fail -H "Authorization: Bearer $KEY" "$URL/v1/deleted/1" -o restored.md
+auth | curl --config - --fail "$URL/v1/deleted/1" -o restored.md
 ```
 
 Put the saved file into your notes folder and it syncs again. For a picture, give it the same extension it had.

@@ -573,9 +573,10 @@ pub(super) fn nearly_full(usage: Usage) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::sync::{EVERY, LAST_CHANCE};
     use crate::i18n::Lang;
     use crate::sync::fake::MAX_IMAGES_TOTAL_BYTES;
-    use crate::sync::{KEEP_REMOVED_DAYS, MAX_IMAGE_BYTES, MAX_NOTE_BYTES};
+    use crate::sync::{KEEP_REMOVED_DAYS, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, REMOVED_MARK, new_key};
 
     const README_EN: &str = include_str!("../../README.md");
     const README_JA: &str = include_str!("../../README.ja.md");
@@ -621,13 +622,74 @@ mod tests {
         }
     }
 
+    /// 表の外に書いた数と、控えの名前も、コードと同じ。
+    #[test]
+    fn readme_repeats_the_numbers_of_the_code() {
+        let gb = |bytes: u64| format!("{} GB", bytes as f64 / 1e9);
+        let (notes, free) = (gb(NOTES_LIMIT), gb(IMAGES_LIMIT));
+        let (days, quit) = (KEEP_REMOVED_DAYS, LAST_CHANCE.as_secs());
+        // 色が変わる割合は、定数がないので、動きで確かめる
+        let percent = 80;
+        for (limit, usage) in [
+            (NOTES_LIMIT, (|n| Usage { notes: n, images: 0 }) as fn(u64) -> Usage),
+            (IMAGES_LIMIT, |n| Usage { notes: 0, images: n }),
+        ] {
+            assert!(nearly_full(usage(limit / 100 * percent)));
+            assert!(!nearly_full(usage(limit / 100 * percent - 1)));
+        }
+        assert!((EVERY - 60.0).abs() < f64::EPSILON, "README の「1 分ごと」を直す");
+        let index = include_str!("../../cloudflare/src/index.ts");
+        let min_key = index.split_once("const MIN_KEY_CHARS = ").unwrap().1.split_once(';').unwrap().0;
+        let made = new_key().len();
+        let removed = REMOVED_MARK.trim_start();
+        let (conflict_en, conflict_ja) = (Lang::En.words().conflict_label, Lang::Ja.words().conflict_label);
+
+        let en = [
+            format!("free up to {free}"),
+            "every minute".to_owned(),
+            format!("at most {quit} seconds"),
+            format!("`name ({conflict_en} date time).md`"),
+            format!("Cloudflare keeps them for {days} days"),
+            format!("at least {days} days"),
+            format!("`name {removed}date time).md`"),
+            format!("also keeps deleted files for {days} days"),
+            format!("frees space {days} days later"),
+            format!("from {percent}% of {notes} or {free}"),
+        ];
+        let ja = [
+            format!("{free} まで無料"),
+            "1 分ごと".to_owned(),
+            format!("最長 {quit} 秒"),
+            format!("`名前 ({conflict_ja} 日時).md`"),
+            format!("Cloudflare には {days} 日残ります"),
+            format!("少なくとも {days} 日残ります"),
+            format!("`名前 {removed}日時).md`"),
+            format!("サーバーにも {days} 日残ります"),
+            format!("{days} 日後に空きます"),
+            format!("{notes} か {free} の {percent}% を超えると"),
+        ];
+        let worker = [
+            format!("free up to {free}"),
+            format!("for {days} days as well"),
+            format!("at least {min_key} characters"),
+            format!("a {made}-character one"),
+        ];
+        for (readme, phrases) in [(README_EN, &en[..]), (README_JA, &ja[..]), (README_WORKER, &worker[..])] {
+            for phrase in phrases {
+                assert!(readme.contains(phrase), "{phrase}");
+            }
+        }
+    }
+
     /// README に書いたボタンの名前が、画面と同じ。
     #[test]
     fn readme_names_the_buttons_as_the_screen_does() {
         for (readme, lang) in [(README_EN, Lang::En), (README_JA, Lang::Ja), (README_WORKER, Lang::En)] {
             let (words, w) = (lang.words(), &lang.words().sync);
             let mut names = vec![w.open_r2, w.start, w.connect, w.copy_code, w.paste_code];
-            if readme != README_WORKER {
+            if readme == README_WORKER {
+                names.extend([w.reconnect, w.copy_key]);
+            } else {
                 names.extend([w.use_this_folder, w.open_removed, w.stop]);
                 names.extend([words.delete_everywhere, words.restore_from_server]);
             }

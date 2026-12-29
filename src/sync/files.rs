@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// `removed` に残す日数。
 pub(crate) const KEEP_REMOVED_DAYS: i64 = 30;
 /// `removed` に移したファイルの名前に付ける。`a.md` は `a (removed 2026-12-28 153045).md` になる。
-const REMOVED_MARK: &str = " (removed ";
+pub(crate) const REMOVED_MARK: &str = " (removed ";
 const REMOVED_TIME: &str = "%Y-%m-%d %H%M%S";
 
 pub fn parent(path: &str) -> &str {
