@@ -758,7 +758,7 @@ mod tests {
             if readme == README_WORKER {
                 names.extend([w.reconnect, w.copy_key]);
             } else {
-                names.extend([w.use_this_folder, w.open_removed, w.stop]);
+                names.extend([w.use_this_folder, w.open_removed, w.stop, w.now]);
                 names.extend([words.delete_everywhere, words.restore_from_server]);
             }
             for name in names {
