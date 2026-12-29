@@ -1,4 +1,4 @@
-import { imageType, kindOf, normalizePath } from "./path";
+import { contentType, kindOf, normalizePath } from "./path";
 import { MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Notes, sha256, type Usage, type Written } from "./store";
 
 export { Notes };
@@ -42,7 +42,7 @@ async function authorized(header: string | null, key: string): Promise<boolean> 
   return crypto.subtle.timingSafeEqual(given, expected);
 }
 
-/** メモの中身はそのまま返し、画像（body が null）は R2 から読む */
+/** メモの中身はそのまま返し、ほか（body が null）は R2 から読む */
 async function content(
   env: Cloudflare.Env,
   { path, hash, body }: { path: string; hash: string; body: ArrayBuffer | null },
@@ -51,8 +51,7 @@ async function content(
 ): Promise<Response> {
   const data = body ?? (await env.IMAGES.get(hash))?.body;
   if (!data) return failure("not-found", usage);
-  const type = imageType(path) ?? "text/markdown; charset=utf-8";
-  return reply(data, usage, { headers: { "Content-Type": type, ...headers } });
+  return reply(data, usage, { headers: { "Content-Type": contentType(path), ...headers } });
 }
 
 // since と after。0 以上の整数でないもの（大きすぎるものも）は、最初からにする
@@ -110,8 +109,7 @@ export default {
     if (encoded === undefined || !["GET", "PUT", "DELETE"].includes(request.method))
       return failure("not-found", await notes.usage());
     const path = filePath(encoded);
-    const kind = path === null ? null : kindOf(path);
-    if (path === null || kind === null) return failure("bad-path", await notes.usage());
+    if (path === null) return failure("bad-path", await notes.usage());
 
     if (request.method === "GET") {
       const { file, usage } = await notes.read(path);
@@ -123,6 +121,7 @@ export default {
     const base = Number(request.headers.get("Memoris-Base") || -1);
     if (request.method === "DELETE") return written(await notes.remove(path, base));
 
+    const kind = kindOf(path);
     const max = kind === "note" ? MAX_NOTE_BYTES : MAX_IMAGE_BYTES;
     const length = request.headers.get("Content-Length");
     // 大きすぎるものは、読む前に断る

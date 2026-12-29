@@ -13,11 +13,9 @@ describe("normalizePath", () => {
 });
 
 describe("kindOf", () => {
-  it("拡張子でメモと画像を分ける（大文字でもよい）", () => {
-    expect(kindOf("a.MD")).toBe("note");
-    expect(["a.png", "a.JPG", "a.jpeg", "a.gif", "a.webp"].map(kindOf)).toEqual(Array(5).fill("image"));
-    expect(kindOf("a.txt")).toBeNull();
-    // オブジェクトが元から持つ名前は、拡張子ではない
-    expect(kindOf("a.constructor")).toBeNull();
+  it(".md だけをメモにし、ほかはどれも R2 に置く（大文字でもよい）", () => {
+    expect(["a.md", "daily/a.MD"].map(kindOf)).toEqual(["note", "note"]);
+    const others = ["a.png", "a.JPG", "a.svg", "a.heic", "a.pdf", "a.txt", "a.md.zip", "README", "md", "a.md/b", "a."];
+    expect(others.map(kindOf)).toEqual(others.map(() => "image"));
   });
 });

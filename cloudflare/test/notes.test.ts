@@ -123,7 +123,7 @@ describe("/v1", () => {
   });
 
   it("使えないパスは 400", async () => {
-    for (const path of ["/v1/files/.git/a.md", "/v1/files/a%2Fb.md", "/v1/files/a%5Cb.md", "/v1/files/a%00.md", "/v1/files/%FF.md", "/v1/files/a.txt", "/v1/files/"]) {
+    for (const path of ["/v1/files/.git/a.md", "/v1/files/a%2Fb.md", "/v1/files/a%5Cb.md", "/v1/files/a%00.md", "/v1/files/%FF.md", "/v1/files/"]) {
       const res = await call(path);
       expect([path, res.status]).toEqual([path, 400]);
       expect(await res.json()).toEqual({ error: "bad-path" });
