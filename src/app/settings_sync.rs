@@ -1,7 +1,7 @@
 //! 設定の「同期」のページと、本文の右下に出す同期の様子。
 use super::settings::{Tab, framed, item};
 use super::state::{Notice, State};
-use super::sync::{KeyProblem, NotConnected, Phase};
+use super::sync::{Handing, KeyProblem, NotConnected, Phase};
 use super::update::REPOSITORY;
 use super::view::with;
 use crate::i18n::{SyncWords, Words};
@@ -29,11 +29,13 @@ pub(super) struct SyncPage {
     copied: Option<Copied>,
     /// つないでいるのに、別の接続先を入れる欄を出している。
     is_reconnecting: bool,
+    /// つなごうとしたのは、「このフォルダで同期する」のため。
+    is_for_folder: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Copied {
-    Key,
+    Key(Handing),
     Code,
 }
 
@@ -53,6 +55,16 @@ impl SyncPage {
 
     pub(super) fn finish_typing(&mut self) {
         self.url.finish_composition();
+    }
+
+    pub(super) fn start_handing(&mut self) {
+        (self.failure, self.copied, self.is_for_folder) = (None, None, false);
+        // 失敗の知らせのために出ていた欄を、結果を出す前に閉じない
+        self.is_reconnecting = true;
+    }
+
+    pub(super) fn start_connecting(&mut self) {
+        (self.failure, self.is_for_folder) = (None, false);
     }
 }
 
@@ -76,7 +88,23 @@ impl State {
 
     /// 接続先を入れる欄を出しているか。
     fn asks_address(&self) -> bool {
-        !self.is_connected() || self.sync_page.is_reconnecting || self.sync_page.failure.is_some()
+        let page = &self.sync_page;
+        let is_about_key = match &page.failure {
+            Some(Failure::NotConnected(NotConnected::Server(why))) => is_wrong_key(why),
+            Some(Failure::NotConnected(NotConnected::Key(_))) => true,
+            _ => false,
+        };
+        let failed = page.failure.is_some() && (!page.is_for_folder || is_about_key);
+        !self.is_connected() || page.is_reconnecting || failed || self.needs_key()
+    }
+
+    /// 鍵を直すまで、同期できない。そのためのボタンを、初めから出しておく。
+    fn needs_key(&self) -> bool {
+        match self.syncing.settled() {
+            Phase::NoKey(why) => matches!(why, KeyProblem::Damaged | KeyProblem::Missing),
+            Phase::Stopped(why) => is_wrong_key(why),
+            _ => false,
+        }
     }
 
     pub(super) fn open_sync_page(&mut self, tx: &mut Tx) {
@@ -85,14 +113,24 @@ impl State {
         self.fonts = None;
     }
 
-    /// 用意した鍵をコピーし、Cloudflare に置くページを開く。
+    /// 用意した鍵をコピーする。頼まれていれば、Cloudflare に用意するページも開く。
     pub(super) fn hand_over_key(&mut self, tx: &mut Tx) {
-        let Some(key) = self.take_new_key() else { return };
+        let Some((handing, key)) = self.take_ready_key() else { return };
         tx.copy_secret(key, CLEAR_AFTER);
-        self.sync_page.copied = Some(Copied::Key);
-        let _ = tx.open_url(&format!(
-            "https://deploy.workers.cloudflare.com/?url={REPOSITORY}/tree/main/cloudflare"
-        ));
+        self.sync_page.copied = Some(Copied::Key(handing));
+        if handing == Handing::SetUp {
+            let _ = tx.open_url(&format!(
+                "https://deploy.workers.cloudflare.com/?url={REPOSITORY}/tree/main/cloudflare"
+            ));
+        }
+    }
+
+    /// 接続コードでつなぐ。鍵が違ったら、Worker の鍵を直して「つなぐ」を押せるように、URL を欄に残す。
+    fn connect_by_code(&mut self, account: Account) {
+        if self.syncing.phase != Phase::Connecting {
+            self.sync_page.url = TextEdit::new(account.url.clone());
+            self.connect(account);
+        }
     }
 
     /// 欄に接続コードを貼った人も、つなげるようにする。
@@ -102,7 +140,7 @@ impl State {
         }
         let typed = &self.sync_page.url.text;
         if let Some(account) = Account::from_code(typed) {
-            return self.connect(account);
+            return self.connect_by_code(account);
         }
         match clean_url(typed) {
             Ok(url) => self.connect_to(url),
@@ -112,7 +150,7 @@ impl State {
 
     fn paste_code(&mut self, tx: &mut Tx) {
         tx.read_clipboard(|s: &mut State, content, _| match Account::from_code(content.text()) {
-            Some(account) => s.connect(account),
+            Some(account) => s.connect_by_code(account),
             None if s.syncing.phase == Phase::Connecting => {}
             None => s.sync_page.failure = Some(Failure::NotACode),
         });
@@ -127,8 +165,12 @@ impl State {
 
     /// 前と違うフォルダで続ける。
     fn sync_this_folder(&mut self) {
+        if self.syncing.phase == Phase::Connecting {
+            return;
+        }
         if let Some(account) = self.syncing.account().cloned() {
             self.connect(account);
+            self.sync_page.is_for_folder = true;
         }
     }
 
@@ -158,20 +200,42 @@ fn unconnected(s: &State, dark: bool) -> Vec<El> {
         .child(quiet(w.not_encrypted, dark))
         .child(quiet(w.no_cloud_folder, dark));
 
-    let start = framed("sync-start", w.start, dark).on_press(State::prepare_sync);
+    let start = framed("sync-start", w.start, dark).on_press(|s: &mut State| s.ask_for_key(Handing::SetUp));
     let r2 = framed("open-r2", w.open_r2, dark).on_press(|_: &mut State, tx: &mut Tx| {
         let _ = tx.open_url(R2);
     });
-    let mut begin =
-        block("sync-begin").child(beside(start, w.start_detail, dark)).child(beside(r2, w.needs_r2, dark));
-    if s.sync_page.copied == Some(Copied::Key) {
-        begin = begin.child(said("sync-copied", w.key_copied.to_owned(), dark));
+    let begin = block("sync-begin")
+        .child(beside(start, w.start_detail, dark))
+        .children(handed(s, dark))
+        .child(beside(r2, w.needs_r2, dark));
+    vec![about, begin, address(s, dark)]
+}
+
+/// 鍵を渡すボタンの下に出す、注意と結果。
+fn handed(s: &State, dark: bool) -> Vec<El> {
+    let w = &s.words().sync;
+    let mut rows = vec![quiet(w.key_access, dark)];
+    if let Some(Copied::Key(handing)) = s.sync_page.copied {
+        let copied = if handing == Handing::SetUp { w.key_copied } else { w.key_copied_here };
+        rows.push(said("sync-copied", copied.to_owned(), dark));
     }
     if let Some(Failure::NotStarted(why)) = &s.sync_page.failure {
-        let why = why.as_ref().map_or(w.try_again.to_owned(), |why| key_problem(why, w));
-        begin = begin.child(said("sync-not-started", why, dark));
+        let why = why.as_ref().map_or(w.try_again.to_owned(), |why| key_problem(why, w, w.now));
+        rows.push(said("sync-not-started", why, dark));
     }
-    vec![about, begin, address(s, dark)]
+    rows
+}
+
+/// つないだ後で、鍵を Worker に入れ直すか、Cloudflare に用意し直すためのボタン。
+fn keys(s: &State, dark: bool) -> El {
+    let w = &s.words().sync;
+    let copy = framed("copy-key", w.copy_key, dark).on_press(|s: &mut State| s.ask_for_key(Handing::Copy));
+    let again =
+        framed("set-up-again", w.set_up_again, dark).on_press(|s: &mut State| s.ask_for_key(Handing::SetUp));
+    block("sync-keys")
+        .child(beside(copy, w.copy_key_detail, dark))
+        .child(beside(again, w.set_up_again_detail, dark))
+        .children(handed(s, dark))
 }
 
 fn connected(s: &State, dark: bool) -> Vec<El> {
@@ -192,6 +256,11 @@ fn connected(s: &State, dark: bool) -> Vec<El> {
         if *s.syncing.settled() == Phase::Stopped(Stopped::FolderChanged) {
             let this = framed("sync-this-folder", w.use_this_folder, dark).on_press(State::sync_this_folder);
             head = head.child(row().child(this));
+            if s.sync_page.is_for_folder
+                && let Some(why) = failure(s, w.use_this_folder)
+            {
+                head = head.child(said("sync-failure", why, dark));
+            }
         }
         head = head.pb(12.0);
     }
@@ -219,12 +288,15 @@ fn connected(s: &State, dark: bool) -> Vec<El> {
     let removed = framed("open-removed", w.open_removed, dark).on_press(State::open_removed);
     rows.push(block("sync-removed").child(beside(removed, w.removed_detail, dark)));
 
-    let reconnect = framed("sync-reconnect", w.reconnect, dark).on_press(|s: &mut State| {
-        let shows = s.asks_address();
-        (s.sync_page.is_reconnecting, s.sync_page.failure) = (!shows, None);
-    });
-    rows.push(block("sync-reconnecting").child(beside(reconnect, w.reconnect_detail, dark)));
+    if !s.needs_key() {
+        let reconnect = framed("sync-reconnect", w.reconnect, dark).on_press(|s: &mut State| {
+            let shows = s.asks_address();
+            (s.sync_page.is_reconnecting, s.sync_page.failure) = (!shows, None);
+        });
+        rows.push(block("sync-reconnecting").child(beside(reconnect, w.reconnect_detail, dark)));
+    }
     if s.asks_address() {
+        rows.push(keys(s, dark));
         rows.push(address(s, dark));
     }
     let stop = framed("sync-stop", w.stop, dark).on_press(State::disconnect);
@@ -266,7 +338,9 @@ fn address(s: &State, dark: bool) -> El {
     let mut rows = block("sync-address")
         .child(text(w.url_label).font(type_::BODY).color(t.text).wrap())
         .child(row().w_full().gap(8.0).child(field).child(connect));
-    if let Some(why) = failure(s) {
+    let is_shown_above =
+        s.sync_page.is_for_folder && *s.syncing.settled() == Phase::Stopped(Stopped::FolderChanged);
+    if let Some(why) = failure(s, w.connect).filter(|_| !is_shown_above) {
         rows = rows.child(said("sync-failure", why, dark));
     }
     let paste = framed("paste-code", w.paste_code, dark).on_press(State::paste_code);
@@ -325,16 +399,32 @@ fn problem(phase: &Phase, w: &SyncWords) -> Option<String> {
             return None;
         }
         Phase::Broken => w.broken.to_owned(),
-        Phase::NoKey(why) => key_problem(why, w),
-        Phase::Stopped(why) => stop(why, w),
+        Phase::NoKey(why) => key_problem(why, w, w.now),
+        Phase::Stopped(why) => stop(why, w, w.copy_key, w.now),
     })
 }
 
-fn stop(why: &Stopped, w: &SyncWords) -> String {
+fn is_wrong_key(why: &Stopped) -> bool {
+    matches!(why, Stopped::Unauthorized | Stopped::Misconfigured)
+}
+
+/// 鍵のことで止まった理由と、直し方。`copy` は鍵をコピーするボタン、`retry` は直した後に押すボタン。
+fn fix_key(why: &str, w: &SyncWords, copy: &str, retry: &str) -> String {
+    let fix = w.fix_key.replace("{paste}", w.paste_code).replace("{copy}", copy).replace("{retry}", retry);
+    followed(why, &fix)
+}
+
+/// 2 つの文を続ける。全角の句点の後には、空白を入れない。
+fn followed(first: &str, next: &str) -> String {
+    let space = if first.ends_with('。') { "" } else { " " };
+    format!("{first}{space}{next}")
+}
+
+fn stop(why: &Stopped, w: &SyncWords, copy: &str, retry: &str) -> String {
     match why {
         Stopped::Offline => w.offline,
-        Stopped::Unauthorized => w.wrong_key,
-        Stopped::Misconfigured => w.server_without_key,
+        Stopped::Unauthorized => return fix_key(w.wrong_key, w, copy, retry),
+        Stopped::Misconfigured => return fix_key(w.server_without_key, w, copy, retry),
         Stopped::DailyLimit => w.daily_limit,
         Stopped::Full => w.full,
         Stopped::FolderMissing => w.folder_missing,
@@ -347,20 +437,21 @@ fn stop(why: &Stopped, w: &SyncWords) -> String {
     .to_owned()
 }
 
-fn key_problem(why: &KeyProblem, w: &SyncWords) -> String {
+fn key_problem(why: &KeyProblem, w: &SyncWords, retry: &str) -> String {
     match why {
         KeyProblem::Unavailable(e) => return with(w.key_unavailable, e),
         KeyProblem::Denied => w.key_denied,
-        KeyProblem::Damaged => w.key_damaged,
-        KeyProblem::Missing => w.key_missing,
+        KeyProblem::Damaged => return fix_key(w.key_damaged, w, w.copy_key, retry),
+        KeyProblem::Missing => return fix_key(w.key_missing, w, w.copy_key, retry),
     }
     .to_owned()
 }
 
-/// 欄の下に出す理由。
-fn failure(s: &State) -> Option<String> {
+/// つなげなかった理由。`retry` は、直した後に押すボタン。
+fn failure(s: &State, retry: &str) -> Option<String> {
     let words = s.words();
     let w = &words.sync;
+    let copy = if s.is_connected() { w.copy_key } else { w.start };
     let why = match s.sync_page.failure.as_ref()? {
         Failure::NotStarted(_) => return None,
         Failure::NotACode => w.not_a_code,
@@ -372,14 +463,14 @@ fn failure(s: &State) -> Option<String> {
             NotConnected::Server(Stopped::Server(code)) => {
                 return Some(with(w.cannot_reach, &format!("HTTP {code}")));
             }
-            NotConnected::Server(why) => return Some(stop(why, w)),
+            NotConnected::Server(why) => return Some(stop(why, w, copy, retry)),
             NotConnected::Key(KeyProblem::Missing | KeyProblem::Damaged) if !s.is_connected() => w.no_key_yet,
             NotConnected::Key(why @ (KeyProblem::Denied | KeyProblem::Unavailable(_)))
                 if s.is_connected() =>
             {
-                return Some(format!("{} {}", key_problem(why, w), w.stop_first));
+                return Some(followed(&key_problem(why, w, retry), w.stop_first));
             }
-            NotConnected::Key(why) => return Some(key_problem(why, w)),
+            NotConnected::Key(why) => return Some(key_problem(why, w, retry)),
             NotConnected::Settings(e) => return Some(with(words.config_not_saved, e)),
             NotConnected::SettingsInside => w.settings_inside,
             NotConnected::Broken => w.try_again,
@@ -432,10 +523,11 @@ pub(super) fn status(s: &State, room: f32, name: &str, line: &str, dark: bool) -
 /// 止まっている理由と、使う人が何かするまで続かないか。
 fn stopped_briefly(phase: &Phase, w: &SyncWords) -> Option<(&'static str, bool)> {
     Some(match phase {
-        Phase::Off | Phase::Connecting | Phase::Ready | Phase::Syncing => return None,
+        Phase::Off | Phase::Connecting | Phase::NotConnected(_) | Phase::Ready | Phase::Syncing => {
+            return None;
+        }
         Phase::NoKey(_) => (w.short_no_key, true),
         Phase::Broken => (w.short_stopped, false),
-        Phase::NotConnected(_) => (w.short_stopped, true),
         Phase::Stopped(why) => match why {
             Stopped::Offline => (w.short_offline, false),
             Stopped::Unauthorized => (w.short_wrong_key, true),

@@ -41,7 +41,7 @@ pub enum Phase {
     #[default]
     Off,
     Connecting,
-    /// つなげなかった。前の接続があれば、そのまま使い、次の同期でこの表示は変わる。
+    /// 初めてつなごうとして、できなかった。前の接続があれば、その様子に戻す。
     NotConnected(NotConnected),
     /// 次の同期を待っている。
     Ready,
@@ -161,15 +161,26 @@ pub struct Syncing {
     /// 次の 1 回にだけ使う。
     answer: Option<Answer>,
     fates: Fates,
-    /// 今の回を始める前の様子。
+    /// 今の回か、つなぐことを始める前の様子。
     before: Phase,
-    /// 始めるために保管した鍵。使う人に渡すまでの間だけある。
-    new_key: Option<String>,
+    /// 使う人に渡すよう頼まれた鍵。ほかのことが済んでから用意する。
+    wanted: Option<Handing>,
+    /// 用意できた鍵。渡すまでの間だけある。
+    ready_key: Option<(Handing, String)>,
     /// `ManyGone` の問いを、画面に出しているか。
     asks: bool,
     /// まだ知らせていない控え。
     copies: Vec<PathBuf>,
     waker: Option<Waker>,
+}
+
+/// 鍵の渡し方。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Handing {
+    /// コピーするだけ。
+    Copy,
+    /// コピーして、Cloudflare に用意するページを開く。
+    SetUp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -200,9 +211,18 @@ impl Syncing {
         }
     }
 
-    /// 最後に分かった様子。やり直している間も、止まった理由を出しておく。
+    /// 最後に分かった様子。やり直している間も、つなぎ直している間も、止まった理由を出しておく。
     pub(super) fn settled(&self) -> &Phase {
-        if self.phase == Phase::Syncing { &self.before } else { &self.phase }
+        if matches!(self.phase, Phase::Syncing | Phase::Connecting) { &self.before } else { &self.phase }
+    }
+
+    /// `Syncing` か `Connecting` に移る。
+    fn begin(&mut self, phase: Phase) {
+        let old = std::mem::replace(&mut self.phase, phase);
+        // 答えを受け取らなかった回の後なら、その前のまま
+        if old != Phase::Syncing {
+            self.before = old;
+        }
     }
 
     /// 同期のためのスレッドがあるか。
@@ -225,6 +245,7 @@ impl Syncing {
             std::mem::take(&mut link.cancel).cancel();
         }
         self.turn += 1;
+        self.wanted = None;
         self.timing.interrupted(clock);
     }
 
@@ -240,7 +261,7 @@ impl Syncing {
     fn order(&mut self, config_dir: &Path, job: Job) {
         self.doing = Some(match &job {
             Job::Sync(_) => Doing::Sync,
-            Job::Prepare => Doing::Prepare,
+            Job::Prepare(_) => Doing::Prepare,
             Job::Connect { .. } => Doing::Connect,
             Job::Forget => Doing::Forget,
         });
@@ -591,8 +612,8 @@ struct Order {
 
 enum Job {
     Sync(Round),
-    /// 同期を始めるための鍵を用意する。
-    Prepare,
+    /// 使う人に渡す鍵を用意する。
+    Prepare(Handing),
     /// `key` がなければ、保管してある鍵を使う。`old_url` は、うまくいかなければ戻す、今の設定。
     Connect {
         url: String,
@@ -614,7 +635,7 @@ struct Round {
 enum Reply {
     Synced(Account, Report),
     NoKey(KeyProblem),
-    Prepared(Result<String, KeyProblem>),
+    Prepared(Handing, Result<String, KeyProblem>),
     Connected(Account),
     NotConnected(NotConnected),
     /// 設定から接続先を消した結果と、鍵を消した結果。
@@ -634,10 +655,7 @@ impl Worker {
     fn work(&mut self, job: Job, cancel: &Cancel) -> Reply {
         match job {
             Job::Sync(round) => self.sync(round, cancel).unwrap_or_else(Reply::NoKey),
-            Job::Prepare => {
-                let key = self.outside.keys.load_or_make(&self.config_dir);
-                Reply::Prepared(key.map_err(KeyProblem::from))
-            }
+            Job::Prepare(handing) => Reply::Prepared(handing, self.key_to_hand()),
             Job::Connect { url, key, folder, old_url } => {
                 let connected = self.any_key(key).map_err(NotConnected::Key).and_then(|key| {
                     let account = Account { url, key };
@@ -673,6 +691,16 @@ impl Worker {
             return Ok(key);
         }
         let key = self.key.clone().map_or_else(|| self.load_key(), Ok)?;
+        self.key = Some(key.clone());
+        Ok(key)
+    }
+
+    /// 使う人に渡す鍵。使えている鍵は替えず、壊れたか、なくしたときだけ作る。
+    fn key_to_hand(&mut self) -> Result<String, KeyProblem> {
+        let key = match self.key.clone() {
+            Some(key) => key,
+            None => self.outside.keys.load_or_make(&self.config_dir)?,
+        };
         self.key = Some(key.clone());
         Ok(key)
     }
@@ -746,28 +774,31 @@ impl State {
     /// すぐに同期する。止まっていても試す。
     pub fn sync_now(&mut self) {
         self.syncing.timing.asked = true;
-        if self.config.sync_url.is_some()
-            && let Some(wake) = &self.syncing.waker
-        {
-            // 設定の窓から頼むと、本体の窓は隠れているかもしれない
+        if self.config.sync_url.is_some() {
+            self.wake();
+        }
+    }
+
+    /// 設定の窓から頼むと、本体の窓は隠れているかもしれない。
+    fn wake(&self) {
+        if let Some(wake) = &self.syncing.waker {
             wake();
         }
     }
 
-    /// 同期を始めるための鍵を用意する。つなぐまでは、何度頼んでも同じ鍵になる。
-    pub(super) fn prepare_sync(&mut self) {
-        let s = &self.syncing;
-        if self.config.sync_url.is_some() || s.phase == Phase::Connecting || s.doing == Some(Doing::Prepare) {
+    /// 鍵を用意して渡す。している同期が済むのを待つ。何度頼んでも、使える鍵がある間は同じ鍵になる。
+    pub(super) fn ask_for_key(&mut self, handing: Handing) {
+        if self.syncing.phase == Phase::Connecting || self.syncing.doing == Some(Doing::Prepare) {
             return;
         }
-        self.sync_page.failure = None;
-        self.syncing.turn_over(self.clock);
-        self.syncing.order(&self.config_dir, Job::Prepare);
+        self.sync_page.start_handing();
+        self.syncing.wanted = Some(handing);
+        self.wake();
     }
 
     /// 用意した鍵。1 度だけ渡す。
-    pub(super) fn take_new_key(&mut self) -> Option<String> {
-        self.syncing.new_key.take()
+    pub(super) fn take_ready_key(&mut self) -> Option<(Handing, String)> {
+        self.syncing.ready_key.take()
     }
 
     /// サーバーに確かめ、鍵と接続先を覚えて、すぐに同期する。できなければ、前の接続のまま。
@@ -785,8 +816,8 @@ impl State {
             return;
         }
         self.syncing.turn_over(self.clock);
-        self.syncing.phase = Phase::Connecting;
-        self.sync_page.failure = None;
+        self.syncing.begin(Phase::Connecting);
+        self.sync_page.start_connecting();
         let (folder, old_url) = (self.config.folder.clone(), self.config.sync_url.clone());
         self.syncing.order(&self.config_dir, Job::Connect { url, key, folder, old_url });
     }
@@ -844,7 +875,7 @@ impl State {
     /// 届いた答えを画面に出し、時刻が来ていれば次の同期を始める。
     pub(super) fn take_synced(&mut self) -> bool {
         let s = &self.syncing;
-        if self.config.sync_url.is_none() && s.link.is_none() && s.copies.is_empty() {
+        if self.config.sync_url.is_none() && s.link.is_none() && s.copies.is_empty() && s.wanted.is_none() {
             return false;
         }
         self.count_save();
@@ -863,6 +894,11 @@ impl State {
         redraw |= self.show_copies();
         // 取り込むときに保存することもある
         self.count_save();
+        if self.syncing.doing.is_none()
+            && let Some(handing) = self.syncing.wanted.take()
+        {
+            self.syncing.order(&self.config_dir, Job::Prepare(handing));
+        }
         if self.sync_due().is_some_and(|at| at <= self.clock) {
             self.start_round();
             redraw = true;
@@ -887,11 +923,7 @@ impl State {
             daily: self.config.daily.clone(),
             answer: self.syncing.answer.take(),
         };
-        // 答えを受け取らなかった回の後なら、その前のまま
-        let phase = std::mem::replace(&mut self.syncing.phase, Phase::Syncing);
-        if phase != Phase::Syncing {
-            self.syncing.before = phase;
-        }
+        self.syncing.begin(Phase::Syncing);
         self.syncing.timing.started();
         self.syncing.order(&self.config_dir, Job::Sync(round));
     }
@@ -916,10 +948,16 @@ impl State {
                 self.syncing.phase = Phase::NoKey(problem);
                 self.syncing.timing.without_key(self.clock);
             }
-            Reply::Prepared(key) => {
-                self.syncing.link = None;
+            Reply::Prepared(handing, key) => {
+                if self.config.sync_url.is_none() {
+                    self.syncing.link = None;
+                }
                 match key {
-                    Ok(key) => self.syncing.new_key = Some(key),
+                    Ok(key) => {
+                        self.syncing.ready_key = Some((handing, key));
+                        // 鍵を使えるようになった。サーバーの鍵と違えば、そう分かる
+                        self.syncing.timing.asked |= matches!(self.syncing.phase, Phase::NoKey(_));
+                    }
                     Err(why) => self.sync_page.failure = Some(Failure::NotStarted(Some(why))),
                 }
             }
@@ -941,8 +979,11 @@ impl State {
     }
 
     fn not_connected(&mut self, why: NotConnected) {
-        self.sync_page.failure = Some(Failure::NotConnected(why.clone()));
-        self.syncing.phase = Phase::NotConnected(why);
+        self.syncing.phase = match self.config.sync_url {
+            Some(_) => self.syncing.before.clone(),
+            None => Phase::NotConnected(why.clone()),
+        };
+        self.sync_page.failure = Some(Failure::NotConnected(why));
         // 鍵を読めなかったのなら、読み直すと、また OS に許可を求められる
         let was_working = self.syncing.account.is_some();
         self.syncing.timing.not_connected(was_working, self.clock);
