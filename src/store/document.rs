@@ -199,6 +199,11 @@ impl Document {
         (self.disk.is_none() && !self.starter.is_empty()).then_some(&self.starter)
     }
 
+    /// 開いたか保存したファイルがあるか。その後で外で消えても、`restore` するまでは true。
+    pub fn has_file(&self) -> bool {
+        self.disk.is_some()
+    }
+
     /// 外で消されたファイルを、次の `save` で作り直す。
     pub fn restore(&mut self) {
         self.disk = None;

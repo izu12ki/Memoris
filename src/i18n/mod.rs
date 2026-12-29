@@ -91,6 +91,7 @@ pub struct Words {
     pub choose_other: &'static str,
     pub folder_missing: &'static str,
     pub save_failed: &'static str,
+    pub rename_failed: &'static str,
     pub open_failed: &'static str,
     /// 後に URL が続く。
     pub page_not_opened: &'static str,

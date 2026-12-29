@@ -124,7 +124,7 @@ impl Command {
             Command::DeleteLines => s.delete_lines(),
             // 変換中の文字は、確定してから自動で保存される。
             Command::Save if s.is_composing() => {}
-            Command::Save => s.flush(),
+            Command::Save => s.save_now(),
             Command::Back => s.travel(false),
             Command::Forward => s.travel(true),
         }

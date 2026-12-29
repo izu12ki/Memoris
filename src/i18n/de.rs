@@ -101,6 +101,7 @@ pub(super) const WORDS: Words = Words {
     choose_other: "Anderen Ordner auswählen…",
     folder_missing: "Der Notizordner wurde nicht gefunden",
     save_failed: "Sichern nicht möglich. Der Text ist noch da",
+    rename_failed: "Umbenennen der Datei nicht möglich. Der Text ist unter dem alten Namen gesichert",
     open_failed: "Öffnen nicht möglich",
     page_not_opened: "Der Browser lässt sich nicht öffnen. Bitte diese Adresse selbst öffnen:",
     not_utf8: "Diese Datei kann nicht geöffnet werden, weil sie kein UTF-8-Text ist",

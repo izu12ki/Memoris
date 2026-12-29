@@ -271,7 +271,7 @@ fn a_written_new_note_is_saved_when_leaving_it() {
     let mut ui = Ui::with("a");
     ui.command('n');
     ui.typed("下書き");
-    let path = ui.open_file().to_owned();
+    let path = ui.notes().join("下書き.md");
     ui.click("recent-0");
     assert_eq!(fs::read_to_string(&path).unwrap(), "# 下書き");
     assert_eq!(ui.rt.state.recent.entries(), [ui.note(), path]);
@@ -285,15 +285,472 @@ fn a_new_note_starts_with_its_title_selected() {
     ui.typed("議事録");
     assert_eq!(ui.text(), "# 議事録");
 
-    // 題名を打ち直しても、ファイルは「無題 1.md」のままなので、次は 2
     ui.command('n');
     ui.key(Key::Enter);
     ui.typed("本文");
-    assert_eq!(ui.text(), "# 無題 2\n本文", "Enter では見出しを消さない");
+    assert_eq!(ui.text(), "# 無題 1\n本文", "Enter では見出しを消さない");
     ui.command('n');
-    assert_eq!(ui.text(), "# 無題 3");
+    assert_eq!(ui.text(), "# 無題 2");
     ui.command('n');
-    assert_eq!(ui.text(), "# 無題 3", "触らなかった番号は、また使う");
+    assert_eq!(ui.text(), "# 無題 2", "触らなかった番号は、また使う");
+}
+
+// ---- 題名に合わせたファイルの名前 ----
+
+impl Ui {
+    /// `name` という名前のメモだけがあり、それを開いている。
+    fn named(name: &str, text: &str) -> Ui {
+        let dir = Ui::files("");
+        let notes = dir.path().join("notes");
+        fs::remove_file(notes.join("t.md")).unwrap();
+        let note = name.strip_prefix("../").map_or(notes.join(name), |name| dir.path().join(name));
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        fs::write(&note, text).unwrap();
+        fs::write(dir.path().join("cfg/recent.txt"), format!("{}\n", note.display())).unwrap();
+        Ui::start(dir, "ja-JP")
+    }
+    /// 題名を選んで打ち直す。空なら消す。
+    fn retitle(&mut self, title: &str) {
+        let at = memoris::store::heading(self.text()).unwrap().title;
+        self.rt.state.edit.set_selection(at.start, at.end);
+        self.rt.frame(0.0);
+        if title.is_empty() { self.key(Key::Backspace) } else { self.typed(title) }
+    }
+    /// 題名の行を離れる。
+    fn leave_title(&mut self) {
+        self.key(Key::Down);
+        self.wait(0.1);
+    }
+    /// メモのフォルダの中の、すべてのファイルの名前。
+    fn files_there(&self) -> Vec<String> {
+        let files = fs::read_dir(self.notes()).unwrap();
+        let mut names: Vec<_> = files
+            .map(|f| f.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.contains('.'))
+            .collect();
+        names.sort();
+        names
+    }
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.notes().join(name)).unwrap()
+    }
+}
+
+#[test]
+fn the_file_is_renamed_when_the_caret_leaves_the_title() {
+    let mut ui = Ui::with("a");
+    ui.command('n');
+    ui.typed("買い物");
+    ui.wait(1.0);
+    assert!(ui.notes().join("無題 1.md").is_file(), "打っている間は変えない");
+    ui.key(Key::Enter);
+    ui.wait(0.1);
+    assert_eq!(ui.open_file(), ui.notes().join("買い物.md"));
+    assert!(!ui.notes().join("無題 1.md").exists());
+    ui.typed("卵");
+    ui.wait(1.0);
+    assert_eq!(fs::read_to_string(ui.open_file()).unwrap(), "# 買い物\n卵");
+}
+
+#[test]
+fn an_empty_title_becomes_untitled() {
+    let mut ui = Ui::named("買い物.md", "# 買い物\n卵");
+    ui.retitle("");
+    ui.wait(1.0);
+    assert_eq!(ui.text(), "# \n卵", "題名の行にいる間は補わない");
+    ui.rt.state.edit.set_caret("# \n".len());
+    ui.wait(0.1);
+    assert_eq!(ui.text(), "# 無題 1\n卵");
+    assert_eq!((ui.files_there(), ui.read("無題 1.md")), (vec!["無題 1.md".into()], "# 無題 1\n卵".into()));
+    assert!(ui.text()[ui.rt.state.edit.focus..].starts_with('卵'), "キャレットは同じ文字の前");
+    ui.command('z');
+    assert_eq!(ui.text(), "# \n卵");
+}
+
+/// 自分の番号は、重なりに数えない。
+#[test]
+fn clearing_an_untitled_title_keeps_its_number() {
+    let mut ui = Ui::named("無題 1.md", "# 無題 1\n卵");
+    ui.retitle("");
+    ui.wait(1.0);
+    ui.leave_title();
+    assert_eq!((ui.text(), ui.files_there()), ("# 無題 1\n卵", vec!["無題 1.md".to_owned()]));
+}
+
+#[test]
+fn pasted_lines_get_a_title_when_leaving() {
+    let mut ui = Ui::with("a");
+    ui.command('n');
+    ui.rt.paste_content(ClipboardContent::new("一行目\n二行目"));
+    ui.wait(1.0);
+    assert_eq!(ui.text(), "一行目\n二行目");
+    ui.click("recent-1");
+    assert_eq!(ui.open_file(), ui.note());
+    assert_eq!(ui.read("無題 1.md"), "# 無題 1\n一行目\n二行目");
+}
+
+/// 題名を消して打ち直す途中で行がなくなっても、勝手に補わない。
+#[test]
+fn a_heading_erased_while_typing_is_not_filled_in() {
+    let mut ui = Ui::named("買い物.md", "# 買い物\n卵");
+    ui.retitle("");
+    for _ in 0.."# ".len() {
+        ui.key(Key::Backspace);
+        ui.wait(1.0);
+    }
+    assert_eq!(ui.text(), "\n卵");
+    ui.typed("# 新しい");
+    ui.leave_title();
+    assert_eq!((ui.text(), ui.files_there()), ("# 新しい\n卵", vec!["新しい.md".to_owned()]));
+
+    // すべて消した新しいメモは、ファイルにしない。
+    let mut ui = Ui::with("a");
+    ui.command('n');
+    ui.rt.state.edit.set_selection(0, ui.text().len());
+    ui.key(Key::Backspace);
+    ui.rt.window_focus(false);
+    ui.wait(1.0);
+    assert_eq!((ui.text(), ui.files_there()), ("", vec!["t.md".to_owned()]));
+}
+
+#[test]
+fn a_title_is_added_below_the_settings() {
+    let mut ui = Ui::with("a");
+    ui.command('n');
+    ui.rt.state.edit = rune::TextEdit::new("---\ntags: a\n---\n本文");
+    ui.rt.state.edit.focused = true;
+    ui.rt.state.edit.set_caret("---\nta".len());
+    ui.rt.window_focus(false);
+    assert_eq!(ui.text(), "---\ntags: a\n---\n# 無題 1\n本文");
+    assert_eq!(ui.rt.state.edit.focus, "---\nta".len());
+    assert_eq!(ui.read("無題 1.md"), ui.text());
+
+    // 題名の上にある設定に移っても、題名を離れたことになる。
+    let mut ui = Ui::named("題.md", "---\ntags: a\n---\n# 題\n本文");
+    ui.retitle("新しい");
+    ui.key(Key::Up);
+    ui.wait(0.1);
+    assert_eq!(ui.files_there(), ["新しい.md"]);
+}
+
+#[test]
+fn a_taken_title_gets_a_number_and_keeps_its_text() {
+    let mut ui = Ui::named("題.md", "# 題\n卵");
+    fs::write(ui.notes().join("買い物.md"), "前からある").unwrap();
+    ui.retitle("買い物");
+    ui.leave_title();
+    assert_eq!(ui.open_file(), ui.notes().join("買い物 2.md"));
+    assert_eq!((ui.read("買い物 2.md"), ui.read("買い物.md")), ("# 買い物\n卵".into(), "前からある".into()));
+    assert_eq!(ui.files_there(), ["買い物 2.md", "買い物.md"]);
+}
+
+#[test]
+fn only_the_case_can_change() {
+    let mut ui = Ui::named("note.md", "# note\n卵");
+    ui.retitle("Note");
+    ui.leave_title();
+    assert_eq!((ui.files_there(), ui.open_file()), (vec!["Note.md".into()], &*ui.notes().join("Note.md")));
+}
+
+#[test]
+fn undo_brings_the_old_name_back() {
+    let mut ui = Ui::named("題.md", "# 題\n卵");
+    ui.retitle("買い物");
+    ui.leave_title();
+    assert_eq!(ui.files_there(), ["買い物.md"]);
+    ui.command('z');
+    assert_eq!(ui.text(), "# 題\n卵");
+    ui.leave_title();
+    ui.rt.window_focus(false);
+    assert_eq!((ui.files_there(), ui.read("題.md")), (vec!["題.md".into()], "# 題\n卵".into()));
+}
+
+#[test]
+fn composing_in_the_title_does_not_rename() {
+    let mut ui = Ui::named("題.md", "# 題\n卵");
+    let end = "# 題".len();
+    ui.rt.state.edit.set_selection(end, end);
+    ui.rt.frame(0.0);
+    ui.composing("めい");
+    ui.wait(3.0);
+    assert_eq!(ui.files_there(), ["題.md"]);
+    ui.typed("名");
+    ui.wait(1.0);
+    assert_eq!((ui.files_there(), ui.read("題.md")), (vec!["題.md".into()], "# 題名\n卵".into()));
+    ui.leave_title();
+    assert_eq!(ui.files_there(), ["題名.md"]);
+}
+
+#[test]
+fn names_given_elsewhere_stay() {
+    let today = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
+    let daily = format!("daily/{today}.md");
+    for (name, text) in [
+        ("t.md", "# 題\n卵"),
+        (daily.as_str(), &format!("# {today}\n卵")),
+        ("買い物 (競合 2026-12-22 153045).md", "# 買い物\n卵"),
+        ("買い物.txt", "# 買い物\n卵"),
+        ("../外.md", "# 外\n卵"),
+    ] {
+        for title in ["新しい", ""] {
+            let mut ui = Ui::named(name, text);
+            let path = ui.open_file().to_owned();
+            ui.retitle(title);
+            ui.leave_title();
+            ui.rt.window_focus(false);
+            assert_eq!((ui.open_file(), ui.text()), (path.as_path(), &*format!("# {title}\n卵")), "{name}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), ui.text());
+        }
+    }
+    let mut ui = Ui::with("一行目");
+    ui.typed("だけ");
+    ui.click("new");
+    assert_eq!((ui.files_there(), ui.on_disk()), (vec!["t.md".into()], "一行目だけ".into()));
+}
+
+#[test]
+fn a_dated_note_is_renamed_only_after_its_title_changes() {
+    let name = "2026-12-29 192344.md";
+    let mut ui = Ui::named(name, "# 題\n卵");
+    ui.typed("と牛乳");
+    ui.rt.state.edit.set_selection("# 題".len(), "# 題".len());
+    ui.rt.frame(0.0);
+    ui.leave_title();
+    ui.rt.window_focus(false);
+    assert_eq!((ui.files_there(), ui.read(name)), (vec![name.into()], "# 題\n卵と牛乳".into()));
+    ui.retitle("買い物");
+    ui.leave_title();
+    assert_eq!(ui.files_there(), ["買い物.md"]);
+}
+
+#[test]
+fn saving_with_the_key_leaves_the_title_alone() {
+    let mut ui = Ui::named("買い物.md", "# 買い物\n卵");
+    ui.retitle("");
+    ui.command('s');
+    assert_eq!((ui.text(), ui.read("買い物.md")), ("# \n卵", "# \n卵".into()));
+    assert_eq!(ui.files_there(), ["買い物.md"]);
+}
+
+#[test]
+fn leaving_the_window_or_quitting_renames() {
+    type Leave = fn(&mut Ui);
+    let ways: [Leave; 3] = [
+        |ui| ui.rt.window_focus(false),
+        |ui| _ = ui.rt.request_quit(rune::QuitReason::User),
+        |ui| ui.click("recent-0"),
+    ];
+    for leave in ways {
+        let mut ui = Ui::with("a");
+        ui.command('n');
+        ui.typed("買い物");
+        leave(&mut ui);
+        assert_eq!(
+            (ui.files_there(), ui.read("買い物.md")),
+            (vec!["t.md".into(), "買い物.md".into()], "# 買い物".into())
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_rename_keeps_the_text() {
+    let mut ui = Ui::named("題.md", "# 題\n卵");
+    let failed = |ui: &Ui| matches!(ui.rt.state.notice, Some(Notice::RenameFailed(_)));
+    ui.retitle("買い物");
+    set_mode(&ui.notes(), 0o555);
+    if fs::write(ui.notes().join("x"), "").is_ok() {
+        return set_mode(&ui.notes(), 0o755); // root
+    }
+    ui.leave_title();
+    let first = (failed(&ui), ui.files_there(), ui.read("題.md"));
+    set_mode(&ui.notes(), 0o755);
+    assert_eq!(first, (true, vec!["題.md".into()], "# 買い物\n卵".into()));
+    ui.key(Key::Up);
+    ui.leave_title();
+    assert_eq!((failed(&ui), ui.files_there()), (false, vec!["買い物.md".into()]));
+
+    // 一覧を読めなければ、空いている名前が分からない。別のメモに移っても、知らせは残す。
+    ui.retitle("別の題");
+    set_mode(&ui.notes(), 0o333);
+    ui.command('n');
+    let second = (failed(&ui), ui.read("買い物.md"));
+    set_mode(&ui.notes(), 0o755);
+    assert_eq!(second, (true, "# 別の題\n卵".into()));
+    assert_eq!(ui.text(), "# 無題 1");
+}
+
+/// まだファイルのないメモでも、名前を決められなければ、前の名前で保存して知らせる。
+#[cfg(unix)]
+#[test]
+fn a_new_note_is_saved_even_when_its_name_cannot_be_checked() {
+    let mut ui = Ui::with("a");
+    ui.command('n');
+    ui.typed("買い物");
+    set_mode(&ui.notes(), 0o333);
+    let listed = fs::read_dir(ui.notes()).is_ok(); // root なら読める
+    ui.key(Key::Enter);
+    let failed = matches!(ui.rt.state.notice, Some(Notice::RenameFailed(_)));
+    set_mode(&ui.notes(), 0o755);
+    if !listed {
+        assert!(failed);
+        assert_eq!(ui.read("無題 1.md"), "# 買い物\n");
+    }
+}
+
+#[test]
+fn a_note_changed_elsewhere_is_not_renamed_over() {
+    let mut ui = Ui::named("題.md", "# 題\n卵");
+    ui.retitle("買い物");
+    fs::write(ui.notes().join("題.md"), "# 題\n外").unwrap();
+    ui.leave_title();
+    let Some(Notice::Conflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
+    assert_eq!(fs::read_to_string(copy).unwrap(), "# 買い物\n卵");
+    assert_eq!((ui.read("題.md"), ui.text()), ("# 題\n外".into(), "# 題\n外"));
+    assert_eq!(ui.files_there().len(), 2);
+
+    for title in ["買い物", ""] {
+        let mut ui = Ui::named("題.md", "# 題\n卵");
+        ui.retitle(title);
+        fs::remove_file(ui.notes().join("題.md")).unwrap();
+        ui.key(Key::Down);
+        assert_eq!(ui.rt.state.notice, Some(Notice::Deleted));
+        assert_eq!((ui.text(), ui.files_there().len()), (&*format!("# {title}\n卵"), 0));
+    }
+}
+
+/// 外で書き換わった題名には、頼まれていないので合わせない。
+#[test]
+fn a_title_changed_elsewhere_does_not_rename() {
+    let mut ui = Ui::named("題.md", "# 題\n卵");
+    ui.typed("と牛乳");
+    fs::write(ui.notes().join("題.md"), "# 外の題\n卵").unwrap();
+    ui.rt.window_focus(false);
+    assert!(matches!(ui.rt.state.notice, Some(Notice::Conflict(_))));
+    ui.rt.window_focus(false);
+    ui.command('n');
+    assert_eq!(ui.read("題.md"), "# 外の題\n卵");
+}
+
+#[test]
+fn lists_and_history_follow_the_new_name() {
+    let mut ui = Ui::with("a");
+    let (old, new) = (ui.notes().join("題.md"), ui.notes().join("買い物.md"));
+    fs::write(&old, "# 題\n卵").unwrap();
+    ui.open(&old);
+    ui.rt.state.toggle_pin(&old);
+    ui.retitle("買い物");
+    // 題名を打った直後に切り替えても、戻れる。
+    ui.open(&ui.note());
+    assert!(new.is_file() && !old.exists());
+    assert_eq!(ui.rt.state.pins.entries(), std::slice::from_ref(&new));
+    assert_eq!(ui.rt.state.recent.entries(), [ui.note(), new.clone()]);
+    ui.rt.state.travel(false);
+    assert_eq!(ui.open_file(), new);
+
+    // 開いているメモの前後の履歴も、名前に付いていく。
+    let newer = ui.notes().join("新しい.md");
+    ui.rt.state.travel(true);
+    ui.open(&new);
+    ui.open(&ui.note());
+    ui.open(&new);
+    ui.retitle("新しい");
+    ui.leave_title();
+    ui.rt.state.travel(false);
+    assert_eq!(ui.open_file(), ui.note());
+    ui.rt.state.travel(false);
+    assert_eq!(ui.open_file(), newer);
+
+    let end = ui.text().len();
+    ui.rt.state.edit.set_selection(end, end);
+    ui.rt.paste_content(ClipboardContent::new("").with_image(png()));
+    ui.wait_for("image-0");
+}
+
+/// 題名を打った直後に、自分の行や、自分の中の見つかったところを押しても開ける。
+#[test]
+fn a_note_can_be_picked_right_after_its_title_changes() {
+    let mut ui = Ui::named("題.md", "# 題\n卵");
+    ui.retitle("買い物");
+    ui.click("recent-0");
+    assert_eq!((ui.rt.state.notice.as_ref(), ui.files_there()), (None, vec!["買い物.md".to_owned()]));
+    assert_eq!((ui.open_file(), ui.text()), (&*ui.notes().join("買い物.md"), "# 買い物\n卵"));
+
+    ui.search("卵");
+    ui.click("hit-0");
+    ui.retitle("新しい");
+    ui.rt.update(|s, tx| s.open_hit(0, tx));
+    ui.rt.frame(0.0);
+    assert_eq!((ui.rt.state.notice.as_ref(), ui.files_there()), (None, vec!["新しい.md".to_owned()]));
+    let found = ui.text().find('卵').unwrap();
+    assert_eq!(ui.rt.state.edit.range(), (found, found + '卵'.len_utf8()));
+}
+
+/// 空の題名を補うと後ろがずれるが、入ったセルはそのまま書ける。
+#[test]
+fn a_cell_stays_open_when_the_title_is_filled_in() {
+    let mut ui = Ui::named("題.md", "# 題\n\n| a | b |\n| --- | --- |\n| 1 | 2 |");
+    ui.rt.state.step_out(0);
+    ui.retitle("");
+    let at = ui.text().find('1').unwrap();
+    ui.rt.state.edit.set_caret(at);
+    ui.rt.state.enter_table_at_caret();
+    ui.wait(0.1);
+    ui.typed("9");
+    ui.wait(1.0);
+    assert_eq!(ui.text(), "# 無題 1\n\n| a | b |\n| --- | --- |\n| 91 | 2 |");
+    assert_eq!((ui.files_there(), ui.read("無題 1.md")), (vec!["無題 1.md".into()], ui.text().to_owned()));
+}
+
+/// 絵文字を選んでいる間は、まだ題名を書いている。
+#[test]
+fn picking_an_emoji_for_the_title_does_not_rename() {
+    let mut ui = Ui::named("題.md", "# 題\n卵");
+    ui.retitle("");
+    ui.command('e');
+    ui.wait(1.0);
+    assert_eq!((ui.text(), ui.files_there()), ("# \n卵", vec!["題.md".to_owned()]));
+    ui.key(Key::Escape);
+    ui.typed("買い物");
+    ui.leave_title();
+    assert_eq!(ui.files_there(), ["買い物.md"]);
+}
+
+/// 初めて保存する前に同じ名前のファイルが届いても、関係のないメモとの競合にしない。
+#[test]
+fn a_new_note_makes_way_for_a_file_that_arrives_first() {
+    let mut ui = Ui::with("a");
+    ui.command('n');
+    fs::write(ui.notes().join("無題 1.md"), "# 届いた").unwrap();
+    // 触る前に気づいても、画面を届いた内容に入れ替えない。
+    ui.rt.state.check_disk();
+    assert_eq!(ui.text(), "# 無題 1");
+    ui.key(Key::Enter);
+    ui.typed("手元");
+    ui.wait(1.0);
+    assert!(ui.rt.state.notice.is_none(), "{:?}", ui.rt.state.notice);
+    assert_eq!((ui.read("無題 1.md"), ui.text()), ("# 届いた".into(), "# 無題 1\n手元"));
+    assert_eq!(ui.files_there(), ["t.md", "無題 1 2.md", "無題 1.md"]);
+
+    // 保存の直前に届いたとき。
+    let mut ui = Ui::with("a");
+    ui.command('n');
+    ui.key(Key::Enter);
+    ui.typed("手元");
+    fs::write(ui.notes().join("無題 1.md"), "# 届いた").unwrap();
+    ui.command('s');
+    assert!(ui.rt.state.notice.is_none(), "{:?}", ui.rt.state.notice);
+    assert_eq!((ui.read("無題 1.md"), ui.read("無題 1 2.md")), ("# 届いた".into(), "# 無題 1\n手元".into()));
+
+    // 1 度ファイルになったメモは、外で消えた後に別のものができたら、競合にする。
+    let path = ui.open_file().to_owned();
+    fs::remove_file(&path).unwrap();
+    ui.rt.state.check_disk();
+    ui.typed("続き");
+    fs::write(&path, "# 別").unwrap();
+    ui.command('s');
+    assert!(matches!(ui.rt.state.notice, Some(Notice::Conflict(_))), "{:?}", ui.rt.state.notice);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# 別");
 }
 
 #[test]

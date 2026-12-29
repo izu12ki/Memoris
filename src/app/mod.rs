@@ -6,6 +6,7 @@ mod fonts;
 mod images;
 mod install;
 mod keys;
+mod naming;
 mod popup;
 pub mod settings;
 mod settings_sync;
