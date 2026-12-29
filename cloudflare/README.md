@@ -22,11 +22,11 @@ For another computer, use **Copy connection code** and **Paste connection code**
 |---|---|---|
 | One note | 4 MB | Memoris |
 | One picture | 25 MB | Memoris |
-| All notes together | 1 GB | Cloudflare's free plan (Durable Object) |
+| All notes together | 0.95 GB | Memoris, to stop before the 1 GB of Cloudflare's free plan |
 | All pictures together | 9.5 GB | Memoris, to stop before R2's free 10 GB |
 | Deleted notes and pictures | kept 30 days | Memoris |
 
-The Worker refuses a file over its limit, and new pictures once the total is reached. The total for notes is the size of the Durable Object's database, so it includes deleted notes that are still kept. Cloudflare's free amounts are for your whole account, and R2 use beyond them is billed.
+The Worker refuses a file over its limit, and anything that needs more space once a total is reached. Deleting still works, and the space comes back 30 days later. The total for notes is the size of the Durable Object's database, so it includes deleted notes that are still kept. It stops early because at 1 GB Cloudflare refuses new and changed rows, and a deletion writes some too. Cloudflare's free amounts are for your whole account, and R2 use beyond them is billed.
 
 ## Get a deleted file back
 
@@ -38,16 +38,22 @@ These commands are for a Unix shell (bash or zsh). They keep the key out of your
 read -rs KEY
 ```
 
-Then:
+Then, with your Worker's address:
 
 ```bash
 URL=https://your-worker.workers.dev
 auth() { printf 'header = "Authorization: Bearer %s"\n' "$KEY"; }
+```
 
-# List deleted files with their id and path. If "more" is true, add ?after=<next> for the rest.
+List the deleted files with their id and path. If `more` is true, add `?after=<next>` for the rest:
+
+```bash
 auth | curl --config - "$URL/v1/deleted"
+```
 
-# Save one of them, by id.
+Save one of them, by id:
+
+```bash
 auth | curl --config - --fail "$URL/v1/deleted/1" -o restored.md
 ```
 
