@@ -126,7 +126,11 @@ On Linux and Windows, use Ctrl in place of ⌘, and Ctrl+H for ⌥⌘F. Keeping 
 
 Click a checkbox to check it. Bullets and checkboxes turn back into `-` and `[ ]` when the caret touches them; code fences do while the caret is inside. Notes are saved 0.3 seconds after you stop typing.
 
-A new note starts with the heading `# Untitled 1`, already selected, so you can type the title right away. Press Enter or Tab to move on to the text. A title can contain any character. Pasting several lines replaces the heading with what you pasted. If you write nothing, no file is created.
+A new note starts with the heading `# Untitled 1`, already selected, so you can type the title right away. Press Enter or Tab to move on to the text. A title can contain any character. Pasting several lines replaces the heading with what you pasted; if that has no title, Memoris adds one when you leave the note or the window. If you write nothing, no file is created.
+
+The file is named after the title: `# Shopping list` is saved as `Shopping list.md`. If you change the title, the file is renamed when you leave the title line, the note or the window. Characters that do not work in file names on every system, such as `/` and `:`, become `-` in the file name only. If the name is taken, a number is added, as in `Shopping list 2.md`. If you leave the title empty, Memoris fills in `Untitled 1`, or the next free number.
+
+A file whose name does not match its title, such as one you named yourself, keeps its name, and so do daily notes. `[[wiki links]]` are not rewritten when a note is renamed. Notes that older versions named by date and time, such as `2026-12-29 192344.md`, are renamed when you change their titles. To rename them all at once, press **Rename to match titles** in Settings → General, which is there only if you have such notes. Memoris lists the new names before it changes anything.
 
 Click a table cell to edit it in place. Right-click it to sort, add or delete rows and columns, or to move, duplicate or align a column. Drag the handle above a column to move it, or click the handle and press Backspace to delete the column. The handle to the left of a row works the same way, except that the header row stays first. While you drag, a line shows where the row or column will go. Right-click a row handle to add, move, duplicate or delete rows.
 
@@ -156,6 +160,8 @@ Memoris syncs while it is open: shortly after launch, when you come back to the 
 
 If two computers changed the same note, the version that reached Cloudflare first keeps the name, and the other is saved beside it as `name (conflict date time).md`. When you connect a folder for the first time, its notes and those in Cloudflare are combined in the same way.
 
+If you change a note's title on one computer, its file is renamed on the others too. Update Memoris on all of them together. Version 0.11.1 and older do not follow the new name: they get a new note, and the old one moves to `removed`. Until then, the old one may briefly show the text `Memoris moved this note: …`.
+
 ### Deleting
 
 A note or picture that you delete on one computer is removed from the others. If it was changed on one and deleted on another, it is kept.
@@ -173,7 +179,7 @@ So that a lost folder does not empty every computer, Memoris stops syncing, and 
 - **Delete everywhere:** the missing files are deleted from Cloudflare and from your other computers, which move them to `removed`. Cloudflare keeps them for 30 days.
 - **Restore from server:** Cloudflare's copies are downloaded back into your folder. Nothing is deleted.
 
-Files that you only moved or renamed inside the notes folder do not count, because their contents are still there. Nor does a deleted file that has an identical copy in the folder. They still count if you also edited them, if another computer has deleted or changed the remaining file, or if the new name, or a folder it is in, starts with `.` and so is not synced. If you are asked after such a move, **Delete everywhere** sends the edited files under their new names and deletes the old ones, but files under a `.` name stay only on this computer. **Restore from server** brings the old names back beside the new ones.
+Files that you only moved or renamed inside the notes folder do not count, because their contents are still there. Nor does a deleted file that has an identical copy in the folder. They still count if you also edited them (unless Memoris renamed them to match their titles), if another computer has deleted or changed the remaining file, or if the new name, or a folder it is in, starts with `.` and so is not synced. If you are asked after such a move, **Delete everywhere** sends the edited files under their new names and deletes the old ones, but files under a `.` name stay only on this computer. **Restore from server** brings the old names back beside the new ones.
 
 After changing the folder, sync waits until you press **Sync this folder** in Settings → Sync, which combines the two. A file that Memoris cannot read or sync, such as one in an unreadable subfolder, is not counted as deleted.
 
@@ -189,10 +195,10 @@ The computers that receive a deletion are not asked. They move the file to the `
 | All pictures together | 9.5 GB | Memoris, to stop before R2's free 10 GB |
 | Deleted notes and pictures | kept 30 days | Memoris |
 
-- A file over its limit is not synced. It stays on your device and is listed in Settings → Sync.
+- A file over its limit is not synced. It stays on your device and is listed in Settings → Sync. If you changed the title of a note that is over the limit, its old name and text stay on the server until the note fits again.
 - A file whose name has characters that do not work on every system, such as `\`, is not synced either, and is listed in the same place.
 - If you change only upper and lower case in a folder's name, the change is not passed on to your other computers.
-- When storage is full, sync shows “Storage full” and Cloudflare takes nothing that needs more space. Your notes are still saved on your device, and what fits is still synced. The rest is tried again when space frees up, when you press **Sync now**, and at the next launch. Deleting still works and frees space 30 days later. A file that you move or rename meanwhile, without editing it, keeps its old name on your other computers until there is space; a new file under that old name waits too.
+- When storage is full, sync shows “Storage full” and Cloudflare takes nothing that needs more space. Your notes are still saved on your device, and what fits is still synced. The rest is tried again when space frees up, when you press **Sync now**, and at the next launch. Deleting still works and frees space 30 days later. A file that you move or rename meanwhile, without editing it, or a note whose title you change, keeps its old name on your other computers until there is space; a new file under that old name waits too.
 - The bottom right of the window shows how much you use, and changes colour from 80% of 1 GB or 10 GB, or while some files are not synced. Press it to open Settings → Sync. It counts only what Memoris stores. Cloudflare's free amounts are for your whole account, and R2 use beyond them is billed.
 - The free plan also has a daily limit. If you reach it, Memoris says so and sync waits until 00:00 UTC, or a little longer.
 
