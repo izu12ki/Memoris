@@ -29,6 +29,8 @@ pub fn join(folder: &str, name: &str) -> String {
 
 /// フォルダの中の、ディスクの上の名前と、NFC にした名前。
 pub fn names_in(folder: &Path) -> io::Result<Vec<(OsString, String)>> {
+    #[cfg(test)]
+    listed::add();
     let name = |entry: io::Result<fs::DirEntry>| {
         let name = entry?.file_name();
         let shown = rune_unicode::to_nfc(&name.to_string_lossy()).into_owned();
@@ -95,6 +97,24 @@ fn flush_now(folder: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn flush_now(_: &Path) -> io::Result<()> {
     Ok(())
+}
+
+/// テストで、`names_in` がフォルダを読んだ回数を数える。
+#[cfg(test)]
+pub mod listed {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn add() {
+        COUNT.set(COUNT.get() + 1);
+    }
+
+    pub fn take() -> usize {
+        COUNT.take()
+    }
 }
 
 /// テストでは待たずに、どのフォルダを待つかを覚える。
