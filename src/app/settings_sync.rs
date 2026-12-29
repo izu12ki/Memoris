@@ -5,7 +5,7 @@ use super::sync::{Handing, KeyProblem, NotConnected, Phase};
 use super::update::REPOSITORY;
 use super::view::with;
 use crate::i18n::{SyncWords, Words};
-use crate::sync::{Account, BadUrl, Skip, Stopped, Usage, clean_url};
+use crate::sync::{Account, BadUrl, CurlProblem, MIN_CURL, Skip, Stopped, Usage, clean_url};
 use rune::tok::{self, type_};
 use rune::{Color, El, TextEdit, Tx, col, oklch, row, text, text_input};
 use std::fs;
@@ -423,6 +423,10 @@ fn followed(first: &str, next: &str) -> String {
 fn stop(why: &Stopped, w: &SyncWords, copy: &str, retry: &str) -> String {
     match why {
         Stopped::Offline => w.offline,
+        Stopped::Curl(why) => {
+            let words = if *why == CurlProblem::Missing { w.no_curl } else { w.old_curl };
+            return words.replace("{version}", &min_curl());
+        }
         Stopped::Unauthorized => return fix_key(w.wrong_key, w, copy, retry),
         Stopped::Misconfigured => return fix_key(w.server_without_key, w, copy, retry),
         Stopped::DailyLimit => w.daily_limit,
@@ -435,6 +439,10 @@ fn stop(why: &Stopped, w: &SyncWords, copy: &str, retry: &str) -> String {
         Stopped::Server(code) => return w.server.replace("{code}", &code.to_string()),
     }
     .to_owned()
+}
+
+fn min_curl() -> String {
+    format!("{}.{}", MIN_CURL.0, MIN_CURL.1)
 }
 
 fn key_problem(why: &KeyProblem, w: &SyncWords, retry: &str) -> String {
@@ -530,6 +538,8 @@ fn stopped_briefly(phase: &Phase, w: &SyncWords) -> Option<(&'static str, bool)>
         Phase::Broken => (w.short_stopped, false),
         Phase::Stopped(why) => match why {
             Stopped::Offline => (w.short_offline, false),
+            Stopped::Curl(CurlProblem::Missing) => (w.short_no_curl, true),
+            Stopped::Curl(CurlProblem::TooOld) => (w.short_old_curl, true),
             Stopped::Unauthorized => (w.short_wrong_key, true),
             Stopped::DailyLimit => (w.short_daily_limit, false),
             Stopped::Full => (w.short_full, true),

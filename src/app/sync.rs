@@ -428,7 +428,9 @@ impl Timing {
                 self.failures = 0;
                 self.hold = Hold::No;
             }
-            Some(Stopped::Offline | Stopped::Disk(_) | Stopped::Server(_)) => self.failed(clock),
+            Some(Stopped::Offline | Stopped::Curl(_) | Stopped::Disk(_) | Stopped::Server(_)) => {
+                self.failed(clock)
+            }
             Some(Stopped::DailyLimit) => self.hold = Hold::Midnight(next_midnight(time)),
             Some(
                 Stopped::Unauthorized
@@ -738,7 +740,7 @@ impl Worker {
             return Err(NotConnected::SettingsInside);
         }
         let remote = Remote::new((self.outside.transport)(account, cancel));
-        remote.status().map_err(|e| NotConnected::Server(stopped(e)))?;
+        remote.status().map_err(|e| NotConnected::Server(remote.explain(stopped(e))))?;
         if cancel.is_cancelled() {
             return Err(NotConnected::Server(Stopped::Offline));
         }
@@ -1279,6 +1281,16 @@ mod tests {
         timing.saved(20.0);
         timing.finished(None, false, 21.0, at(0));
         assert_eq!(next(&timing, 21.0), Some(23.0));
+    }
+
+    /// curl を入れれば直るので、つながらないときと同じように、間を延ばしながら試す。
+    #[test]
+    fn a_problem_with_curl_is_retried_like_being_offline() {
+        let mut timing = Timing::default();
+        for delay in [5.0, 10.0, 20.0, 40.0, 80.0, 160.0, 300.0, 300.0] {
+            round(&mut timing, Some(Stopped::Curl(sync::CurlProblem::Missing)), false, 100.0);
+            assert_eq!(next(&timing, 100.0), Some(100.0 + delay));
+        }
     }
 
     #[test]

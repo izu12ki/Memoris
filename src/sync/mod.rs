@@ -15,7 +15,7 @@ pub mod scan;
 pub use account::{
     Account, BadUrl, clean_url, forget_key, load_key, load_or_make_key, new_key, save_key, use_system_store,
 };
-pub use curl::{Cancel, Curl};
+pub use curl::{Cancel, Curl, MIN_CURL};
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
 pub(crate) use engine::stopped;
 pub use engine::{Answer, Hooks, Places, Report, Skip, Stopped, sync};
@@ -54,15 +54,32 @@ pub struct Response {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Offline;
 
+/// つながらない理由のうち、この端末の curl のこと。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurlProblem {
+    Missing,
+    /// `MIN_CURL` より古い。
+    TooOld,
+}
+
 /// サーバーとのやりとり。同時に送るので、届く順は決まらない。
 pub trait Transport: Send {
     /// 答えは `requests` と同じ順。
     fn send(&self, requests: &[Request]) -> Vec<Result<Response, Offline>>;
+
+    /// `Offline` の後にだけ呼び、curl のせいだったかを調べる。curl を使わないなら None。
+    fn curl_problem(&self) -> Option<CurlProblem> {
+        None
+    }
 }
 
 impl Transport for Box<dyn Transport> {
     fn send(&self, requests: &[Request]) -> Vec<Result<Response, Offline>> {
         (**self).send(requests)
+    }
+
+    fn curl_problem(&self) -> Option<CurlProblem> {
+        (**self).curl_problem()
     }
 }
 

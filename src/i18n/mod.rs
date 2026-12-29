@@ -254,6 +254,8 @@ pub struct SyncWords {
     pub cannot_reach: &'static str,
     /// ここから、本文の右下に出す短い言葉。
     pub short_offline: &'static str,
+    pub short_no_curl: &'static str,
+    pub short_old_curl: &'static str,
     pub short_wrong_key: &'static str,
     pub short_full: &'static str,
     pub short_daily_limit: &'static str,
@@ -262,6 +264,9 @@ pub struct SyncWords {
     pub short_stopped: &'static str,
     /// ここから、止まった理由と、次にすること。
     pub offline: &'static str,
+    /// `{version}` は、同期に使える、いちばん古い curl。
+    pub no_curl: &'static str,
+    pub old_curl: &'static str,
     pub wrong_key: &'static str,
     pub server_without_key: &'static str,
     pub daily_limit: &'static str,
@@ -438,6 +443,8 @@ mod tests {
                 (sync.skipped, "{n}"),
                 (sync.more_skipped, "{n}"),
                 (sync.server, "{code}"),
+                (sync.no_curl, "{version}"),
+                (sync.old_curl, "{version}"),
                 (sync.fix_key, "{paste}"),
                 (sync.fix_key, "{copy}"),
                 (sync.fix_key, "{retry}"),
