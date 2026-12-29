@@ -146,12 +146,13 @@ You need a Cloudflare account and a GitHub or GitLab account. Sync also uses you
 
 1. Open Settings (⌘,) → **Sync**.
 2. Press **Open R2** and sign up for R2, Cloudflare's file storage, which holds your pictures. It is free up to 10 GB, but Cloudflare asks for a payment method.
-3. Press **Start syncing**. Memoris copies a new key and opens Cloudflare's setup page, which copies the server's code into your GitHub or GitLab account and runs it. Paste the key into `MEMORIS_KEY` there and finish.
+3. Press **Start syncing**. Memoris copies a new key and opens Cloudflare's setup page, which copies the server's code into your GitHub or GitLab account and runs it. Paste the key into `MEMORIS_KEY` there and finish. Leave the other fields as they are, and keep **Protect with Cloudflare Access** off, or Memoris cannot connect.
+   - If it says "Your GitHub authorization has expired", open [Installed GitHub Apps](https://github.com/settings/installations), uninstall **Cloudflare Workers and Pages**, then open the setup page again and connect GitHub. Until you connect it again, your other projects that Cloudflare deploys from GitHub stop deploying automatically.
 4. The setup screens call the server a Worker. To find its address (`https://…workers.dev`), open **Workers & Pages** in the Cloudflare dashboard and select it. Paste the address into Memoris and press **Connect**.
 
 On your other computers, you do not set up Cloudflare again: press **Copy connection code** on the first one and **Paste connection code** on the other. **Stop syncing** leaves your notes both on the device and in Cloudflare. Updating Memoris does not update the server in your account.
 
-Memoris syncs while it is open: shortly after launch, when you come back to the window, a few seconds after a save, every minute while the window is in front, and when you quit. When you quit, it sends what you typed and had not sent yet, and waits at most 2 seconds. What was not sent, and changes made by other apps since the last sync, go at the next launch. Offline, you can keep writing; changes are sent once you are connected.
+Memoris syncs while it is open: shortly after launch, when you come back to the window, a few seconds after a save, every minute while the window is in front, and when you quit. When you quit, it sends what you typed and had not sent yet, and waits at most 2 seconds. What was not sent, and changes made by other apps since the last sync, go at the next launch. Offline, you can keep writing; changes are sent once you are connected. Notes written or changed on another computer appear in the list on the left, newest first, up to 20 together with the ones you opened.
 
 If two computers changed the same note, the version that reached Cloudflare first keeps the name, and the other is saved beside it as `name (conflict date time).md`. When you connect a folder for the first time, its notes and those in Cloudflare are combined in the same way.
 

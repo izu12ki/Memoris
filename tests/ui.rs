@@ -3527,9 +3527,14 @@ impl Cloud {
 
     /// ほかの端末が書く。
     fn put(&self, path: &str, body: impl AsRef<[u8]>) {
+        self.put_dated(path, body, None);
+    }
+
+    /// ほかの端末が、`modified` に書いたことにする。
+    fn put_dated(&self, path: &str, body: impl AsRef<[u8]>, modified: Option<u64>) {
         let body = body.as_ref().to_vec();
         let hash = rune_sha::hex_lower(&rune_sha::sha256(&body));
-        let upload = Upload { path: path.into(), base: self.seq(path), hash, modified: None, body };
+        let upload = Upload { path: path.into(), base: self.seq(path), hash, modified, body };
         Remote::new(self.server.clone()).put(vec![upload]).remove(0).unwrap();
     }
 
@@ -3572,9 +3577,12 @@ impl Ui {
         Ui::start_with(dir, cloud)
     }
     fn start_with(dir: TempDir, cloud: &Cloud) -> Ui {
+        Ui::sized_with(dir, cloud, (900.0, 640.0))
+    }
+    fn sized_with(dir: TempDir, cloud: &Cloud, size: (f32, f32)) -> Ui {
         let mut state = State::start(dir.path().join("cfg"), &["ja-JP".to_owned()]);
         state.syncing.outside = cloud.outside();
-        Ui::run(dir, state, (900.0, 640.0))
+        Ui::run(dir, state, size)
     }
     fn phase(&self) -> &Phase {
         &self.rt.state.syncing.phase
@@ -5318,12 +5326,38 @@ fn the_usage_is_shown_only_while_syncing() {
     assert!(settings_text(&mut ui).contains("Memoris の分だけの数字です"), "「同期」が開く");
 }
 
+/// ほかの端末で作ったり直したりしたメモは、開いたことがなくても、新しい順に一覧に出る。開いているメモは一番上のまま。
+#[test]
+fn notes_from_other_devices_are_listed() {
+    let titles = |ui: &Ui| ui.rt.state.titles.iter().map(|(_, title)| title.clone()).collect::<Vec<_>>();
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    assert_eq!(titles(&ui), ["a"]);
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis() as u64;
+    cloud.put_dated("古い.md", "# 古い", Some(now - 60_000));
+    cloud.put_dated("sub/新しい.md", "# 新しい", Some(now - 30_000));
+    cloud.put("絵.png", "png");
+    ui.sync_now();
+    assert_eq!(titles(&ui), ["a", "新しい", "古い"]);
+    assert!(ui.shown().contains("新しい"));
+    // 直したメモは上がり、題名も新しくなる
+    cloud.put_dated("古い.md", "# 直した", Some(now - 10_000));
+    ui.sync_now();
+    assert_eq!(titles(&ui), ["a", "直した", "新しい"]);
+    // 消したメモは出さない
+    cloud.delete("sub/新しい.md");
+    ui.sync_now();
+    assert_eq!(titles(&ui), ["a", "直した"]);
+    // 開き直しても残り、開いていたメモから始まる
+    let ui = ui.restart_with(&cloud);
+    assert_eq!(titles(&ui), ["a", "直した"]);
+    assert_eq!(ui.rt.state.doc.as_ref().unwrap().text, "a");
+}
+
 /// 日時の名前のメモを標準の大きさの窓で開いても、どの言語でも、使用量と保存の状態が両方見える。
 #[test]
 fn the_usage_is_shown_in_every_language_at_the_usual_size() {
-    let Ui { rt, dir } = Ui::synced("a", &Cloud::new());
-    drop(rt);
-    let mut ui = Ui::sized(dir, "ja-JP", (900.0, 640.0));
+    let mut ui = Ui::synced("a", &Cloud::new());
     ui.rt.update(|s, _| {
         s.syncing.phase = Phase::Ready;
         let doc = s.doc.as_mut().unwrap();
@@ -5341,7 +5375,11 @@ fn the_usage_is_shown_in_every_language_at_the_usual_size() {
             let words = line.unwrap().text.unwrap();
             let whole = rune::text::measure(&words, &[], rune::tok::type_::LABEL, None).0;
             let (status, usage) = (ui.rect("status"), ui.rect("sync-usage"));
-            assert!(status[2] >= whole - 1.0, "{language:?}: 「{words}」が切れている");
+            let phase = ui.phase();
+            assert!(
+                status[2] >= whole - 1.0,
+                "{language:?} {phase:?}: 「{words}」が切れている {status:?} {whole}"
+            );
             assert!(status[0] + status[2] <= usage[0], "{language:?} {status:?} {usage:?}");
         }
     }
@@ -5413,9 +5451,8 @@ fn stop_syncing_stays_in_its_place() {
 /// 狭くても、使用量は短くして出す。ファイル名まで切れるときだけ省く。止まっていることは、いつでも分かる。
 #[test]
 fn the_usage_gives_way_to_the_file_name() {
-    let Ui { rt, dir } = Ui::synced("a", &Cloud::new());
-    drop(rt);
-    let mut ui = Ui::sized(dir, "ja-JP", (420.0, 360.0));
+    let cloud = Cloud::new();
+    let mut ui = Ui::sized_with(Ui::synced("a", &cloud).dir, &cloud, (420.0, 360.0));
     let usage = memoris::sync::Usage { notes: 900_000_000, images: 5 };
     ui.rt.update(|s, _| {
         s.toggle_sidebar();

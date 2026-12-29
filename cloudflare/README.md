@@ -7,7 +7,7 @@ This is the server that [Memoris](https://github.com/izu12ki/Memoris), a Markdow
 You need a Cloudflare account and a GitHub or GitLab account. In Memoris, open Settings → **Sync**:
 
 1. Press **Open R2** and sign up for R2 first. It is free up to 10 GB, but Cloudflare asks for a payment method.
-2. Press **Start syncing**. Memoris copies a new key and opens the Deploy to Cloudflare page, which copies this code into your account and deploys it. Paste the key into `MEMORIS_KEY`.
+2. Press **Start syncing**. Memoris copies a new key and opens the Deploy to Cloudflare page, which copies this code into your account and deploys it. Paste the key into `MEMORIS_KEY`, and keep **Protect with Cloudflare Access** off.
 3. Find the Worker's address (`https://…workers.dev`): open **Workers & Pages** in the Cloudflare dashboard and select the Worker. Paste the address into Memoris and press **Connect**.
 
 For another computer, use **Copy connection code** and **Paste connection code**.
