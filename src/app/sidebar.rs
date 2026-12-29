@@ -17,6 +17,8 @@ const SEARCH_KEY: &str = if cfg!(target_os = "macos") { "⇧⌘F" } else { "Ctrl
 
 /// 上端の帯の高さ。
 const BAR: f32 = 36.0;
+/// サイドバーの幅。
+pub(super) const SIDE: f32 = 210.0;
 const BAR_KEY: &str = "title-bar";
 
 static SIDEBAR: Icon = Icon {
@@ -119,7 +121,7 @@ pub fn sidebar(s: &State, inset: f32, dark: bool) -> El {
     };
     col()
         .key("side")
-        .w(210.0)
+        .w(SIDE)
         .h_full()
         .fill(t.card)
         .child(bar(s, Some(inset), dark).key("side-title-bar"))

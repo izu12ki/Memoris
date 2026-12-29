@@ -8,6 +8,7 @@ mod install;
 mod keys;
 mod popup;
 pub mod settings;
+mod settings_sync;
 mod sidebar;
 mod state;
 mod switcher;

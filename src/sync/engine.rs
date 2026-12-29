@@ -45,6 +45,18 @@ pub enum Answer {
     RestoreFromServer,
 }
 
+/// そのファイルだけを同期しない理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    TooLarge,
+    /// この OS か、サーバーでは使えない名前。
+    BadName,
+    /// 大文字と小文字か、濁点の書き方だけが違う名前のファイルが、ほかにある。
+    SameName,
+    /// サーバーに行だけがあり、中身がない。
+    NoContent,
+}
+
 #[derive(Debug, Default)]
 pub struct Report {
     pub usage: Option<Usage>,
@@ -53,8 +65,8 @@ pub struct Report {
     pub conflicts: Vec<PathBuf>,
     /// ほかの端末の内容を書いたパス。
     pub written: Vec<PathBuf>,
-    /// 名前か大きさのために、同期していないファイル。サーバーに中身がないものも入る。
-    pub skipped: Vec<String>,
+    /// 同期していないファイルと、その理由。
+    pub skipped: BTreeMap<String, Skip>,
     /// `ManyGone` で尋ねる、なくなったファイルの `key`。`Answer::DeleteEverywhere` に入れて返す。
     pub gone: BTreeSet<String>,
     pub stopped: Option<Stopped>,
@@ -126,11 +138,11 @@ pub fn sync<T: Transport>(
     }
     // 名前が使えずに待っている行も、毎回すべて知らせる
     let unusable = round.waiting.values().filter(|row| !row.deleted && !round.is_usable(&row.path));
-    let skipped: BTreeSet<String> =
-        unusable.map(|row| row.path.clone()).chain(round.skipped.clone()).collect();
+    let skipped =
+        unusable.map(|row| (row.path.clone(), Skip::BadName)).chain(round.skipped.clone()).collect();
     Report {
         usage: remote.usage(),
-        skipped: skipped.into_iter().collect(),
+        skipped,
         work_left: round.work_left || finished == Err(None),
         stopped: finished.err().flatten().or(round.unfinished).or(saved.err().flatten()),
         ..round.report
@@ -226,7 +238,7 @@ struct Round<'a, T: Transport> {
     folders: BTreeMap<String, (PathBuf, String)>,
     /// 書く直前にディスクにあった、すべての名前の `key` と、フォルダか。
     there: BTreeMap<String, bool>,
-    skipped: BTreeSet<String>,
+    skipped: BTreeMap<String, Skip>,
     /// 一部だけできなかった理由。ほかのファイルは続ける。
     unfinished: Option<Stopped>,
     /// 同期の間に変わったので、次の回に回したものがある。
@@ -264,7 +276,7 @@ impl<'a, T: Transport> Round<'a, T> {
             scan: Scan::default(),
             folders: BTreeMap::new(),
             there: BTreeMap::new(),
-            skipped: BTreeSet::new(),
+            skipped: BTreeMap::new(),
             unfinished: None,
             work_left: false,
             unflushed: BTreeSet::new(),
@@ -353,9 +365,11 @@ impl<T: Transport> Round<'_, T> {
         self.work_left = false;
         let refused = |path: &&String| !is_safe(path) || path.contains(char::REPLACEMENT_CHARACTER);
         let unusable = self.scan.files.values().map(|local| &local.path).filter(|path| !self.is_usable(path));
-        let skipped = self.scan.too_large.iter().chain(&self.scan.clashing);
-        let skipped = skipped.chain(self.scan.unknown.iter().filter(refused)).chain(unusable);
-        self.skipped = skipped.cloned().collect();
+        let bad_names = self.scan.unknown.iter().filter(refused).chain(unusable);
+        let skipped = bad_names.map(|path| (path, Skip::BadName));
+        let skipped = skipped.chain(self.scan.clashing.iter().map(|path| (path, Skip::SameName)));
+        let skipped = skipped.chain(self.scan.too_large.iter().map(|path| (path, Skip::TooLarge)));
+        self.skipped = skipped.map(|(path, why)| (path.clone(), why)).collect();
         Ok(())
     }
 
@@ -702,7 +716,7 @@ impl<T: Transport> Round<'_, T> {
                     }
                     // 行を読んだ後に消えたか、中身だけがなくなった。行は待たせておく
                     Err(Failure::NotFound) => {
-                        self.skipped.insert(file.row.path.clone());
+                        self.skipped.insert(file.row.path.clone(), Skip::NoContent);
                         answers.has_doubt = true;
                     }
                     Err(failure) => self.refused(&file.key, &file.row.path, failure, &mut answers),
@@ -1078,7 +1092,7 @@ impl<T: Transport> Round<'_, T> {
             ErrorKind::NotADirectory
             | ErrorKind::IsADirectory
             | ErrorKind::InvalidFilename
-            | ErrorKind::InvalidInput => drop(self.skipped.insert(path.to_owned())),
+            | ErrorKind::InvalidInput => drop(self.skipped.insert(path.to_owned(), Skip::BadName)),
             // 書く間に、手元が変わった
             ErrorKind::NotFound | ErrorKind::AlreadyExists => self.work_left = true,
             _ => drop(self.unfinished.get_or_insert(Stopped::Disk(format!("{path}: {error}")))),
@@ -1155,7 +1169,7 @@ impl<T: Transport> Round<'_, T> {
                     }
                 };
                 if body.len() as u64 > max_bytes(file.local.kind) {
-                    self.skipped.insert(path.clone());
+                    self.skipped.insert(path.clone(), Skip::TooLarge);
                     continue;
                 }
                 let hash = hash(&body);
@@ -1210,10 +1224,13 @@ impl<T: Transport> Round<'_, T> {
             }
             // やり直しても残るなら、サーバーがほかのファイルと同じ名前とみなしている
             Failure::NameTaken | Failure::Stale(_) => {
-                self.skipped.insert(path.to_owned());
+                self.skipped.insert(path.to_owned(), Skip::SameName);
                 answers.again = true;
             }
-            Failure::TooLarge | Failure::Unexpected(400 | 413) => drop(self.skipped.insert(path.to_owned())),
+            Failure::TooLarge | Failure::Unexpected(413) => {
+                self.skipped.insert(path.to_owned(), Skip::TooLarge);
+            }
+            Failure::Unexpected(400) => drop(self.skipped.insert(path.to_owned(), Skip::BadName)),
             other => answers.stop(stopped(other)),
         }
     }
@@ -1433,7 +1450,7 @@ mod tests {
         /// すべて済み、飛ばしたものもない。
         fn sync_all(&self, server: &FakeServer) -> Report {
             let report = self.sync(server);
-            assert_eq!((&report.stopped, &report.skipped), (&None, &vec![]));
+            assert_eq!((&report.stopped, &report.skipped), (&None, &BTreeMap::new()));
             assert_eq!(self.record().waiting, []);
             report
         }
@@ -1471,6 +1488,14 @@ mod tests {
 
     fn map(files: &[(&str, &str)]) -> BTreeMap<String, String> {
         files.iter().map(|(path, text)| (path.to_string(), text.to_string())).collect()
+    }
+
+    fn skips(files: &[(&str, Skip)]) -> BTreeMap<String, Skip> {
+        files.iter().map(|(path, why)| (path.to_string(), *why)).collect()
+    }
+
+    fn bad_names(files: &[&str]) -> BTreeMap<String, Skip> {
+        files.iter().map(|path| (path.to_string(), Skip::BadName)).collect()
     }
 
     /// 同じサーバーの 2 台で、`files` を同期し終えたところ。
@@ -1970,7 +1995,7 @@ mod tests {
         let file = b.at("sub/a.md");
         let transport = just_before(&server, Method::Get, "A.md", move || fs::write(&file, "mine").unwrap());
         let report = b.run(transport, None);
-        assert_eq!((report.stopped, report.skipped), (None, vec![]));
+        assert_eq!((report.stopped, report.skipped), (None, BTreeMap::new()));
         assert_eq!(b.files(), map(&[("sub/a.md", "mine"), ("sub/b.md", "")]));
         b.sync_all(&server);
         let texts: BTreeSet<String> = b.files().into_values().collect();
@@ -2927,10 +2952,7 @@ mod tests {
         let seq = last_seq(&server);
         for _ in 0..2 {
             let report = b.sync(&server);
-            assert_eq!(
-                (report.stopped, report.skipped),
-                (None, vec!["C:a.md".into(), "CON.md".into(), "x./b.md".into()])
-            );
+            assert_eq!((report.stopped, report.skipped), (None, bad_names(&["C:a.md", "CON.md", "x./b.md"])));
             assert_eq!(b.files(), map(&[("a.md", "a")]));
         }
         // つながらない回にも、すべて知らせる
@@ -2941,7 +2963,7 @@ mod tests {
         // サーバーで消えたら、もう知らせない
         let remote = Remote::new(server.clone());
         remote.delete(&[("CON.md".into(), 3)]).remove(0).unwrap();
-        assert_eq!(b.sync(&server).skipped, ["C:a.md", "x./b.md"]);
+        assert_eq!(b.sync(&server).skipped, bad_names(&["C:a.md", "x./b.md"]));
         // 使える OS では、そのまま受け取る
         b.places.windows = false;
         if cfg!(not(windows)) {
@@ -2953,7 +2975,7 @@ mod tests {
             b.sync(&server);
             assert!(server.body("C:a.md").is_some());
             b.write("d:e.md", "x");
-            assert!(b.sync(&server).skipped.contains(&"d:e.md".to_owned()));
+            assert!(b.sync(&server).skipped.contains_key("d:e.md"));
             assert_eq!(server.body("d:e.md"), None);
         }
     }
@@ -2970,7 +2992,9 @@ mod tests {
         {
             b.write("z.md", &format!("{status}{body}"));
             let report = b.run(answering(&server, Method::Put, "a.md", status, body), None);
-            assert_eq!((report.stopped, report.skipped), (None, vec!["a.md".into(), "big.md".into()]));
+            let why = if status == 400 { Skip::BadName } else { Skip::TooLarge };
+            let want = skips(&[("a.md", why), ("big.md", Skip::TooLarge)]);
+            assert_eq!((report.stopped, report.skipped), (None, want));
             assert_eq!(server.body("z.md"), Some(format!("{status}{body}").into_bytes()));
         }
         // 大きすぎるファイルには書かず、行は待たせる
@@ -3036,9 +3060,10 @@ mod tests {
         }
         a.sync_all(&server);
         let missing = r#"{"error":"not-found"}"#;
-        for (status, body, stopped, skipped) in
-            [(404, missing, None, vec!["b.md".to_owned()]), (200, "other", Some(Stopped::Offline), vec![])]
-        {
+        for (status, body, stopped, skipped) in [
+            (404, missing, None, skips(&[("b.md", Skip::NoContent)])),
+            (200, "other", Some(Stopped::Offline), BTreeMap::new()),
+        ] {
             let report = b.run(answering(&server, Method::Get, "b.md", status, body), None);
             assert_eq!((report.stopped, report.skipped), (stopped, skipped));
             assert_eq!((b.read("b.md"), b.read("p.png")), (None, Some("p.png".into())));
@@ -3094,7 +3119,7 @@ mod tests {
         a.write("b.md", "b");
         a.write("c.md", "c");
         let report = a.run(answering(&server, Method::Put, "b.md", 409, r#"{"error":"name-taken"}"#), None);
-        assert_eq!((report.stopped, report.skipped), (None, vec!["b.md".into()]));
+        assert_eq!((report.stopped, report.skipped), (None, skips(&[("b.md", Skip::SameName)])));
         assert!(server.body("c.md").is_some());
     }
 
@@ -3295,10 +3320,7 @@ mod tests {
         put(&server, "z.md", 0, "z");
         for _ in 0..2 {
             let report = b.sync(&server);
-            assert_eq!(
-                (report.stopped, report.skipped),
-                (None, vec!["file.md/b.md".into(), "folder.md".into()])
-            );
+            assert_eq!((report.stopped, report.skipped), (None, bad_names(&["file.md/b.md", "folder.md"])));
         }
         assert_eq!(b.read("z.md"), Some("z".into()));
     }
@@ -3853,7 +3875,7 @@ mod tests {
             for name in 0..devices.len() {
                 let report = sync_one(name, 0, usize::MAX, false).unwrap();
                 let left = (report.stopped, report.skipped, report.work_left);
-                assert_eq!(left, (None, vec![], false), "{round} {name}");
+                assert_eq!(left, (None, BTreeMap::new(), false), "{round} {name}");
             }
         }
         // 最後の回には、もう何も送らない。2 台が互いに直し続けていれば、終わらない

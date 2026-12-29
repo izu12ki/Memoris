@@ -3,6 +3,7 @@ use super::editor::{MONO, SANS, css_family};
 use super::fonts::{self, Slot};
 use super::install;
 use super::keys::{self, Command};
+use super::settings_sync;
 use super::sidebar::button;
 use super::state::{Notice, State};
 use super::sync::Window;
@@ -31,6 +32,7 @@ pub enum Tab {
     General,
     Appearance,
     Editor,
+    Sync,
 }
 
 impl State {
@@ -53,6 +55,7 @@ impl State {
                 if let Some(page) = &mut s.fonts {
                     page.finish_typing();
                 }
+                s.sync_page.finish_typing();
                 s.sync_focus(Window::Settings, false);
             });
         self.settings = Some(tx.open_shared_window(spec));
@@ -237,7 +240,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .fill(t.card)
         .child(tab("tab-general", w.general, Tab::General))
         .child(tab("tab-appearance", w.appearance, Tab::Appearance))
-        .child(tab("tab-editor", w.editor, Tab::Editor));
+        .child(tab("tab-editor", w.editor, Tab::Editor))
+        .child(tab("tab-sync", w.sync.tab, Tab::Sync));
     let window = row().w_full().h_full().fill(t.bg).child(side);
     if let Some(page) = &s.fonts {
         return window.child(fonts::view(s, page, dark));
@@ -246,6 +250,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Tab::General => general(s, dark),
         Tab::Appearance => appearance(s, dark),
         Tab::Editor => editing(s, dark),
+        Tab::Sync => settings_sync::rows(s, dark),
     };
     let mut card = col().w_full().px(18.0).radius(10.0).fill(t.card).border(1.0, t.card_border);
     for (n, row) in rows.into_iter().enumerate() {
@@ -266,6 +271,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(Notice::ConfigError(e) | Notice::ConfigNotSaved(e)) = &s.notice {
         let message = format!("{}（{e}）", w.config_not_saved);
         page = page.child(text(message).role("alert").font(type_::LABEL).color(t.text).wrap());
+    }
+    if let Some(notice @ (Notice::KeyNotForgotten(_) | Notice::NotDisconnected { .. })) = &s.notice {
+        let message = text(notice.message(w)).role("alert").font(type_::LABEL).color(t.text).wrap();
+        page = page.child(message);
     }
     window.child(page.child(card))
 }
@@ -400,7 +409,7 @@ fn editing(s: &State, dark: bool) -> Vec<El> {
 }
 
 /// 名前と説明を左に、`control` を右に置く。
-fn item(title: &str, detail: &str, control: El, dark: bool) -> El {
+pub(super) fn item(title: &str, detail: &str, control: El, dark: bool) -> El {
     let t = tok::theme(dark);
     let mut words = col().grow(1.0).min_w(0.0).gap(3.0);
     words = words.child(text(title.to_owned()).font(type_::BODY).color(t.text).wrap());
@@ -410,7 +419,7 @@ fn item(title: &str, detail: &str, control: El, dark: bool) -> El {
     row().w_full().min_h(56.0).py(10.0).gap(16.0).center_y().child(words).child(control)
 }
 
-fn framed(key: &'static str, label: &str, dark: bool) -> El {
+pub(super) fn framed(key: &'static str, label: &str, dark: bool) -> El {
     button(key, label, true, dark).focusable(true)
 }
 
