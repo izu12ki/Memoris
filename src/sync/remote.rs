@@ -41,6 +41,32 @@ pub struct Row {
     pub deleted: bool,
 }
 
+/// この版が知らない拡張子か種類の行。新しい Memoris が送ったもので、読めるようになる版まで、触らずに取っておく。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unknown {
+    pub path: String,
+    pub seq: u64,
+    pub deleted: bool,
+    /// 届いたままの JSON。
+    pub value: Value,
+}
+
+/// 一覧の 1 行。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Listed {
+    Known(Row),
+    Unknown(Unknown),
+}
+
+/// `changes` の答え。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Changes {
+    pub rows: Vec<Row>,
+    pub unknown: Vec<Unknown>,
+    /// 次に渡す `since`。
+    pub next: u64,
+}
+
 /// サーバーが使っているバイト数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usage {
@@ -59,6 +85,8 @@ pub enum Failure {
     DailyLimit,
     /// `base` が古い。サーバーの今の行が付く。
     Stale(Row),
+    /// `base` が古く、サーバーの今の行は、この版が知らない種類のもの。
+    StaleUnknown,
     /// 大文字と小文字だけが違う名前があり、`base` がその行のものではない。
     NameTaken,
     TooLarge,
@@ -73,7 +101,7 @@ impl Failure {
     /// 1 日の上限には、書き終えた後に達することもある。
     pub fn is_refusal(&self) -> bool {
         match self {
-            Failure::Offline | Failure::DailyLimit | Failure::Stale(_) => false,
+            Failure::Offline | Failure::DailyLimit | Failure::Stale(_) | Failure::StaleUnknown => false,
             Failure::Unexpected(status) => (400..500).contains(status),
             _ => true,
         }
@@ -107,22 +135,26 @@ impl<T: Transport> Remote<T> {
         id.ok_or(Failure::Unexpected(reply.status))
     }
 
-    /// `since` より後に変わった行と、次に渡す `since`。
-    /// フォルダの外に出るパス（`is_safe`）の行は入れない。
-    pub fn changes(&self, mut since: u64) -> Result<(Vec<Row>, u64), Failure> {
-        let mut rows = Vec::new();
+    /// `since` より後に変わった行。フォルダの外に出るパス（`is_safe`）の行は入れない。
+    pub fn changes(&self, mut since: u64) -> Result<Changes, Failure> {
+        let mut changes = Changes::default();
         loop {
             let reply = self.ask(format!("/v1/changes?since={since}"))?;
             let (page, next, more) = page(&reply.body).ok_or(Failure::Unexpected(reply.status))?;
             // 続きがあるなら、次の位置は最後の行の seq。進まない答えを、いつまでも読み続けない
-            let goes_on = next > since && page.last().is_some_and(|row| row.seq == next);
+            let goes_on = next > since && page.last().is_some_and(|listed| listed.place().1 == next);
             if next < since || (more && !goes_on) {
                 return Err(Failure::Unexpected(reply.status));
             }
-            rows.extend(page.into_iter().filter(|row| is_safe(&row.path)));
+            for listed in page.into_iter().filter(|listed| is_safe(listed.place().0)) {
+                match listed {
+                    Listed::Known(row) => changes.rows.push(row),
+                    Listed::Unknown(row) => changes.unknown.push(row),
+                }
+            }
             since = next;
             if !more {
-                return Ok((rows, since));
+                return Ok(Changes { next, ..changes });
             }
         }
     }
@@ -269,26 +301,42 @@ fn json(body: &[u8]) -> Option<Value> {
 }
 
 /// 1 ページの行と、次の位置と、続きがあるか。
-fn page(body: &[u8]) -> Option<(Vec<Row>, u64, bool)> {
+fn page(body: &[u8]) -> Option<(Vec<Listed>, u64, bool)> {
     let page = json(body)?;
-    let rows = page.get("rows")?.as_array()?.iter().map(row).collect::<Option<_>>()?;
+    let rows = page.get("rows")?.as_array()?.iter().map(listed).collect::<Option<_>>()?;
     Some((rows, page.get("next")?.as_u64()?, page.get("more")?.as_bool()?))
 }
 
-/// 約束どおりの形の行だけを読む。パスが安全かは、`is_safe` で別に確かめる。
-fn row(value: &Value) -> Option<Row> {
+impl Listed {
+    /// パスと `seq`。
+    fn place(&self) -> (&str, u64) {
+        match self {
+            Listed::Known(row) => (&row.path, row.seq),
+            Listed::Unknown(row) => (&row.path, row.seq),
+        }
+    }
+}
+
+/// 約束どおりの形の行だけを読む。拡張子と種類の組だけは、知らないものも許す。
+/// パスが安全かは、`is_safe` で別に確かめる。
+pub(super) fn listed(value: &Value) -> Option<Listed> {
     let path = value.get("path")?.as_str()?.to_owned();
-    let hash = value.get("hash")?.as_str()?.to_owned();
-    let kind = Kind::of(&path)?;
-    let name = match kind {
-        Kind::Note => "note",
-        Kind::Image => "image",
-    };
-    (is_hash(&hash) && value.get("kind")?.as_str()? == name).then_some(())?;
+    let hash = value.get("hash")?.as_str().filter(|hash| is_hash(hash))?.to_owned();
     let (seq, size) = (value.get("seq")?.as_u64()?, value.get("size")?.as_u64()?);
+    let deleted = value.get("deleted")?.as_bool()?;
+    let name = value.get("kind")?.as_str()?;
+    let kind = Kind::of(&path).filter(|kind| {
+        name == match kind {
+            Kind::Note => "note",
+            Kind::Image => "image",
+        }
+    });
+    let Some(kind) = kind else {
+        return Some(Listed::Unknown(Unknown { path, seq, deleted, value: value.clone() }));
+    };
     // 並べる順にしか使わないので、おかしくても、ないことにする
     let modified = value.get("modified").and_then(Value::as_u64);
-    Some(Row { path, seq, hash, size, kind, modified, deleted: value.get("deleted")?.as_bool()? })
+    Some(Listed::Known(Row { path, seq, hash, size, kind, modified, deleted }))
 }
 
 pub(super) fn is_hash(text: &str) -> bool {
@@ -296,7 +344,10 @@ pub(super) fn is_hash(text: &str) -> bool {
 }
 
 fn safe_row(value: &Value) -> Option<Row> {
-    row(value).filter(|row| is_safe(&row.path))
+    match listed(value)? {
+        Listed::Known(row) => is_safe(&row.path).then_some(row),
+        Listed::Unknown(_) => None,
+    }
 }
 
 fn failure(status: u16, body: &[u8]) -> Failure {
@@ -305,7 +356,10 @@ fn failure(status: u16, body: &[u8]) -> Failure {
         Some(match reply.get("error")?.as_str()? {
             "unauthorized" => Failure::Unauthorized,
             "misconfigured" => Failure::Misconfigured,
-            "stale" => Failure::Stale(safe_row(reply.get("row")?)?),
+            "stale" => match listed(reply.get("row")?).filter(|listed| is_safe(listed.place().0))? {
+                Listed::Known(row) => Failure::Stale(row),
+                Listed::Unknown(_) => Failure::StaleUnknown,
+            },
             "name-taken" => Failure::NameTaken,
             "too-large" => Failure::TooLarge,
             "full" => Failure::Full,
@@ -451,7 +505,7 @@ mod tests {
         let first = format!(r#"{{"rows":[{}],"next":4,"more":true}}"#, json_row("a.md", 4));
         let second = format!(r#"{{"rows":[{}],"next":9,"more":false}}"#, json_row("b.png", 9));
         let (remote, transport) = canned(vec![api(200, &first), api(200, &second)]);
-        let (rows, next) = remote.changes(3).unwrap();
+        let Changes { rows, next, .. } = remote.changes(3).unwrap();
         assert_eq!(rows.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["a.md", "b.png"]);
         assert_eq!((rows[1].kind, next), (Kind::Image, 9));
         assert_eq!(*transport.targets.lock().unwrap(), ["/v1/changes?since=3", "/v1/changes?since=4"]);
@@ -466,9 +520,9 @@ mod tests {
         let remote = Remote::new(FakeServer::default());
         let count = PAGE_ROWS + 1;
         remote.put((0..count).map(|i| upload(&format!("{i}.md"), 0, "")).collect());
-        let (rows, next) = remote.changes(0).unwrap();
+        let Changes { rows, next, .. } = remote.changes(0).unwrap();
         assert_eq!((rows.len(), next), (count, count as u64));
-        assert_eq!(remote.changes(next), Ok((Vec::new(), next)));
+        assert_eq!(remote.changes(next), Ok(Changes { next, ..Changes::default() }));
     }
 
     #[test]
@@ -491,8 +545,11 @@ mod tests {
             r#"{"rows":[],"next":1e99,"more":false}"#.into(),
             with(r#""seq":4"#, r#""seq":"4""#),
             with(r#""seq":4,"#, ""),
-            with(r#""note""#, r#""folder""#),
-            with(r#""note""#, r#""image""#),
+            with(r#""kind":"note""#, r#""kind":1"#),
+            with(r#","kind":"note""#, ""),
+            // 知らない種類の行も、形は確かめる
+            with(r#""seq":4"#, r#""seq":"4""#).replace("note", "folder"),
+            with(&"0".repeat(64), "../../x").replace("note", "folder"),
             with(r#""deleted":false"#, r#""deleted":0"#),
             with(&"0".repeat(64), "../../x"),
             // 続きがあると言いながら、進まないか戻る
@@ -518,6 +575,35 @@ mod tests {
         );
     }
 
+    /// 新しい Memoris が送ったもの。ほかの行は止めない。
+    #[test]
+    fn rows_of_an_unknown_kind_are_set_apart() {
+        let row = |path: &str, seq, kind: &str| {
+            let row = json_row(path, seq);
+            let (start, _) = row.split_once(r#""kind":"#).unwrap();
+            format!(r#"{start}"kind":{kind:?},"deleted":false}}"#)
+        };
+        let rows = [
+            json_row("a.md", 1),
+            row("b.txt", 2, "text"),
+            row("c.md", 3, "page"),
+            row("d.png", 4, "note"),
+            row("e.pdf", 5, "image"),
+            row(".git/f.txt", 6, "text"),
+        ];
+        let first = format!(r#"{{"rows":[{}],"next":6,"more":true}}"#, rows.join(","));
+        let second = r#"{"rows":[],"next":6,"more":false}"#;
+        let changes = canned(vec![api(200, &first), api(200, second)]).0.changes(0).unwrap();
+        assert_eq!(changes.rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(), ["a.md"]);
+        let unknown: Vec<_> = changes.unknown.iter().map(|row| (row.path.as_str(), row.seq)).collect();
+        assert_eq!(unknown, [("b.txt", 2), ("c.md", 3), ("d.png", 4), ("e.pdf", 5)]);
+
+        let stale = format!(r#"{{"error":"stale","row":{}}}"#, rows[2]);
+        let (remote, _) = canned(vec![api(409, &stale), api(200, &rows[2])]);
+        let answers = remote.put(vec![upload("c.md", 0, ""), upload("c.md", 0, "")]);
+        assert_eq!(answers, [Err(Failure::StaleUnknown), Err(Failure::Unexpected(200))]);
+    }
+
     /// 更新日時がないか、おかしい行も、ほかは使う。
     #[test]
     fn a_strange_time_of_change_does_not_stop_a_row() {
@@ -531,7 +617,7 @@ mod tests {
         ] {
             let row = json_row("a.md", 4).replace('}', &format!("{time}}}"));
             let (remote, _) = canned(vec![api(200, &format!(r#"{{"rows":[{row}],"next":4,"more":false}}"#))]);
-            assert_eq!(remote.changes(0).unwrap().0[0].modified, want, "{time}");
+            assert_eq!(remote.changes(0).unwrap().rows[0].modified, want, "{time}");
         }
     }
 
@@ -550,7 +636,7 @@ mod tests {
         let rows: Vec<_> = bad.iter().chain(&["ok.md"]).map(|path| json_row(path, 4)).collect();
         let (remote, _) =
             canned(vec![api(200, &format!(r#"{{"rows":[{}],"next":4,"more":false}}"#, rows.join(",")))]);
-        let (rows, next) = remote.changes(0).unwrap();
+        let Changes { rows, next, .. } = remote.changes(0).unwrap();
         assert_eq!(rows.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["ok.md"]);
         assert_eq!(next, 4);
 
@@ -602,7 +688,7 @@ mod tests {
         let rows: Vec<_> = NOT_ON_WINDOWS.iter().map(|path| json_row(path, 4)).collect();
         let (remote, _) =
             canned(vec![api(200, &format!(r#"{{"rows":[{}],"next":4,"more":false}}"#, rows.join(",")))]);
-        assert_eq!(remote.changes(0).unwrap().0.len(), NOT_ON_WINDOWS.len());
+        assert_eq!(remote.changes(0).unwrap().rows.len(), NOT_ON_WINDOWS.len());
     }
 
     #[test]

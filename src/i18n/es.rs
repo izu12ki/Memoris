@@ -240,6 +240,7 @@ pub(super) const WORDS: Words = Words {
         bad_name: "Este nombre no se puede usar",
         same_name: "El nombre coincide con el de otro archivo",
         no_content: "El servidor no tiene su contenido",
+        newer_kind: "Necesita una versión más nueva de Memoris",
         not_https: "Pega una URL que empiece por https://.",
         dashboard: "Esa es la URL del panel de Cloudflare. Pega la del Worker (…workers.dev).",
         not_a_url: "Eso no es una URL. Pega una del tipo …workers.dev.",

@@ -700,7 +700,7 @@ mod tests {
         let page = format!(r#"{{"rows":[{}],"next":{PAGE_ROWS},"more":false}}"#, rows.join(","));
         let (url, _) = serve(move |_| reply("200 OK", page.as_bytes()));
         let (curl, _temp) = curl(&url, KEY);
-        assert_eq!(Remote::new(curl).changes(0).unwrap().0.len(), PAGE_ROWS);
+        assert_eq!(Remote::new(curl).changes(0).unwrap().rows.len(), PAGE_ROWS);
     }
 
     #[test]

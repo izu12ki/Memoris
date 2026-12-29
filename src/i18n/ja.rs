@@ -240,6 +240,7 @@ pub(super) const WORDS: Words = Words {
         bad_name: "この名前は使えません",
         same_name: "名前がほかのファイルと重なっています",
         no_content: "サーバーに中身がありません",
+        newer_kind: "新しい Memoris が必要です",
         not_https: "https:// で始まる URL を貼り付けてください。",
         dashboard: "これは Cloudflare の管理画面の URL です。Worker の URL（…workers.dev）を貼り付けてください。",
         not_a_url: "URL として読めません。…workers.dev の形の URL を貼り付けてください。",

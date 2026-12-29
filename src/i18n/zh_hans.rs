@@ -240,6 +240,7 @@ pub(super) const WORDS: Words = Words {
         bad_name: "无法使用此名称",
         same_name: "名称与其他文件冲突",
         no_content: "服务器上没有内容",
+        newer_kind: "需要更新版本的 Memoris",
         not_https: "请粘贴以 https:// 开头的 URL。",
         dashboard: "这是 Cloudflare 控制台的 URL。请粘贴 Worker 的 URL（…workers.dev）。",
         not_a_url: "无法识别为 URL。请粘贴类似 …workers.dev 的 URL。",

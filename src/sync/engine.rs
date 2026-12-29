@@ -7,8 +7,9 @@ use super::files::{
 use super::remote::is_safe;
 use super::scan::{is_gone, is_same_folder};
 use super::{
-    Action, Change, CurlProblem, Doubt, Entry, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Record,
-    Remote, Row, Scan, Sending, Transport, Upload, Usage, decide, has_usable_name, key, scan, too_many,
+    Action, Change, Changes, CurlProblem, Doubt, Entry, Failure, Kind, Local, MAX_IMAGE_BYTES,
+    MAX_NOTE_BYTES, Record, Remote, Row, Scan, Sending, Transport, Unknown, Upload, Usage, decide,
+    has_usable_name, key, scan, too_many,
 };
 use crate::store::{Replacement, Stamp, conflict_path, daily_start, wait_for_disk, writing_after_others};
 use jiff::ToSpan as _;
@@ -55,6 +56,8 @@ pub enum Skip {
     SameName,
     /// サーバーに行だけがあり、中身がない。
     NoContent,
+    /// 新しい Memoris が送った、この版が知らない種類のファイル。
+    NewerKind,
 }
 
 #[derive(Debug, Default)]
@@ -133,7 +136,7 @@ pub fn sync<T: Transport>(
     let Ok(root) = fs::metadata(&places.folder) else {
         return Report { stopped: Some(Stopped::FolderMissing), ..Report::default() };
     };
-    let record = known.unwrap_or_else(|| new_record(String::new(), &places.folder));
+    let record = known.unwrap_or_else(|| Record::new(String::new(), &places.folder));
     let mut round = Round::new(places, remote, conflict_label, daily, now, hooks, root, record);
     let finished = round.run(answer);
     let saved = round.save();
@@ -142,8 +145,14 @@ pub fn sync<T: Transport>(
     }
     // 名前が使えずに待っている行も、毎回すべて知らせる
     let unusable = round.waiting.values().filter(|row| !row.deleted && !round.is_usable(&row.path));
-    let skipped =
-        unusable.map(|row| (row.path.clone(), Skip::BadName)).chain(round.skipped.clone()).collect();
+    // 知らない種類の行も同じ。消した印でも、手元にあるファイルを同期していないなら知らせる
+    let unknown = round.record.unknown.iter();
+    let unknown = unknown.filter(|(key, row)| !row.deleted || round.scan.files.contains_key(*key));
+    let skipped = unusable
+        .map(|row| (row.path.clone(), Skip::BadName))
+        .chain(unknown.map(|(_, row)| (row.path.clone(), Skip::NewerKind)))
+        .chain(round.skipped.clone())
+        .collect();
     let work_left = round.work_left || finished == Err(None);
     let stopped = finished.err().flatten().or(round.unfinished).or(saved.err().flatten());
     Report {
@@ -152,17 +161,6 @@ pub fn sync<T: Transport>(
         work_left,
         stopped: stopped.map(|why| remote.explain(why)),
         ..round.report
-    }
-}
-
-fn new_record(server: String, folder: &Path) -> Record {
-    Record {
-        server,
-        folder: folder.to_owned(),
-        since: 0,
-        files: BTreeMap::new(),
-        waiting: Vec::new(),
-        doubts: BTreeMap::new(),
     }
 }
 
@@ -431,8 +429,11 @@ impl<T: Transport> Round<'_, T> {
         circles.into_iter().min().map(|(_, circle)| circle).unwrap_or_default()
     }
 
-    /// 今サーバーにあるはずの中身。受け取って、まだ当てていない変更も含む。
+    /// 今サーバーにあるはずの中身。受け取って、まだ当てていない変更も含む。知らない種類の行は、変えないので数えない。
     fn live_hash(&self, key: &str) -> Option<&String> {
+        if self.record.unknown.contains_key(key) {
+            return None;
+        }
         match self.waiting.get(key) {
             Some(row) => (!row.deleted).then_some(&row.hash),
             None => self.known_hash(key),
@@ -524,7 +525,8 @@ impl<T: Transport> Round<'_, T> {
         let ends: BTreeSet<_> = plan.removals.iter().map(|(key, _)| key).chain(replaced).collect();
         let mut kept = Kept::new();
         for (key, local) in &self.scan.files {
-            if self.is_usable(&local.path) && !ends.contains(key) {
+            let is_synced = self.is_usable(&local.path) && !self.record.unknown.contains_key(key);
+            if is_synced && !ends.contains(key) {
                 kept.entry(local.hash.clone()).or_default().insert(key.clone());
             }
         }
@@ -578,7 +580,7 @@ impl<T: Transport> Round<'_, T> {
     fn meet_server(&mut self) -> Result<(), Halted> {
         let server = self.remote.status().map_err(|e| Some(stopped(e)))?;
         if self.record.server != server {
-            self.record = new_record(server, &self.places.folder);
+            self.record = Record::new(server, &self.places.folder);
             self.waiting.clear();
             self.is_dirty = true;
         }
@@ -589,10 +591,14 @@ impl<T: Transport> Round<'_, T> {
     /// サーバーの変更を `waiting` に入れる。前から待っているものより新しい行が来たら true。
     fn receive(&mut self) -> Result<bool, Halted> {
         self.received_at = SystemTime::now();
-        let (rows, since) = self.remote.changes(self.record.since).map_err(|e| Some(stopped(e)))?;
+        let Changes { rows, unknown, next: since } =
+            self.remote.changes(self.record.since).map_err(|e| Some(stopped(e)))?;
         let mut is_new = false;
         for row in rows {
             is_new |= !self.sent.contains(&row.seq) && self.wait_for(row);
+        }
+        for row in unknown {
+            is_new |= self.set_aside(row);
         }
         self.sent.clear();
         if since != self.record.since {
@@ -617,13 +623,35 @@ impl<T: Transport> Round<'_, T> {
     /// もう当てたか、もっと新しい行があるなら、何もせず false。
     fn wait_for(&mut self, row: Row) -> bool {
         let key = key(&row.path);
-        let known = self.record.files.get(&key).map(|entry| entry.seq);
-        if known.max(self.waiting.get(&key).map(|row| row.seq)) >= Some(row.seq) {
+        if self.newest(&key) >= Some(row.seq) {
             return false;
         }
+        self.record.unknown.remove(&key);
         self.waiting.insert(key, row);
         self.is_dirty = true;
         true
+    }
+
+    /// 知らない種類の行を取っておく。そのファイルには、知っている種類の新しい行が来るまで、何もしない。
+    fn set_aside(&mut self, row: Unknown) -> bool {
+        let key = key(&row.path);
+        if self.newest(&key) >= Some(row.seq) {
+            return false;
+        }
+        self.waiting.remove(&key);
+        self.record.unknown.insert(key, row);
+        self.is_dirty = true;
+        true
+    }
+
+    /// これまでに見た行の `seq`。
+    fn newest(&self, key: &str) -> Option<u64> {
+        let seqs = [
+            self.record.files.get(key).map(|entry| entry.seq),
+            self.waiting.get(key).map(|row| row.seq),
+            self.record.unknown.get(key).map(|row| row.seq),
+        ];
+        seqs.into_iter().flatten().max()
     }
 
     /// 記録とファイルを合わせ、待っていた行を終わりにする。
@@ -755,7 +783,7 @@ impl<T: Transport> Round<'_, T> {
             .collect();
         for key in keys {
             self.check_stop()?;
-            if self.is_hidden(&hidden, &key) {
+            if self.is_hidden(&hidden, &key) || self.record.unknown.contains_key(&key) {
                 continue;
             }
             let local = self.scan.files.get(&key).cloned();
@@ -999,9 +1027,7 @@ impl<T: Transport> Round<'_, T> {
             let name = kept.file_name().unwrap_or_default().to_string_lossy();
             let path = rune_unicode::to_nfc(&join(parent(&local.path), &name)).into_owned();
             let key = key(&path);
-            let is_taken = self.there.contains_key(&key)
-                || self.waiting.contains_key(&key)
-                || self.record.files.contains_key(&key);
+            let is_taken = self.there.contains_key(&key) || self.newest(&key).is_some();
             if !is_taken {
                 return (kept, path);
             }
@@ -1383,6 +1409,8 @@ impl<T: Transport> Round<'_, T> {
                 self.wait_for(row);
                 answers.again = true;
             }
+            // もう一度受け取れば、知らない種類と分かる
+            Failure::StaleUnknown => answers.again = true,
             // サーバーにその行がない。新しいファイルとして送り直す
             Failure::NotFound => {
                 self.is_dirty |= self.record.files.remove(key).is_some();
@@ -1436,7 +1464,7 @@ pub(crate) fn stopped(failure: Failure) -> Stopped {
         Failure::DailyLimit => Stopped::DailyLimit,
         Failure::Full => Stopped::Full,
         Failure::NotFound => Stopped::Server(404),
-        Failure::Stale(_) | Failure::NameTaken => Stopped::Server(409),
+        Failure::Stale(_) | Failure::StaleUnknown | Failure::NameTaken => Stopped::Server(409),
         Failure::TooLarge => Stopped::Server(413),
         Failure::Unexpected(status) => Stopped::Server(status),
     }
@@ -3196,6 +3224,109 @@ mod tests {
             assert!(b.sync(&server).skipped.contains_key("d:e.md"));
             assert_eq!(server.body("d:e.md"), None);
         }
+    }
+
+    /// 知らない種類の行は、消えたことにも、送ることも、上書きすることもしない。同じ名前のファイルが手元にあっても同じ。
+    #[test]
+    fn rows_of_an_unknown_kind_are_left_alone() {
+        let files = [("a.md", "a"), ("edited.md", "e"), ("gone.md", "g"), ("z.md", "z")];
+        let (server, a, b) = pair(&files);
+        // 拡張子も知らないもの
+        let hash = hash(b"text");
+        let upload = Upload { path: "new.txt".into(), base: 0, hash, modified: None, body: b"text".into() };
+        assert_eq!(Remote::new(server.clone()).put(vec![upload]), [Err(Failure::Unexpected(200))]);
+        ["a.md", "edited.md", "gone.md"].iter().for_each(|path| server.make_strange(path, true));
+        put(&server, "other.md", 0, "new here");
+        server.make_strange("other.md", true);
+        b.write("other.md", "mine");
+        b.write("edited.md", "edited here");
+        b.write("z.md", "z2");
+        b.delete("gone.md");
+        let want =
+            ["a.md", "edited.md", "gone.md", "new.txt", "other.md"].map(|path| (path, Skip::NewerKind));
+        let before = server.rows();
+        for _ in 0..2 {
+            let report = b.sync(&server);
+            assert_eq!((report.stopped, report.skipped, report.work_left), (None, skips(&want), false));
+        }
+        let mine = [("a.md", "a"), ("edited.md", "edited here"), ("other.md", "mine"), ("z.md", "z2")];
+        assert_eq!((b.files(), b.removed()), (map(&mine), BTreeMap::new()));
+        let others = |rows: Vec<Row>| rows.into_iter().filter(|row| row.path != "z.md").collect::<Vec<_>>();
+        assert_eq!(others(server.rows()), others(before));
+        assert_eq!(server.body("z.md"), Some("z2".into()));
+        // つながらない回にも、知らせる
+        server.fail_next(1);
+        assert_eq!(b.sync(&server).skipped.len(), want.len());
+
+        // 読めるようになれば、ふつうの変更として合わせ、どの文章も残る
+        for path in ["a.md", "edited.md", "gone.md", "other.md"] {
+            server.make_strange(path, false);
+        }
+        let report = b.sync(&server);
+        assert_eq!((report.stopped, report.skipped), (None, skips(&[("new.txt", Skip::NewerKind)])));
+        assert_eq!(b.read("other.md"), Some("new here".into()));
+        for text in ["mine", "edited here"] {
+            assert!(b.files().values().any(|now| now == text), "{text}");
+        }
+        assert!(a.sync(&server).stopped.is_none());
+        assert_eq!(a.files(), b.files());
+    }
+
+    /// 消した印も、知らない種類なら、手元のファイルを外さない。
+    #[test]
+    fn a_deletion_of_an_unknown_kind_removes_nothing() {
+        let (server, a, b) = pair(&[("a.md", "a"), ("b.md", "b")]);
+        a.delete("a.md");
+        a.sync_all(&server);
+        server.make_strange("a.md", true);
+        assert_eq!(b.sync(&server).skipped, skips(&[("a.md", Skip::NewerKind)]));
+        assert_eq!(b.read("a.md"), Some("a".into()));
+        // 手元にもなければ、知らせることはない
+        assert_eq!(a.sync(&server).skipped, BTreeMap::new());
+    }
+
+    /// 受け取るときには知っていた行が、送る間に、知らない種類に変わった。
+    #[test]
+    fn a_file_that_becomes_an_unknown_kind_while_sending_is_left_alone() {
+        let (server, a, _) = pair(&[("a.md", "a"), ("b.md", "b")]);
+        for (path, text) in [("a.md", Some("a2")), ("b.md", None)] {
+            text.map_or_else(|| a.delete(path), |text| a.write(path, text));
+            let method = if text.is_some() { Method::Put } else { Method::Delete };
+            let turn = || server.make_strange(path, true);
+            let report = a.run(just_before(&server, method, path, turn), None);
+            assert_eq!((report.stopped, report.skipped.get(path)), (None, Some(&Skip::NewerKind)));
+            assert_eq!(server.rows().iter().filter(|row| !row.deleted).count(), 2);
+        }
+    }
+
+    /// 知らない種類になったファイルを、手元で移すか、同じ中身のファイルを消しても、ほかの同期は止まらない。
+    #[test]
+    fn contents_of_an_unknown_kind_do_not_hold_up_the_others() {
+        let (server, a, _) = pair(&[("a.md", "same"), ("b.md", "same"), ("c.md", "c")]);
+        server.make_strange("a.md", true);
+        server.make_strange("c.md", true);
+        a.delete("b.md");
+        fs::rename(a.at("c.md"), a.at("d.md")).unwrap();
+        a.sync(&server);
+        let live: Vec<_> = server.rows().into_iter().filter(|row| !row.deleted).map(|row| row.path).collect();
+        assert_eq!(live, ["a.md", "c.md", "d.md"]);
+    }
+
+    /// 前の種類で待っていた行より、後から来た、知らない種類の行を信じる。逆も同じ。
+    #[test]
+    fn the_newest_row_wins_whether_its_kind_is_known_or_not() {
+        let (server, a, b) = pair(&[("a.md", "one")]);
+        a.write("a.md", "two");
+        a.sync_all(&server);
+        b.run(answering(&server, Method::Get, "a.md", 404, r#"{"error":"not-found"}"#), None);
+        assert_eq!(b.record().waiting.len(), 1);
+        server.make_strange("a.md", true);
+        b.sync(&server);
+        assert_eq!((b.record().waiting.len(), b.record().unknown.len()), (0, 1));
+        assert_eq!(b.read("a.md"), Some("one".into()));
+        server.make_strange("a.md", false);
+        b.sync_all(&server);
+        assert_eq!((b.read("a.md"), b.record().unknown.len()), (Some("two".into()), 0));
     }
 
     #[test]
@@ -5085,7 +5216,7 @@ mod tests {
         make_old(&device.at("old.png"), 0);
         let (remote, never) = (Remote::new(FakeServer::default()), || false);
         let (hooks, root) = (hooks(&never), fs::metadata(&device.places.folder).unwrap());
-        let record = new_record(String::new(), &device.places.folder);
+        let record = Record::new(String::new(), &device.places.folder);
         let mut round = Round::new(&device.places, &remote, "競合", "daily", NOW, &hooks, root, record);
         assert!(round.look().is_ok());
         for (path, trusts) in [("new.png", false), ("old.png", true)] {

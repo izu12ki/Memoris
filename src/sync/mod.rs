@@ -24,7 +24,8 @@ pub(crate) use files::is_inside;
 pub(crate) use files::{KEEP_REMOVED_DAYS, REMOVED_MARK};
 pub use record::{Change, Doubt, Entry, Record, Sending, start_over};
 pub use remote::{
-    Failure, Kind, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Remote, Row, Upload, Usage, has_usable_name,
+    Changes, Failure, Kind, Listed, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Remote, Row, Unknown, Upload, Usage,
+    has_usable_name,
 };
 pub use scan::{Local, Scan, key, scan};
 
@@ -100,7 +101,7 @@ mod tests {
         let id = remote.status().unwrap();
         assert!(!id.is_empty());
         assert_eq!(remote.status().unwrap(), id);
-        let start = remote.changes(0).unwrap().1;
+        let start = remote.changes(0).unwrap().next;
         let images = remote.usage().unwrap().images;
         let shift = |mut row: Row| {
             row.seq -= start;
@@ -180,7 +181,10 @@ mod tests {
         let _ = note("large note", put(upload("over.md", 0, &vec![b'a'; MAX_NOTE_BYTES as usize + 1])));
         let _ = note("large picture", put(upload("over.png", 0, &vec![0; MAX_IMAGE_BYTES as usize + 1])));
 
-        let (rows, next) = remote.changes(start).unwrap();
+        let other = put(upload("other.txt", 0, b"text"));
+        assert_eq!(other, Err(Failure::Unexpected(200)), "この版は送らないが、サーバーは受け取る");
+        let Changes { rows, unknown, next } = remote.changes(start).unwrap();
+        log.push(format!("other kinds: {:?}", unknown.iter().map(|row| &row.path).collect::<Vec<_>>()));
         log.push(format!("changes: {} {:?}", next - start, rows.into_iter().map(shift).collect::<Vec<_>>()));
         log.push(format!("images: {}", remote.usage().unwrap().images - images));
 
@@ -196,7 +200,7 @@ mod tests {
         let mut sorted = rows.clone();
         sorted.sort_by_key(|row| row.seq);
         let last = sorted[sorted.len() - 1].seq;
-        assert_eq!(remote.changes(next).unwrap(), (sorted, last));
+        assert_eq!(remote.changes(next).unwrap(), Changes { rows: sorted, unknown: Vec::new(), next: last });
         log
     }
 

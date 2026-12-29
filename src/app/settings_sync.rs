@@ -363,6 +363,7 @@ fn skipped(s: &State, dark: bool) -> Option<El> {
             Skip::BadName => w.bad_name,
             Skip::SameName => w.same_name,
             Skip::NoContent => w.no_content,
+            Skip::NewerKind => w.newer_kind,
         };
         list = list.child(quiet(&format!("{path} — {why}"), dark));
     }

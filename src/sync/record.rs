@@ -1,6 +1,6 @@
 //! 最後に同期したときの、フォルダとサーバーの様子。設定フォルダの `sync.json` に置く。鍵は入れない。
 use super::curl::LONGEST;
-use super::remote::{is_hash, is_safe};
+use super::remote::{Listed, Unknown, is_hash, is_safe, listed};
 use super::{Kind, Row, key};
 use crate::store::{Stamp, replace_own};
 use rune_json::{Value, json};
@@ -37,6 +37,10 @@ pub struct Record {
     /// 受け取ったが、まだ端末に当てていない行。`since` はもう過ぎているので、なくすと二度と届かない。
     /// 1 つの `key` に 1 行だけ。
     pub waiting: Vec<Row>,
+    /// この版が知らない種類の行。鍵は、パスの `key`。`since` はもう過ぎているので、届いたままの形で取っておく。
+    /// `load` は、そのときの版が知っている種類になった行を `waiting` に移す。だから、種類を増やした新しい版は、
+    /// `VERSION` を上げなくても、サーバーからもう一度受け取らなくても、更新の後の初めての同期で受け取れる。
+    pub unknown: BTreeMap<String, Unknown>,
     /// 済んだか分からないこと。鍵は、パスの `key`。済んだと分かれば消す。
     pub doubts: BTreeMap<String, Doubt>,
 }
@@ -124,6 +128,19 @@ pub struct Change {
 }
 
 impl Record {
+    /// まだ何も同期していない記録。
+    pub fn new(server: String, folder: &Path) -> Record {
+        Record {
+            server,
+            folder: folder.to_owned(),
+            since: 0,
+            files: BTreeMap::new(),
+            waiting: Vec::new(),
+            unknown: BTreeMap::new(),
+            doubts: BTreeMap::new(),
+        }
+    }
+
     /// 読めないか、壊れているか、知らない版なら None。サーバーとフォルダが今のものかは、呼ぶ側で確かめる。
     pub fn load(file: &Path) -> Option<Record> {
         let value = rune_json::parse_owned(&fs::read_to_string(file).ok()?).ok()?;
@@ -137,9 +154,18 @@ impl Record {
                 return None;
             }
         }
-        let waiting = value.get("waiting")?.as_array()?.iter().map(read_row).collect::<Option<Vec<_>>>()?;
+        let mut waiting =
+            value.get("waiting")?.as_array()?.iter().map(read_row).collect::<Option<Vec<_>>>()?;
+        let mut unknown = BTreeMap::new();
+        for value in value.get("unknown")?.as_array()? {
+            match listed(value)? {
+                Listed::Known(row) => waiting.push(row),
+                Listed::Unknown(row) => drop(unknown.insert(key(&row.path), row)),
+            }
+        }
         let keys: BTreeSet<String> = waiting.iter().map(|row| key(&row.path)).collect();
-        if keys.len() != waiting.len() {
+        let mut paths = waiting.iter().map(|row| &row.path).chain(unknown.values().map(|row| &row.path));
+        if keys.len() != waiting.len() || !paths.all(|path| is_safe(path)) {
             return None;
         }
         Some(Record {
@@ -148,6 +174,7 @@ impl Record {
             since: value.get("since")?.as_u64()?,
             files,
             waiting,
+            unknown,
             doubts: read_doubts(value.get("doubts")?)?,
         })
     }
@@ -180,6 +207,7 @@ impl Record {
             "since": (self.since),
             "files": (Value::Array(self.files.values().map(entry).collect())),
             "waiting": (Value::Array(self.waiting.iter().map(row).collect())),
+            "unknown": (Value::Array(self.unknown.values().map(|row| row.value.clone()).collect())),
             "doubts": (Value::Array(self.doubts.iter().map(write_doubt).collect())),
         });
         fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
@@ -205,8 +233,7 @@ pub fn start_over(file: &Path, folder: &Path, now: SystemTime) -> io::Result<()>
         doubt.expire(now);
         doubt.has_requests()
     });
-    let (files, waiting) = (BTreeMap::new(), Vec::new());
-    Record { server: old.server, folder: folder.to_owned(), since: 0, files, waiting, doubts }.save(file)
+    Record { doubts, ..Record::new(old.server, folder) }.save(file)
 }
 
 fn read_entry(value: &Value) -> Option<Entry> {
@@ -376,6 +403,7 @@ mod tests {
             since: u64::MAX,
             files: entries.into_iter().map(entry).collect(),
             waiting: vec![row("C:a.md", false), row("img/が.webp", true)],
+            unknown: [("b.txt".into(), unknown("B.txt", "text"))].into(),
             doubts: doubts().into_iter().map(|(key, doubt)| (key.into(), doubt)).collect(),
         }
     }
@@ -397,6 +425,14 @@ mod tests {
             ("removing.md", Doubt { change: Some(Change { hash: None, before }), ..Doubt::default() }),
             ("writing.md", Doubt { change: Some(Change { hash, before: None }), ..Doubt::default() }),
         ]
+    }
+
+    fn unknown(path: &str, kind: &str) -> Unknown {
+        let value = json!({
+            "path": path, "seq": 7, "hash": HASH, "size": 3, "kind": kind,
+            "modified": 1_600_000_000_123_u64, "deleted": false, "new": [1, "2"],
+        });
+        Unknown { path: path.into(), seq: 7, deleted: false, value }
     }
 
     fn row(path: &str, deleted: bool) -> Row {
@@ -429,6 +465,7 @@ mod tests {
             Record {
                 files: BTreeMap::new(),
                 waiting: Vec::new(),
+                unknown: BTreeMap::new(),
                 doubts: BTreeMap::new(),
                 since: 0,
                 ..record()
@@ -438,6 +475,21 @@ mod tests {
             assert_eq!(Record::load(&file), Some(record));
         }
         assert_eq!(fs::read_dir(dir.path().join("new")).unwrap().count(), 1);
+    }
+
+    /// 種類を増やした新しい版の代わりに、この版が知っている種類の行を、知らないものとして保存しておく。
+    #[test]
+    fn a_kind_learned_later_is_received() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sync.json");
+        let later = [("c.md".into(), unknown("c.md", "note")), ("b.txt".into(), unknown("b.txt", "text"))];
+        let before = Record { unknown: later.into(), ..record() };
+        before.save(&file).unwrap();
+        let now = Record::load(&file).unwrap();
+        assert_eq!(now.unknown.keys().collect::<Vec<_>>(), ["b.txt"]);
+        let row = now.waiting.iter().find(|row| row.path == "c.md").unwrap();
+        assert_eq!((row.seq, row.size, row.modified), (7, 3, Some(1_600_000_000_123)));
+        assert_eq!((now.since, now.waiting.len()), (before.since, before.waiting.len() + 1));
     }
 
     #[test]
@@ -499,6 +551,9 @@ mod tests {
             with("C:a.md", "../a.md"),
             with("C:a.md", "a.txt"),
             with("C:a.md", "IMG/が.WEBP"),
+            with(r#""unknown":["#, r#""x":["#),
+            with(r#""unknown":["#, r#""unknown":[null,"#),
+            with("B.txt", "../B.txt"),
             with(r#""doubts":["#, r#""x":["#),
             with(r#""doubts":["#, r#""doubts":[null,"#),
             with(r#""edited":true"#, r#""edited":1"#),
@@ -567,12 +622,8 @@ mod tests {
             ..Doubt::default()
         };
         let want = Record {
-            server: before.server,
-            folder: "/new".into(),
-            since: 0,
-            files: BTreeMap::new(),
-            waiting: Vec::new(),
             doubts: [("a.md".into(), kept)].into(),
+            ..Record::new(before.server, Path::new("/new"))
         };
         assert_eq!(Record::load(&file), Some(want));
     }
