@@ -243,6 +243,7 @@ pub(super) const WORDS: Words = Words {
         bad_name: "Dieser Name ist nicht möglich",
         same_name: "Der Name kollidiert mit einer anderen Datei",
         no_content: "Der Server hat keinen Inhalt dazu",
+        newer_kind: "Braucht eine neuere Version von Memoris",
         not_https: "Bitte eine URL einsetzen, die mit https:// beginnt.",
         dashboard: "Das ist die URL des Cloudflare-Dashboards. Bitte die URL des Workers (…workers.dev) einsetzen.",
         not_a_url: "Das ist keine URL. Bitte eine in der Form …workers.dev einsetzen.",

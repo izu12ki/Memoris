@@ -246,6 +246,7 @@ pub struct SyncWords {
     pub bad_name: &'static str,
     pub same_name: &'static str,
     pub no_content: &'static str,
+    pub newer_kind: &'static str,
     pub not_https: &'static str,
     pub dashboard: &'static str,
     pub not_a_url: &'static str,

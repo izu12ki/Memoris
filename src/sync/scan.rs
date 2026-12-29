@@ -262,14 +262,7 @@ mod tests {
     }
 
     fn empty() -> Record {
-        Record {
-            server: String::new(),
-            folder: PathBuf::new(),
-            since: 0,
-            files: BTreeMap::new(),
-            waiting: Vec::new(),
-            doubts: BTreeMap::new(),
-        }
+        Record::new(String::new(), Path::new(""))
     }
 
     /// 今の様子を覚えた記録。`hash` はわざと違うものにし、読んだかどうかを見分ける。

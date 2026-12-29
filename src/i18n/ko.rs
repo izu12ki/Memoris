@@ -240,6 +240,7 @@ pub(super) const WORDS: Words = Words {
         bad_name: "사용할 수 없는 이름입니다",
         same_name: "다른 파일과 이름이 겹칩니다",
         no_content: "서버에 내용이 없습니다",
+        newer_kind: "새 버전의 Memoris가 필요합니다",
         not_https: "https://로 시작하는 URL을 붙여넣으세요.",
         dashboard: "Cloudflare 대시보드의 URL입니다. Worker의 URL(…workers.dev)을 붙여넣으세요.",
         not_a_url: "URL이 아닙니다. …workers.dev 형태의 URL을 붙여넣으세요.",

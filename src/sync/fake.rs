@@ -5,7 +5,7 @@ use super::scan::key;
 use super::{Kind, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Method, Offline, Request, Response, Row, Transport};
 use rune_json::{Value, json};
 use rune_sha::{hex_lower, sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
@@ -47,6 +47,8 @@ struct State {
     pictures: HashMap<String, (u64, bool)>,
     /// 消したメモのバイト数。
     deleted: u64,
+    /// アプリが知らない種類だと答える行の `key`。
+    strange: HashSet<String>,
 }
 
 struct File {
@@ -97,6 +99,19 @@ impl FakeServer {
         state.max_notes = room.map_or(MAX_NOTES_TOTAL_BYTES, |room| state.note_bytes() + room);
     }
 
+    /// `path` の行を、新しい Memoris が、アプリの知らない種類か、また知っている種類に変えたことにする。
+    pub fn make_strange(&self, path: &str, is_strange: bool) {
+        let mut state = self.state();
+        state.seq += 1;
+        let (key, seq) = (key(path), state.seq);
+        state.files.get_mut(&key).expect("行がない").row.seq = seq;
+        if is_strange {
+            state.strange.insert(key);
+        } else {
+            state.strange.remove(&key);
+        }
+    }
+
     /// 消した印も入れた、すべての行。`seq` の順。
     pub fn rows(&self) -> Vec<Row> {
         self.state().rows()
@@ -135,7 +150,7 @@ impl Transport for FakeServer {
             }
             if state.limit > 0 {
                 state.limit -= 1;
-                let (status, body) = refusal(("daily-limit", None));
+                let (status, body) = state.refusal(("daily-limit", None));
                 return Ok(Response { status, headers: vec![("Memoris-Api".into(), "1".into())], body });
             }
             Ok(reply)
@@ -169,7 +184,7 @@ impl State {
         };
         headers.push(("Memoris-Server".to_owned(), self.id.clone()));
         headers.push(("Memoris-Usage".to_owned(), self.usage()));
-        let (status, body) = result.map_or_else(refusal, |body| (200, body));
+        let (status, body) = result.map_or_else(|refused| self.refusal(refused), |body| (200, body));
         Response { status, headers, body }
     }
 
@@ -204,7 +219,7 @@ impl State {
             }
             Method::Delete => self.remove(&path, base)?,
         };
-        Ok(text(&row_json(&row)))
+        Ok(text(&self.row_json(&row)))
     }
 
     fn changes(&self, since: u64) -> Vec<u8> {
@@ -213,7 +228,7 @@ impl State {
         let more = rows.len() > PAGE_ROWS;
         rows.truncate(PAGE_ROWS);
         let next = rows.last().map_or(since, |row| row.seq);
-        let rows = Value::Array(rows.iter().map(row_json).collect());
+        let rows = Value::Array(rows.iter().map(|row| self.row_json(row)).collect());
         text(&json!({ "rows": rows, "next": next, "more": more }))
     }
 
@@ -330,34 +345,39 @@ impl State {
     fn usage(&self) -> String {
         format!("{} {}", self.note_bytes(), self.image_bytes())
     }
-}
 
-fn refusal((error, row): Refused) -> (u16, Vec<u8>) {
-    let status = match error {
-        "not-found" => 404,
-        "stale" | "name-taken" => 409,
-        "too-large" => 413,
-        "full" => 507,
-        "daily-limit" => 429,
-        _ => 400,
-    };
-    let body = match row {
-        Some(row) => json!({ "error": error, "row": (row_json(&row)) }),
-        None => json!({ "error": error }),
-    };
-    (status, text(&body))
-}
+    fn refusal(&self, (error, row): Refused) -> (u16, Vec<u8>) {
+        let status = match error {
+            "not-found" => 404,
+            "stale" | "name-taken" => 409,
+            "too-large" => 413,
+            "full" => 507,
+            "daily-limit" => 429,
+            _ => 400,
+        };
+        let body = match row {
+            Some(row) => json!({ "error": error, "row": (self.row_json(&row)) }),
+            None => json!({ "error": error }),
+        };
+        (status, text(&body))
+    }
 
-fn row_json(row: &Row) -> Value {
-    json!({
-        "path": (row.path.as_str()),
-        "seq": (row.seq),
-        "hash": (row.hash.as_str()),
-        "size": (row.size),
-        "kind": (if row.kind == Kind::Note { "note" } else { "image" }),
-        "modified": (row.modified.map_or(Value::Null, |time| json!(time))),
-        "deleted": (row.deleted),
-    })
+    fn row_json(&self, row: &Row) -> Value {
+        let kind = match row.kind {
+            _ if self.strange.contains(&key(&row.path)) => "page",
+            Kind::Note => "note",
+            Kind::Image => "image",
+        };
+        json!({
+            "path": (row.path.as_str()),
+            "seq": (row.seq),
+            "hash": (row.hash.as_str()),
+            "size": (row.size),
+            "kind": kind,
+            "modified": (row.modified.map_or(Value::Null, |time| json!(time))),
+            "deleted": (row.deleted),
+        })
+    }
 }
 
 /// サーバーの `kindOf`。アプリの `Kind::of` と違い、知らない拡張子も受け取る。
