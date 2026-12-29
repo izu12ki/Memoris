@@ -90,6 +90,9 @@ mod tests {
     use rune_sha::{hex_lower, sha256};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    /// サーバーの時刻は、これより後。2026-01-01。
+    const NOW: u64 = 1_767_225_600_000;
+
     /// 同じ手順を当てて、答えを並べる。`folder` は、サーバーでまだ使っていない名前にする。
     fn contract<T: Transport>(remote: &Remote<T>, folder: &str) -> Vec<String> {
         let id = remote.status().unwrap();
@@ -99,6 +102,8 @@ mod tests {
         let images = remote.usage().unwrap().images;
         let shift = |mut row: Row| {
             row.seq -= start;
+            // サーバーが決めた時刻は、比べられない
+            row.modified = row.modified.filter(|time| *time < NOW);
             row
         };
         let shown = |result: Result<Row, Failure>| match result {
@@ -109,6 +114,7 @@ mod tests {
             path: format!("{folder}/{path}"),
             base,
             hash: hex_lower(&sha256(body)),
+            modified: Some(1_600_000_000_123),
             body: body.to_vec(),
         };
         let mut log = Vec::new();
@@ -147,6 +153,14 @@ mod tests {
         assert_eq!(get(&lower), Err(Failure::NotFound));
         let _ = note("only the case again", put(upload("Case.md", lower.seq, b"one")));
         let _ = note("case and contents", put(upload("cASE.md", upper.seq, b"two")));
+        let later = |file: Upload| Upload { modified: Some(1_650_000_000_456), ..file };
+        let timed = note("time", put(later(upload("time.md", 0, b"one")))).unwrap();
+        let _ = note("time of the same contents", put(upload("time.md", 0, b"one")));
+        let _ = note("time and only the case", put(upload("Time.md", timed.seq, b"one")));
+        for (path, modified) in [("server.md", None), ("unsafe.md", Some(u64::MAX))] {
+            let row = put(Upload { modified, ..upload(path, 0, b"one") }).unwrap();
+            assert!(row.modified.is_some_and(|time| time > NOW), "サーバーの時刻になる: {row:?}");
+        }
         let empty = note("empty", put(upload("empty.md", 0, b""))).unwrap();
         assert_eq!(get(&empty).unwrap(), b"");
 

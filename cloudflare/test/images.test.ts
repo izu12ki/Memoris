@@ -23,7 +23,15 @@ describe("画像", () => {
     const hash = await sha256(bytes);
     const res = await put("img/a.png", bytes, 0);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ path: "img/a.png", seq: 1, hash, size: 6, kind: "image", deleted: false });
+    expect(await res.json()).toEqual({
+      path: "img/a.png",
+      seq: 1,
+      hash,
+      size: 6,
+      kind: "image",
+      modified: expect.any(Number),
+      deleted: false,
+    });
     expect(await keys()).toEqual([hash]);
 
     const got = await call(file("img/a.png"));

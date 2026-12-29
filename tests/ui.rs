@@ -3526,7 +3526,7 @@ impl Cloud {
     fn put(&self, path: &str, body: impl AsRef<[u8]>) {
         let body = body.as_ref().to_vec();
         let hash = rune_sha::hex_lower(&rune_sha::sha256(&body));
-        let upload = Upload { path: path.into(), base: self.seq(path), hash, body };
+        let upload = Upload { path: path.into(), base: self.seq(path), hash, modified: None, body };
         Remote::new(self.server.clone()).put(vec![upload]).remove(0).unwrap();
     }
 

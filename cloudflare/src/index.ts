@@ -61,6 +61,12 @@ function position(value: string | null): number {
   return Number.isSafeInteger(n) && n >= 0 ? n : 0;
 }
 
+/** 端末での更新日時（`Memoris-Modified`）。1970 年からのミリ秒でなければ null にし、そのために断ることはしない */
+function modifiedTime(value: string | null): number | null {
+  const n = Number(value);
+  return /^\d+$/.test(value ?? "") && Number.isSafeInteger(n) ? n : null;
+}
+
 function filePath(encoded: string): string | null {
   try {
     const parts = encoded.split("/").map(decodeURIComponent);
@@ -122,11 +128,12 @@ export default {
     // 大きすぎるものは、読む前に断る
     if (Number(length) > max) return failure("too-large", await notes.usage());
     const hash = request.headers.get("Memoris-Hash") ?? "";
+    const modified = modifiedTime(request.headers.get("Memoris-Modified"));
 
     if (kind === "note") {
       const body = await request.arrayBuffer();
       if (body.byteLength > max) return failure("too-large", await notes.usage());
-      return written(await notes.put(path, kind, hash, base, body));
+      return written(await notes.put(path, kind, hash, base, body, modified));
     }
 
     if (!/^[0-9a-f]{64}$/.test(hash)) return failure("bad-hash", await notes.usage());
@@ -147,6 +154,6 @@ export default {
       if (e instanceof Error && e.message.includes("(10037)")) return failure("bad-hash", await notes.usage());
       throw e;
     }
-    return written(await notes.putImage(path, hash, stored.size, base));
+    return written(await notes.putImage(path, hash, stored.size, base, modified));
   },
 } satisfies ExportedHandler<Cloudflare.Env>;

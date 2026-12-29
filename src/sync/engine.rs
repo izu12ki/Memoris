@@ -1334,7 +1334,7 @@ impl<T: Transport> Round<'_, T> {
                 let hash = hash(&body);
                 let before = self.doubt(&file.key).sent.insert(hash.clone(), Sending::now(file.base));
                 sent.push((file, hash.clone(), before));
-                uploads.push(Upload { path: path.clone(), base: file.base, hash, body });
+                uploads.push(Upload { path: path.clone(), base: file.base, hash, modified: None, body });
             }
             self.save()?;
             let mut answers = Answers::default();
@@ -1804,7 +1804,8 @@ mod tests {
 
     /// 端末を使わずに、サーバーを変える。
     fn put(server: &FakeServer, path: &str, base: u64, body: &str) -> Row {
-        let upload = Upload { path: path.into(), base, hash: hash(body.as_bytes()), body: body.into() };
+        let hash = hash(body.as_bytes());
+        let upload = Upload { path: path.into(), base, hash, modified: None, body: body.into() };
         Remote::new(server.clone()).put(vec![upload]).remove(0).unwrap()
     }
 

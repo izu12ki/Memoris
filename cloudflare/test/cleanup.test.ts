@@ -118,7 +118,7 @@ describe("片付け", () => {
     await env.IMAGES.put(hash, "picture");
     await cleanUp();
     await runInDurableObject(notes(), async (instance) => {
-      await instance.putImage("c.png", hash, 7, 0);
+      await instance.putImage("c.png", hash, 7, 0, null);
     });
     expect(await text(await call(file("c.png")))).toBe("picture");
   });

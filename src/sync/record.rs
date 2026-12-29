@@ -169,6 +169,7 @@ impl Record {
                 "seq": (row.seq),
                 "hash": (row.hash.as_str()),
                 "size": (row.size),
+                "modified": (row.modified.map_or(Value::Null, |time| json!(time))),
                 "deleted": (row.deleted),
             })
         };
@@ -220,7 +221,8 @@ fn read_entry(value: &Value) -> Option<Entry> {
 fn read_row(value: &Value) -> Option<Row> {
     let (path, kind, hash) = read_file(value)?;
     let (seq, size) = (value.get("seq")?.as_u64()?, value.get("size")?.as_u64()?);
-    Some(Row { path, seq, hash, size, kind, deleted: value.get("deleted")?.as_bool()? })
+    let modified = value.get("modified").and_then(Value::as_u64);
+    Some(Row { path, seq, hash, size, kind, modified, deleted: value.get("deleted")?.as_bool()? })
 }
 
 /// パス、種類、中身の `hash`。フォルダの外を指すパスで、ファイルを動かさない。
@@ -399,7 +401,16 @@ mod tests {
 
     fn row(path: &str, deleted: bool) -> Row {
         let kind = Kind::of(path).unwrap();
-        Row { path: path.into(), seq: u64::MAX, hash: HASH.into(), size: 1 << 53 | 1, kind, deleted }
+        let modified = (!deleted).then_some(1_600_000_000_123);
+        Row {
+            path: path.into(),
+            seq: u64::MAX,
+            hash: HASH.into(),
+            size: 1 << 53 | 1,
+            kind,
+            modified,
+            deleted,
+        }
     }
 
     /// curl があきらめる前に、忘れてはいけない。

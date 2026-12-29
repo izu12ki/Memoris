@@ -7,6 +7,7 @@ use rune_sha::{hex_lower, sha256};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
 
 pub const MAX_NOTES_TOTAL_BYTES: u64 = 950_000_000;
 pub const MAX_IMAGES_TOTAL_BYTES: u64 = 9_500_000_000;
@@ -169,7 +170,15 @@ impl State {
                 return Ok(file.body.clone());
             }
             Method::Put => {
-                self.put(path, kind, header("Memoris-Hash").unwrap_or_default(), base, &request.body)?
+                let modified = header("Memoris-Modified").and_then(modified_time);
+                self.put(
+                    path,
+                    kind,
+                    header("Memoris-Hash").unwrap_or_default(),
+                    base,
+                    modified,
+                    &request.body,
+                )?
             }
             Method::Delete => self.remove(&path, base)?,
         };
@@ -192,6 +201,7 @@ impl State {
         kind: Kind,
         hash: &str,
         base: Option<u64>,
+        modified: Option<u64>,
         body: &[u8],
     ) -> Result<Row, Refused> {
         let size = body.len() as u64;
@@ -234,8 +244,9 @@ impl State {
         if is_new && self.note_bytes() + added > self.max_notes + freed {
             return Err(("full", None));
         }
+        let modified = if is_new { modified.or_else(now) } else { live.and_then(|row| row.modified) };
         self.seq += 1;
-        let row = Row { path, seq: self.seq, hash: hash.to_owned(), size, kind, deleted: false };
+        let row = Row { path, seq: self.seq, hash: hash.to_owned(), size, kind, modified, deleted: false };
         self.files.insert(key(&row.path), File { row: row.clone(), body: body.to_vec() });
         Ok(row)
     }
@@ -320,8 +331,21 @@ fn row_json(row: &Row) -> Value {
         "hash": (row.hash.as_str()),
         "size": (row.size),
         "kind": (if row.kind == Kind::Note { "note" } else { "image" }),
+        "modified": (row.modified.map_or(Value::Null, |time| json!(time))),
         "deleted": (row.deleted),
     })
+}
+
+/// サーバーの `modifiedTime`。
+fn modified_time(value: &str) -> Option<u64> {
+    const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+    let is_number = !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit());
+    value.parse().ok().filter(|time| is_number && *time <= MAX_SAFE_INTEGER)
+}
+
+fn now() -> Option<u64> {
+    let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    time.as_millis().try_into().ok()
 }
 
 fn text(value: &Value) -> Vec<u8> {
@@ -367,7 +391,13 @@ mod tests {
     use rune_sha::{hex_lower, sha256};
 
     fn upload(path: &str, body: &[u8]) -> Upload {
-        Upload { path: path.into(), base: 0, hash: hex_lower(&sha256(body)), body: body.into() }
+        Upload {
+            path: path.into(),
+            base: 0,
+            hash: hex_lower(&sha256(body)),
+            modified: None,
+            body: body.into(),
+        }
     }
 
     #[test]

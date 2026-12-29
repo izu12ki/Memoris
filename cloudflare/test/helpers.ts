@@ -23,13 +23,22 @@ export async function put(
   body: string | Uint8Array | ReadableStream,
   base: number,
   hash?: string,
+  headers: Record<string, string> = {},
 ): Promise<Response> {
   return call(file(path), {
     method: "PUT",
-    headers: { "Memoris-Base": String(base), "Memoris-Hash": hash ?? (await sha256(body as string | Uint8Array)) },
+    headers: {
+      "Memoris-Base": String(base),
+      "Memoris-Hash": hash ?? (await sha256(body as string | Uint8Array)),
+      ...headers,
+    },
     body,
   });
 }
+
+/** 端末での更新日時を付けた PUT */
+export const putAt = (path: string, body: string, base: number, modified: string | number) =>
+  put(path, body, base, undefined, { "Memoris-Modified": String(modified) });
 
 export const del = (path: string, base: number) =>
   call(file(path), { method: "DELETE", headers: { "Memoris-Base": String(base) } });

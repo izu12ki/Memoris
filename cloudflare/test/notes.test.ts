@@ -52,7 +52,7 @@ describe("/v1", () => {
     const res = await put("daily/が メモ#1?.md", "本文", 0);
     expect(res.status).toBe(200);
     const hash = await sha256("本文");
-    expect(await res.json()).toEqual({ path: "daily/が メモ#1?.md", seq: 1, hash, size: 6, kind: "note", deleted: false });
+    expect(await res.json()).toEqual({ path: "daily/が メモ#1?.md", seq: 1, hash, size: 6, kind: "note", modified: expect.any(Number), deleted: false });
 
     const got = await call(file("daily/が メモ#1?.md"));
     expect(got.status).toBe(200);
@@ -110,7 +110,7 @@ describe("/v1", () => {
     const other = await sha256("other");
     await runInDurableObject(notes(), async (instance) => {
       const body = new TextEncoder().encode("two").buffer as ArrayBuffer;
-      expect(await instance.put("a.md", "note", other, 1, body)).toMatchObject({ error: "bad-hash" });
+      expect(await instance.put("a.md", "note", other, 1, body, null)).toMatchObject({ error: "bad-hash" });
     });
     expect((await put("a.md", "two", 1, other)).status).toBe(400);
     expect(await (await call(file("a.md"))).text()).toBe("one");
@@ -153,7 +153,7 @@ describe("/v1", () => {
     await put("b.md", "other", 0);
     const res = await put("A.md", body, 1);
     expect(res.status).toBe(200);
-    const row = { path: "A.md", seq: 3, hash: await sha256(body), size: 3, kind: "note", deleted: false };
+    const row = { path: "A.md", seq: 3, hash: await sha256(body), size: 3, kind: "note", modified: expect.any(Number), deleted: false };
     expect(await res.json()).toEqual(row);
     expect((await changes(2)).rows).toEqual([row]);
     expect(await (await call(file("A.md"))).text()).toBe(body);
@@ -197,7 +197,7 @@ describe("/v1", () => {
     await put("a.md", "one", 0);
     const res = await del("a.md", 1);
     expect(res.status).toBe(200);
-    const row = { path: "a.md", seq: 2, hash: await sha256("one"), size: 3, kind: "note", deleted: true };
+    const row = { path: "a.md", seq: 2, hash: await sha256("one"), size: 3, kind: "note", modified: expect.any(Number), deleted: true };
     expect(await res.json()).toEqual(row);
     expect((await changes(1)).rows).toEqual([row]);
 
@@ -224,7 +224,7 @@ describe("/v1", () => {
 
     const list = await deleted();
     expect(list).toEqual({
-      files: [{ id: 1, path: "a.md", hash: await sha256("one"), size: 3, kind: "note", deletedAt: expect.any(Number) }],
+      files: [{ id: 1, path: "a.md", hash: await sha256("one"), size: 3, kind: "note", modified: expect.any(Number), deletedAt: expect.any(Number) }],
       next: 1,
       more: false,
     });
@@ -293,7 +293,7 @@ describe("/v1", () => {
     const empty = await sha256("");
     await runInDurableObject(notes(), async (instance) => {
       for (let i = 0; i < 501; i++) {
-        await instance.put(`n${i}.md`, "note", empty, 0, new ArrayBuffer(0));
+        await instance.put(`n${i}.md`, "note", empty, 0, new ArrayBuffer(0), null);
         await instance.remove(`n${i}.md`, 2 * i + 1);
       }
     });
@@ -336,7 +336,7 @@ describe("/v1", () => {
   it("changes は seq の順に 500 行ずつ返す", async () => {
     const empty = await sha256("");
     await runInDurableObject(notes(), async (instance) => {
-      for (let i = 0; i < 501; i++) await instance.put(`n${i}.md`, "note", empty, 0, new ArrayBuffer(0));
+      for (let i = 0; i < 501; i++) await instance.put(`n${i}.md`, "note", empty, 0, new ArrayBuffer(0), null);
     });
     const first = await changes();
     expect(first.rows.map((r) => r.seq)).toEqual(Array.from({ length: 500 }, (_, i) => i + 1));
