@@ -1,7 +1,7 @@
 import { reset } from "cloudflare:test";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Deleted, Row } from "../src/store";
-import { call, del, put, putAt } from "./helpers";
+import { call, del, file, put, putAt } from "./helpers";
 
 afterEach(async () => {
   await reset();
@@ -22,6 +22,9 @@ describe("更新日時", () => {
     expect(await row(putAt(path, "one", 0, THEN))).toMatchObject({ seq: 1, modified: THEN });
     expect(await row(putAt(path, "two", 1, LATER))).toMatchObject({ seq: 2, modified: LATER });
     expect(await rows()).toMatchObject([{ path, modified: LATER }]);
+    const got = await call(file(path));
+    expect(got.headers.get("Memoris-Modified")).toBe(String(LATER));
+    await got.arrayBuffer();
   });
 
   it("ないか、使えない値なら、サーバーの時刻にする。断らない", async () => {

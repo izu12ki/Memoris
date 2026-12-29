@@ -70,7 +70,9 @@ async function content(
 ): Promise<Response> {
   const data = body ?? (await env.IMAGES.get(hash))?.body;
   if (!data) return failure("not-found", server);
-  return reply(data, server, { headers: { "Content-Type": contentType(path), ...headers } });
+  return reply(data, server, {
+    headers: { "Content-Type": contentType(path), "X-Content-Type-Options": "nosniff", ...headers },
+  });
 }
 
 // since と after。0 以上の整数でないもの（大きすぎるものも）は、最初からにする
@@ -132,7 +134,11 @@ async function answer(request: Request, env: Cloudflare.Env): Promise<Response> 
   if (request.method === "GET") {
     const { file, server } = await notes.read(path);
     if (!file) return failure("not-found", server);
-    return content(env, { ...file, path }, server, { "Memoris-Seq": String(file.seq), "Memoris-Hash": file.hash });
+    return content(env, { ...file, path }, server, {
+      "Memoris-Seq": String(file.seq),
+      "Memoris-Hash": file.hash,
+      "Memoris-Modified": String(file.modified),
+    });
   }
 
   // base がない、数でないときは、どの seq とも合わない値にする
