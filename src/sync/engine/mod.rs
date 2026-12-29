@@ -179,7 +179,7 @@ pub fn sync<T: Transport>(
     let saved = round.save();
     if finished.is_ok() && saved.is_ok() {
         // 終えていない回では、行がまだ要るかが分からない。消せなくても、次の回にまた試す
-        let _ = Moves::prune(&places.moves, &round.record, &round.reused());
+        let _ = Moves::prune(&places.moves, &round.record);
     }
     if finished.is_ok() {
         clean_removed(&places.removed, now);
@@ -248,8 +248,8 @@ struct Round<'a, T: Transport> {
     scan: Scan,
     /// 端末で名前を変えたメモ。`scan` より後に読む。
     moves: Moves,
-    /// `moves` のうち、前の名前に別のファイルがあったものの、行き先と、そのファイルの `hash`。
-    reused: BTreeMap<String, (String, String)>,
+    /// `moves` の前の名前のうち、別のファイルがあったものと、そのファイルの `hash`。
+    reused: BTreeMap<String, String>,
     /// 移した印だと分かった中身の `hash`。
     marked: BTreeSet<String>,
     /// 印を断られた `key`。
@@ -374,12 +374,15 @@ impl<T: Transport> Round<'_, T> {
     /// 記録を保存する。ファイルの変更が先にディスクに届いていなければ、保存しない。
     /// 記録だけが残ると、停電やディスクの取り外しの後に、戻ったファイルを新しい変更とみなす。
     fn save(&mut self) -> Result<(), Halted> {
+        // 記録より先。逆にすると、間で終わった後に、使い直した名前のメモが、初めのメモの行き先へ導かれる
+        self.forget_reused();
         if !self.is_dirty {
             return Ok(());
         }
         let failed = |e: io::Error| Some(Stopped::Disk(e.to_string()));
         self.unflushed.iter().try_for_each(|folder| flush(folder)).map_err(failed)?;
         self.unflushed.clear();
+        self.record.drop_old_marks();
         self.record.waiting = self.waiting.values().cloned().collect();
         self.record.save(&self.places.record).map_err(failed)?;
         // `doubts` は、要求を送る前に残っていなければならない

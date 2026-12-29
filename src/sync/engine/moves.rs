@@ -7,8 +7,9 @@ use super::receive::Failed;
 use super::{Halted, Outgoing, Round, between, hash};
 use crate::store::writing_after_others;
 use crate::sync::files::{file_name, join, parent};
+use crate::sync::moves::{mark_text, moved_text_over};
 use crate::sync::scan::Listings;
-use crate::sync::{Change, Entry, Kind, Local, Moves, Row, Transport, moved_text};
+use crate::sync::{Change, Entry, Kind, Local, Mark, Moves, Row, Transport, moved_text};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
@@ -19,11 +20,11 @@ impl<T: Transport> Round<'_, T> {
     pub(super) fn load_moves(&mut self) {
         let _writing = writing_after_others();
         self.moves = Moves::load(&self.places.moves);
-        for (old, to) in self.moves.iter() {
+        for (old, _) in self.moves.iter() {
             // 前の名前のファイルがまたあるなら、その名前は、もう別のメモのもの
             let there = self.scan.files.get(old).filter(|local| fs::symlink_metadata(&local.file).is_ok());
             if let Some(local) = there {
-                self.reused.insert(old.clone(), (to.clone(), local.hash.clone()));
+                self.reused.insert(old.clone(), local.hash.clone());
             }
         }
     }
@@ -38,31 +39,47 @@ impl<T: Transport> Round<'_, T> {
 
     /// 前の名前を使い直した別のメモが、もうサーバーに届いたもの。`renames.txt` の行は、そのメモの行き先ではない。
     /// 届く前は、サーバーにあるのは初めのメモなので、行を残す。
-    pub(super) fn reused(&self) -> BTreeMap<String, String> {
-        let is_synced = |(old, (_, hash)): &(&String, &(String, String))| self.known_hash(old) == Some(hash);
-        let lines = self.reused.iter().filter(is_synced);
-        lines.map(|(old, (to, _))| (old.clone(), to.clone())).collect()
+    fn reused(&self) -> BTreeSet<String> {
+        let is_synced = |(old, hash): &(&String, &String)| self.known_hash(old) == Some(*hash);
+        self.reused.iter().filter(is_synced).map(|(old, _)| old.clone()).collect()
+    }
+
+    /// 使い直した名前の行を捨てる。同じ回の後のほうで切れても、残さない。
+    pub(super) fn forget_reused(&mut self) {
+        let reused = self.reused();
+        // できなければ、次に保存するときか、次の回に、また試す
+        if !reused.is_empty() && Moves::forget(&self.places.moves, &reused).is_ok() {
+            self.reused.retain(|old, _| !reused.contains(old));
+            self.moves.forget_here(&reused);
+        }
     }
 
     /// 端末で名前を変えたメモの、今の名前。`renames.txt` だけでは信じず、移した先があるものだけ。
     pub(super) fn moved_to(&self, key: &str) -> Option<&str> {
         let to = self.moves.get(key).filter(|to| self.scan.files.contains_key(*to))?;
-        let is_reused = self.reused().get(key).is_some_and(|reused| reused == to);
+        let is_reused = self.reused().contains(key);
         (Kind::of(key) == Some(Kind::Note) && !is_reused).then_some(to)
     }
 
-    /// 移した先が、まだサーバーに届いていないか。それまでは、前の名前を消さず、上書きもしない。
+    /// 移した先の名前が、まだサーバーにないか。それまでは、前の名前に上書きしない。
+    /// 移した先が前からある名前なら、中身が届いたかは見ない。入れ替えた 2 つが、互いを待ち続けるため。
     pub(super) fn is_on_its_way(&self, key: &str) -> bool {
         self.moved_to(key).is_some_and(|to| self.live_hash(to).is_none())
     }
 
     /// 印の `hash` を `marked` に覚え、受け取った印ごとの、前の `key` から、今の `key` を返す。
     pub(super) fn destinations(&mut self) -> BTreeMap<String, String> {
-        if self.waiting.is_empty() && self.moves == Moves::default() {
+        if self.waiting.is_empty() && self.record.marks.is_empty() {
             return BTreeMap::new();
         }
         let known = self.waiting.keys().chain(self.record.files.keys()).chain(self.scan.files.keys());
         let known: BTreeSet<&String> = known.collect();
+        // 置き換えた文章の `hash` も書いた印は、長さの合う名前だけを試す
+        let mut by_size: BTreeMap<u64, Vec<&String>> = BTreeMap::new();
+        for key in &known {
+            let size = moved_text_over(key, &hash(b"")).len() as u64;
+            by_size.entry(size).or_default().push(key);
+        }
         let marks: BTreeMap<_, _> =
             known.into_iter().map(|key| (hash(moved_text(key).as_bytes()), key)).collect();
         // 手元のファイルの中身と同じなら、印ではなく、人が書いたもの
@@ -70,12 +87,20 @@ impl<T: Transport> Round<'_, T> {
             |key: &str, hash: &str| self.scan.files.get(key).is_some_and(|local| local.hash == hash);
         let mut next: BTreeMap<&String, &String> = BTreeMap::new();
         for (key, row) in self.waiting.iter().filter(|(_, row)| row.kind == Kind::Note) {
-            if let Some(to) = marks.get(&row.hash).filter(|_| !is_written(key, &row.hash)) {
+            // その印が、手元の記録と同じ文章を置き換えたものか。違えば、同じ名前を使った別のメモの行き先
+            let bound = || {
+                let replaced = self.known_hash(key)?;
+                let mut fits = by_size.get(&row.size)?.iter().copied();
+                fits.find(|to| hash(moved_text_over(to, replaced).as_bytes()) == row.hash)
+            };
+            let to = marks.get(&row.hash).copied().or_else(bound);
+            if let Some(to) = to.filter(|_| !is_written(key, &row.hash)) {
                 next.insert(key, to);
             }
         }
-        let sent = self.record.files.iter().filter(|(key, entry)| !is_written(key, &entry.hash));
-        let sent = sent.map(|(_, entry)| &entry.hash).filter(|hash| marks.contains_key(*hash));
+        let sent =
+            self.record.marks.iter().flat_map(|(key, mark)| mark.sent.iter().map(move |hash| (key, hash)));
+        let sent = sent.filter(|(key, hash)| !is_written(key, hash)).map(|(_, hash)| hash);
         let received = next.keys().filter_map(|key| self.waiting.get(*key)).map(|row| &row.hash);
         let marked: Vec<String> = sent.chain(received).cloned().collect();
         // 続けて名前を変えたなら、最後まで。元に戻って輪になるなら、行き先はない
@@ -94,18 +119,33 @@ impl<T: Transport> Round<'_, T> {
         found
     }
 
-    /// 新しい名前が届いたものの、前の名前に印を付けてから消す。
+    /// 前の名前に印を付けてから消す。移した先の、今の中身がサーバーに届いたものだけ。
+    /// 移した先の名前が前からあれば、そこにあるのは、まだ別のメモの文章かもしれない。
     pub(super) fn send_moves(&mut self, moves: Vec<(String, String, u64)>) -> Result<bool, Halted> {
         let (mut marks, mut hashes, mut listings) = (Vec::new(), BTreeMap::new(), Listings::default());
         for (key, path, base) in &moves {
-            let Some(to) = self.moved_to(key) else { continue };
-            let text = moved_text(to);
+            let (Some(to), Some(known)) = (self.moved_to(key), self.known_hash(key)) else { continue };
+            if self.scan.files.get(to).map(|local| &local.hash) != self.live_hash(to) {
+                self.work_left = true;
+                continue;
+            }
+            // 前の回に付けた印があれば、送り直しても同じ文になるよう、置き換えた文章を引き継ぐ
+            let mut mark = self.record.marks.get(key).filter(|mark| mark.sent.contains(known)).cloned();
+            // 記録をなくす前に付けた印は、作り直せない。そのまま消す
+            if mark.as_ref().is_some_and(|mark| mark.replaced == *known) {
+                hashes.insert(key.clone(), known.clone());
+                continue;
+            }
+            let mark = mark.get_or_insert_with(|| Mark { replaced: known.clone(), sent: BTreeSet::new() });
+            let text = mark_text(path, to, &mark.replaced);
             let hash = hash(text.as_bytes());
             hashes.insert(key.clone(), hash.clone());
             // 前の回に、印までは届いている
-            if self.known_hash(key) == Some(&hash) {
+            if *known == hash {
                 continue;
             }
+            mark.sent.insert(hash.clone());
+            let mark = std::mem::take(mark);
             // 調べた後に戻したファイルの名前には、送らない
             if !listings.is_gone(&self.places.folder, path) {
                 self.work_left = true;
@@ -113,6 +153,8 @@ impl<T: Transport> Round<'_, T> {
             }
             let (file, size) = (self.places.folder.join(path), text.len() as u64);
             let local = Local { path: path.clone(), file, stamp: None, hash, size, kind: Kind::Note };
+            // 答えが届かなくても印だと分かるよう、`upload` が送る前に保存する
+            self.record.marks.insert(key.clone(), mark);
             marks.push(Outgoing { key: key.clone(), local, base: *base, text: Some(text) });
         }
         self.marked.extend(hashes.values().cloned());

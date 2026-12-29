@@ -1,7 +1,7 @@
 //! 調べた結果から、することを決める。たくさんなくなったときに、消してよいかも尋ねる。
 use super::{Answer, Halted, Incoming, Kept, Outgoing, Round, Stopped, hash};
 use crate::store::daily_start;
-use crate::sync::{Action, Entry, Local, Row, Transport, decide, key, too_many};
+use crate::sync::{Action, Entry, Local, Mark, Row, Transport, decide, key, too_many};
 use jiff::civil::Date;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -145,6 +145,9 @@ impl<T: Transport> Round<'_, T> {
                 if !mark.deleted && local.is_none() && entry.is_none() && self.moves.get(&key).is_some() {
                     // 印を送った後に、記録をなくしていた。続きとして消す
                     let Row { path, seq, hash, .. } = mark.clone();
+                    // 置き換えた文章は、もう分からない
+                    let sent = Mark { replaced: hash.clone(), sent: [hash.clone()].into() };
+                    self.record.marks.insert(key.clone(), sent);
                     entry = Some(Entry { path, seq, hash, stamp: None });
                     self.record.files.extend(entry.clone().map(|entry| (key.clone(), entry)));
                     self.waiting.remove(&key);

@@ -53,6 +53,12 @@ struct Person {
     typed: BTreeMap<(usize, String), String>,
     /// パスの `key` ごとの、今までに書いた文章。
     history: BTreeMap<String, Vec<String>>,
+    /// 人が文章 `.0` を `.1` に書き換えた。同じ名前のままか、題名を直した。続きのメモかを、これでたどる。
+    edits: BTreeSet<(String, String)>,
+    /// 端末と `key` ごとの、名前を直さずに消したか移した文章。同じ名前にまた書けば、同期からは書き換えに見える。
+    left: BTreeMap<(usize, String), String>,
+    /// `key` ごとの、その名前で始まったメモの数。
+    begun: BTreeMap<String, usize>,
     /// 今の同期の間に、人がファイルを作った `key`。
     made: BTreeSet<String>,
     steps: Vec<String>,
@@ -84,6 +90,9 @@ impl Person {
             put_away: BTreeSet::new(),
             typed: BTreeMap::new(),
             history: BTreeMap::new(),
+            edits: BTreeSet::new(),
+            left: BTreeMap::new(),
+            begun: BTreeMap::new(),
             made: BTreeSet::new(),
             steps: Vec::new(),
         }
@@ -95,6 +104,7 @@ impl Person {
     fn replace(&mut self, name: usize, folder: &Path, file: &str, text: &str) {
         let mut others = tree(folder);
         let before = others.remove(file).unwrap_or_default();
+        self.note_edit(name, file, &before, text);
         let typed = self.typed.insert((name, key(file)), text.to_owned());
         // 前にもあった文章では、どちらのときのものを見たのか分からない
         let is_fresh = !self.history.get(&key(file)).is_some_and(|texts| texts.iter().any(|t| t == text));
@@ -131,6 +141,58 @@ impl Person {
         history.dedup();
     }
 
+    /// `file` の文章を変えたか、書き始めたか、消したことを覚える。
+    fn note_edit(&mut self, name: usize, file: &str, before: &str, text: &str) {
+        let place = (name, key(file));
+        let old = if before.is_empty() { self.left.remove(&place) } else { Some(before.to_owned()) };
+        if text.is_empty() {
+            self.left.extend(old.map(|old| (place, old)));
+            return;
+        }
+        if before.is_empty() {
+            *self.begun.entry(key(file)).or_default() += 1;
+        }
+        self.edits.extend(old.map(|old| (old, text.to_owned())));
+    }
+
+    /// 2 つの文章が、同じメモのものか。書き足したり、題名を直したり、消した後に前の文章が戻ったりしたもの。
+    fn is_same_note(&self, one: &str, other: &str) -> bool {
+        let (mut seen, mut left) = (BTreeSet::new(), vec![one]);
+        while let Some(text) = left.pop() {
+            if text == other {
+                return true;
+            }
+            if seen.insert(text) {
+                left.extend(self.edits.iter().filter(|(from, _)| from == text).map(|(_, to)| &**to));
+                left.extend(self.edits.iter().filter(|(_, to)| to == text).map(|(from, _)| &**from));
+            }
+        }
+        false
+    }
+
+    /// 端末 `name` で、名前が変わったと画面に伝えた先が、続きのメモか。`renamed` は、前と今のパスと、前の文章。
+    /// 続きでなくてもよいのは、`mark_text` に書いた 2 つだけ。行き先の名前で、2 つ以上のメモが始まったときと、
+    /// 番号で終わらない前の名前で、2 つ以上のメモが始まったとき。どちらも、始まるたびに数えた `begun` で分かる。
+    /// 番号で終わる前の名前を使い直しただけなら、許さない。
+    fn check_renames(&self, name: usize, folder: &Path, renamed: &[(String, String, String)]) {
+        for (at, (old, new, text)) in renamed.iter().enumerate() {
+            let later = renamed[at + 1..].iter();
+            let last = later.fold(new, |now, (from, to, _)| if from == now { to } else { now });
+            let Ok(now) = fs::read_to_string(folder.join(last)) else { continue };
+            let is_used_again = |path: &str| self.begun.get(&key(path)).is_some_and(|count| *count > 1);
+            // `mark_text` の間違いも見つかるよう、別に決める。ここでは、日時の名前は使わない
+            let number = old.trim_end_matches(".md").rsplit_once(' ').map_or("", |(_, number)| number);
+            let is_numbered = number.parse::<u32>().is_ok();
+            let is_limit = is_used_again(new) || is_used_again(last) || !is_numbered && is_used_again(old);
+            // 目印のない、開いただけのデイリーノートは、どのメモか分からない
+            let is_known = marks(text).next().is_some() && key(old) != key(new);
+            assert!(
+                !is_known || is_limit || self.is_same_note(text, &now),
+                "端末 {name}: 別のメモに付いていった {old} {text:?} → {last} {now:?}"
+            );
+        }
+    }
+
     /// 記録がなければ、消した後に戻したファイルと、ほかの端末で消えたファイルは、見分けられない。
     /// 同じ中身の削除が届けば `removed` に移すと決めてあるので、そこにあればよい。
     fn excuse_forgetful(&mut self, name: usize) {
@@ -148,6 +210,7 @@ impl Person {
             let devices = self.dropped.entry(mark.into()).or_default();
             devices.entry(name).or_insert((0, true, "".into())).0 = self.steps.len();
         }
+        self.left.insert((name, key(from)), text.to_owned());
     }
 
     /// 端末 `name` が、`start` に始めた同期を終えた。
@@ -259,12 +322,14 @@ impl Person {
         }
         let texts: Vec<String> =
             chosen.iter().map(|path| fs::read_to_string(folder.join(path)).unwrap()).collect();
+        let last = chosen.len() - 1;
         // 名前を変えたのと同じ
-        for (path, text) in chosen.iter().zip(&texts) {
+        for (at, (path, text)) in chosen.iter().zip(&texts).enumerate() {
             self.move_out(name, path, text);
+            // 名前が同じなら、同期からは書き換えに見える
+            self.edits.insert((text.clone(), texts[(at + last) % texts.len()].clone()));
         }
         let way = self.dice.roll(3);
-        let last = chosen.len() - 1;
         for (i, path) in chosen.iter().enumerate().skip(1) {
             fs::write(folder.join(path), &texts[i - 1]).unwrap();
         }
@@ -321,7 +386,7 @@ impl Person {
     fn retitle(&mut self, name: usize, folder: &Path) -> bool {
         let notes: Vec<String> = shown(folder).into_iter().filter(|path| path.ends_with(".md")).collect();
         let Some(old) = notes.get(self.dice.roll(notes.len().max(1))) else { return false };
-        let known = ["a.md", "が.md", "c.md", "題.md"][self.dice.roll(4)];
+        let known = ["a.md", "が.md", "題.md", "無題 1.md", "無題 2.md"][self.dice.roll(5)];
         let is_taken = |path: &str| names(folder).iter().any(|found| key(found) == key(path));
         let mut new = join(parent(old), known);
         if is_taken(&new) || self.dice.one_in(2) {
@@ -330,18 +395,38 @@ impl Person {
         if is_taken(&new) {
             return false;
         }
+        self.retitle_to(name, folder, old, &new);
+        if self.dice.one_in(3) {
+            self.write_new(name, folder, old);
+        }
+        true
+    }
+
+    /// `path` に、新しいメモを書く。
+    fn write_new(&mut self, name: usize, folder: &Path, path: &str) {
+        self.written += 1;
+        let text = format!("<{}>", self.written);
+        self.replace(name, folder, path, &text);
+        fs::write(folder.join(path), &text).unwrap();
+        self.steps.push(format!("  端末 {name}: 新しいメモを書く {path} {text:?}"));
+    }
+
+    /// `old` の題名を直し、空いている `new` にする。
+    fn retitle_to(&mut self, name: usize, folder: &Path, old: &str, new: &str) {
         self.written += 1;
         let before = fs::read_to_string(folder.join(old)).unwrap();
         let text = format!("{before}<{}>", self.written);
-        self.replace(name, folder, &new, &text);
+        self.replace(name, folder, new, &text);
         // 文章は新しい名前にも残るので、前の名前を消しても、なくしたことにはならない
-        fs::write(folder.join(&new), &text).unwrap();
+        fs::write(folder.join(new), &text).unwrap();
         self.replace(name, folder, old, "");
-        fs::rename(folder.join(old), folder.join(&new)).unwrap();
-        Moves::add(&moves_file(folder), &[(key(old), key(&new))]).unwrap();
-        fs::write(folder.join(&new), &text).unwrap();
+        fs::rename(folder.join(old), folder.join(new)).unwrap();
+        Moves::add(&moves_file(folder), &[(key(old), key(new))]).unwrap();
+        fs::write(folder.join(new), &text).unwrap();
+        self.edits.insert((before, text.clone()));
+        // 空いた名前に書くのは、別のメモ
+        self.left.remove(&(name, key(old)));
         self.steps.push(format!("  端末 {name}: 題名を変える {old} → {new} {text:?}"));
-        true
     }
 
     fn act_on(&mut self, name: usize, folder: &Path, path: &str) {
@@ -378,6 +463,7 @@ impl Person {
                 fs::create_dir_all(new.parent().unwrap()).unwrap();
                 // 新しい場所のほうを、ほかの端末が消すこともある
                 self.move_out(name, from, &read(from));
+                *self.begun.entry(key(path)).or_default() += 1;
                 fs::rename(folder.join(from), &new).unwrap();
                 format!("名前を変える {from} → {path}")
             }
@@ -524,12 +610,15 @@ fn agree(seed: u64) {
             let asked = answer.is_some();
             let (live_before, known) = (live(&server), known_to(device));
             let files_before: BTreeSet<_> = device.files().keys().map(|path| key(path)).collect();
-            // 題名を直したメモは、文章が変わっていても、なくなってはいない
-            let titled: BTreeSet<String> = {
+            // 題名を直したメモの、前と今の `key` と、今の文章
+            let titled: Vec<(String, String, String)> = {
+                let texts: BTreeMap<_, _> =
+                    device.files().into_iter().map(|(path, text)| (key(&path), text)).collect();
                 let moves = device.moves();
-                let there = moves.iter().filter(|(_, to)| files_before.contains(*to));
-                there.map(|(old, _)| old.clone()).collect()
+                let there = moves.iter().filter_map(|(old, to)| Some((old, to, texts.get(to)?)));
+                there.map(|(old, to, text)| (old.clone(), to.clone(), text.clone())).collect()
             };
+            let renamed = RefCell::new(Vec::new());
             let (person, folder) = (person.clone(), device.places.folder.clone());
             let transport = Chaos { server: server.clone(), person, name, folder, odds };
             let left = Cell::new(limit);
@@ -545,7 +634,16 @@ fn agree(seed: u64) {
             let mut refused = device.refused.take();
             let run = || {
                 let (answer, now) = (answer.clone(), clock.get());
-                sync(&device.places, &remote, &mut refused, "競合", "daily", answer, now, &hooks(&stop))
+                let watch = |old: &Path, new: &Path| {
+                    let path = |file: &Path| {
+                        let path = file.strip_prefix(&device.places.folder).unwrap().to_str().unwrap();
+                        path.replace('\\', "/")
+                    };
+                    let text = fs::read_to_string(old).or_else(|_| fs::read_to_string(new)).unwrap();
+                    renamed.borrow_mut().push((path(old), path(new), text));
+                };
+                let hooks = Hooks { renamed: &watch, ..hooks(&stop) };
+                sync(&device.places, &remote, &mut refused, "競合", "daily", answer, now, &hooks)
             };
             if seed >= GAPS && odds > 0 {
                 let (person, folder) = (person_for_gap.clone(), device.places.folder.clone());
@@ -598,6 +696,9 @@ fn agree(seed: u64) {
                     }
                 }
                 stopped => {
+                    if stopped.is_none() && !report.work_left && odds == 0 {
+                        person_now().check_renames(name, &device.places.folder, &renamed.take());
+                    }
                     if stopped.is_none() && !report.work_left {
                         person_now().finish(name, &device.places.folder, start);
                     }
@@ -613,12 +714,35 @@ fn agree(seed: u64) {
                             .filter(|(key, text)| !keys.contains(key) && !texts.contains(*text))
                             .collect();
                         assert!(lost.iter().all(|(key, _)| !files_before.contains(key)), "{lost:?}");
-                        let is_deleted = |key: &String| known.contains(key) && !titled.contains(key);
+                        // 題名を直したメモは、今の文章がサーバーに届いていれば、なくなっていない
+                        let is_titled = |key: &String| {
+                            titled.iter().any(|(old, to, text)| {
+                                let there = live_now.iter().find(|(path, _)| super::key(path) == *to);
+                                old == key && there.is_some_and(|(_, now)| now == text)
+                            })
+                        };
+                        let is_deleted = |key: &String| known.contains(key) && !is_titled(key);
                         // 途中で終わった回が残した印は、文章ではない
                         let lost: Vec<_> =
                             lost.into_iter().filter(|(_, text)| !text.contains(MARK)).collect();
                         let count = lost.iter().filter(|(key, _)| is_deleted(key)).count();
                         assert_eq!(too_many(known.len(), count), None, "尋ねずに消えた {lost:?}");
+                    }
+                    // 題名を直したメモの前の名前は、今の文章がサーバーに届くまで、消えも、印に替わりもしない。
+                    // 空いた名前を使った別のメモで上書きするのは、移した先の名前があれば待たないと決めてある
+                    if seed >= TITLES && odds == 0 {
+                        let live_now = live(&server);
+                        for (path, before) in live_before.iter().filter(|(_, text)| !text.contains(MARK)) {
+                            let Some((.., text)) = titled.iter().find(|(old, ..)| *old == key(path)) else {
+                                continue;
+                            };
+                            let is_there = live_now.values().any(|now| now.contains(before) || now == text)
+                                || live_now
+                                    .iter()
+                                    .any(|(at, now)| key(at) == key(path) && !now.contains(MARK));
+                            let is_same = person_now().is_same_note(before, text);
+                            assert!(is_there || !is_same, "届く前に消えた {path} {before:?} → {text:?}");
+                        }
                     }
                     // 何も起きない回では、手元に残した文章が、サーバーからなくなることはない
                     if seed >= FULL && odds == 0 && limit == usize::MAX {
@@ -666,6 +790,52 @@ fn agree(seed: u64) {
             // 消すと答えて送った後に、つながらなくなるか終わって、もう一度尋ねることがある
             sync_one(name, 2, usize::MAX, false);
             sync_one(name, 0, usize::MAX, false);
+            continue;
+        }
+        // 「無題 n」を続けて使うか、空いた名前へ題名を直す間、もう 1 台は、あまり同期しない。どの行き先も 1 度しか使わない
+        if seed >= TITLES && roll(8) == 0 {
+            let other = (name + 1) % devices.len();
+            let is_reusing = roll(2) == 0;
+            let steps = person_now().steps.len();
+            make_room();
+            if is_reusing {
+                let untitled = format!("無題 {steps}.md");
+                person_now().write_new(name, folder, &untitled);
+                sync_one(name, 0, usize::MAX, false);
+                sync_one(other, 0, usize::MAX, false);
+                let last = 1 + roll(2);
+                for n in 0..=last {
+                    if !folder.join(&untitled).exists() {
+                        break;
+                    }
+                    person_now().retitle_to(name, folder, &untitled, &format!("題 {steps}-{n}.md"));
+                    if roll(2) == 0 {
+                        sync_one(name, [0, 3][roll(2)], usize::MAX, false);
+                    }
+                    // 最後は、名前を空けたままにする。印や削除が、もう 1 台に届く
+                    if n == last || folder.join(&untitled).exists() {
+                        continue;
+                    }
+                    person_now().write_new(name, folder, &untitled);
+                    if roll(4) > 0 {
+                        sync_one(name, [0, 3, 3][roll(3)], usize::MAX, false);
+                    }
+                    // 途中で終わった回の後に、2 つ目からのメモを受け取ることもある
+                    if roll(3) == 0 {
+                        sync_one(other, 0, usize::MAX, false);
+                    }
+                }
+            } else {
+                let [a, b, c] = ["前", "後", "空"].map(|part| format!("{part} {steps}.md"));
+                person_now().write_new(name, folder, &a);
+                person_now().write_new(name, folder, &b);
+                sync_one(name, 0, usize::MAX, false);
+                person_now().retitle_to(name, folder, &b, &c);
+                person_now().retitle_to(name, folder, &a, &b);
+                server.leave_room(Some(roll(30) as u64));
+            }
+            sync_one(name, 0, usize::MAX, false);
+            sync_one(other, 0, usize::MAX, false);
             continue;
         }
         // たくさんのメモと、その一部の写しを、2 台が別々に片付ける
@@ -776,8 +946,9 @@ fn agree(seed: u64) {
         seq = last_seq(&server);
         for name in 0..devices.len() {
             let report = sync_one(name, 0, usize::MAX, false).unwrap();
-            let left = (report.stopped, report.skipped, report.work_left);
-            assert_eq!(left, (None, BTreeMap::new(), false), "{round} {name}");
+            assert_eq!((report.stopped, report.skipped), (None, BTreeMap::new()), "{round} {name}");
+            // 題名を直した先が競合したら、前の名前を消すのは、その次の回になる
+            assert!(!report.work_left || seed >= TITLES && round == 0, "{round} {name}");
         }
     }
     // 最後の回には、もう何も送らない。2 台が互いに直し続けていれば、終わらない

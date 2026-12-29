@@ -22,8 +22,7 @@ impl<T: Transport> Round<'_, T> {
         for file in &outgoing {
             kept.entry(file.local.hash.clone()).or_default().insert(file.key.clone());
         }
-        let (gone, mut moved): (Vec<_>, Vec<_>) =
-            deletions.into_iter().partition(|(key, ..)| lost.contains(key));
+        let (gone, moved): (Vec<_>, Vec<_>) = deletions.into_iter().partition(|(key, ..)| lost.contains(key));
         let mut again = self.delete(gone)?;
         // 前に断られたものは、今断られたのと同じ。それを待つものも、待ったままになる
         let (refused, mut waiting): (Vec<_>, Vec<_>) =
@@ -54,10 +53,13 @@ impl<T: Transport> Round<'_, T> {
             }
             waiting = files.into_iter().flatten().collect();
         }
-        moved.retain(|(key, ..)| self.may_replace(key, &kept));
-        // 中身も変わった移動は、印を付けてから消す
-        let (titled, moved): (Vec<_>, Vec<_>) =
+        // 名前を変えたメモは、印を付けてから消す
+        let (mut titled, mut moved): (Vec<_>, Vec<_>) =
             moved.into_iter().partition(|(key, ..)| self.moved_to(key).is_some());
+        let count = titled.len();
+        titled.retain(|(key, ..)| self.may_replace(key, &kept));
+        self.work_left |= titled.len() < count;
+        moved.retain(|(key, ..)| self.may_replace(key, &kept));
         again |= self.delete(moved)?;
         again |= self.send_moves(titled)?;
         Ok(again)
@@ -222,6 +224,13 @@ impl<T: Transport> Round<'_, T> {
                         self.undoubt(key, |doubt| doubt.sent.retain(|sent, _| *sent != hash));
                         self.remember(key, local.path.clone(), &row, stamp);
                         self.pass(row.seq);
+                        // 調べた後に変わった中身でも、端末のものが届いた
+                        if let Some(local) = self.scan.files.get_mut(key) {
+                            local.hash.clone_from(&hash);
+                        }
+                        if let Some(reused) = self.reused.get_mut(key) {
+                            *reused = hash;
+                        }
                     }
                     Ok(_) => answers.stop(Stopped::Server(200)),
                     Err(failure) => {
