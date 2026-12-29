@@ -158,6 +158,13 @@ pub struct Words {
     pub language: &'static str,
     pub notes_folder: &'static str,
     pub change: &'static str,
+    /// 日時の名前のメモを、題名に合わせる設定。
+    pub dated_names: &'static str,
+    /// `{n}` は、メモの数。
+    pub rename_dated: &'static str,
+    pub rename_dated_detail: &'static str,
+    pub rename_all: &'static str,
+    pub cancel: &'static str,
     pub settings_file: &'static str,
     pub settings_file_detail: &'static str,
     pub open_file: &'static str,
@@ -442,6 +449,7 @@ mod tests {
             }
             assert!(w.config_template.contains(&codes), "{lang:?}");
             assert_eq!(w.many_gone.matches("{n}").count(), 1, "{lang:?}");
+            assert_eq!(w.rename_dated.matches("{n}").count(), 1, "{lang:?}");
             let sync = &w.sync;
             for (text, hole) in [
                 (sync.last, "{time}"),

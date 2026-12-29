@@ -578,6 +578,13 @@ fn place(file: &Path) -> String {
     sync::key(&file.to_string_lossy())
 }
 
+/// 書き方が違っても、同じファイルのパスか。
+pub(super) fn is_same_place(a: &Path, b: &Path) -> bool {
+    // 名前が違えば、ディスクに聞かずに分かる
+    let name = |path: &Path| path.file_name().map(|name| sync::key(&name.to_string_lossy()));
+    a == b || name(a) == name(b) && place(a) == place(b)
+}
+
 /// まだ知らせていない控えのパスを書いておくファイル。知らせる前に終わっても、次の起動で知らせる。
 const COPIES: &str = "copies.txt";
 /// 画面と同期のスレッドの両方が `COPIES` を書く。
@@ -1215,21 +1222,27 @@ impl State {
 
     /// 名前を変えたら覚える。同期が、新しいファイルと削除ではなく、移動として伝えるため。
     pub(super) fn remember_move(&self, old: &Path, new: &Path) {
-        if self.config.sync_url.is_some()
-            && let (Some(old), Some(new)) = (self.key_of(old), self.key_of(new))
-        {
+        self.remember_moves(&[(old.to_owned(), new.to_owned())]);
+    }
+
+    /// `(前, 今)` を、1 度に書いて覚える。
+    pub(super) fn remember_moves(&self, moves: &[(PathBuf, PathBuf)]) {
+        if self.config.sync_url.is_none() {
+            return;
+        }
+        let keys = |(old, new): &(PathBuf, PathBuf)| self.key_of(old).zip(self.key_of(new));
+        let moves: Vec<_> = moves.iter().filter_map(keys).collect();
+        if !moves.is_empty() {
             // 覚えられなくても名前は変える。同期では、新しいファイルと削除になる。
-            let _ = Moves::add(&self.config_dir.join(MOVES_FILE), &[(old, new)]);
+            let _ = Moves::add(&self.config_dir.join(MOVES_FILE), &moves);
         }
     }
 
     /// 同期で名前が変わったメモを、一覧と戻る・進むの中でも、新しい名前にする。変わったものがあれば true。
     pub(super) fn follow_moves(&mut self) -> bool {
         let moved = std::mem::take(&mut *self.syncing.moved.lock());
-        for (old, new) in &moved {
-            self.follow_path(old, new);
-        }
         if !moved.is_empty() {
+            self.follow_paths(&moved);
             // 前からあるファイルに付いていったなら、題名も違う
             self.read_titles();
         }

@@ -4,6 +4,7 @@ use super::fonts::FontPage;
 use super::images::Images;
 use super::naming::Naming;
 use super::popup::Popup;
+use super::renaming::Dated;
 use super::settings::Tab;
 use super::settings_sync::SyncPage;
 use super::sync::Syncing;
@@ -110,6 +111,8 @@ pub struct State {
     pub(super) sync_page: SyncPage,
     /// 設定の窓で、書体を選んでいる間だけある。
     pub(super) fonts: Option<FontPage>,
+    /// 設定の窓で、まとめて題名に合わせるメモ。
+    pub(super) dated: Dated,
     /// 開いたことのある設定の窓。
     pub(super) settings: Option<WindowHandle>,
     pub(super) handle: Option<AppHandle<State>>,
@@ -179,6 +182,7 @@ impl State {
             settings_tab: Tab::default(),
             sync_page: SyncPage::default(),
             fonts: None,
+            dated: Dated::default(),
             settings: None,
             handle: None,
             window: None,
@@ -364,6 +368,7 @@ impl State {
         self.find.set_waker(wake.clone());
         self.images.set_waker(wake.clone());
         self.listing.set_waker(wake.clone());
+        self.dated.set_waker(wake.clone());
         self.updates.set_waker(wake.clone());
         self.syncing.set_waker(wake.clone());
         self.check_on_launch();
@@ -563,6 +568,7 @@ impl State {
         redraw |= self.take_found(tx);
         redraw |= self.look_for_note(tx);
         redraw |= self.take_listing(tx);
+        redraw |= self.take_dated();
         redraw |= self.look_within(tx);
         let rests = self.caret_blinks().then_some(self.caret_rests);
         let revisions = (self.edit.content_revision(), self.tables.edit.content_revision());
@@ -823,6 +829,8 @@ impl State {
         self.sync_now();
         self.end_search();
         self.new_note();
+        // 設定の窓を開いていれば、出している一覧は前のフォルダのもの。
+        self.look_for_dated();
         if let Err(e) = written {
             self.notice = Some(Notice::ConfigError(e.to_string()));
         }

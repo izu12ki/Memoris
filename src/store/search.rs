@@ -238,6 +238,13 @@ pub fn list_notes(folder: &Path) -> Vec<(PathBuf, String)> {
     notes.into_iter().map(|n| (title(&n.path), n.path)).map(|(title, path)| (path, title)).collect()
 }
 
+/// フォルダの中のメモのパス。順は決まっていない。
+pub(super) fn notes_in(folder: &Path) -> Vec<PathBuf> {
+    let mut notes = vec![];
+    collect(folder, &|| false, &mut notes);
+    notes.into_iter().map(|note| note.path).collect()
+}
+
 /// フォルダの中の `.md` を集める。隠しフォルダとリンクされたフォルダは見ない。
 fn collect(folder: &Path, stop: &impl Fn() -> bool, notes: &mut Vec<Note>) -> Option<()> {
     if stop() {

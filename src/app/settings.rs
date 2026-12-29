@@ -3,6 +3,7 @@ use super::editor::{MONO, SANS, css_family};
 use super::fonts::{self, Slot};
 use super::install;
 use super::keys::{self, Command};
+use super::renaming;
 use super::settings_sync;
 use super::sidebar::button;
 use super::state::{Notice, State};
@@ -41,6 +42,7 @@ impl State {
             return tx.focus_window(KEY);
         }
         self.fonts = None;
+        self.look_for_dated();
         let title = self.words().settings_title;
         let spec = SharedWindowSpec::new(KEY, title, SIZE, view)
             .chrome(CHROME)
@@ -56,6 +58,7 @@ impl State {
                     page.finish_typing();
                 }
                 s.sync_page.finish_typing();
+                s.dated.close();
                 s.sync_focus(Window::Settings, false);
             });
         self.settings = Some(tx.open_shared_window(spec));
@@ -210,7 +213,7 @@ fn scheme_label(s: &State, v: Scheme) -> &'static str {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key == Key::Escape && s.fonts.take().is_some() {
+    if ev.key == Key::Escape && (s.fonts.take().is_some() || s.dated.close()) {
         return true;
     }
     let close = ev.key == Key::Escape || (ev.is_command('w') && !ev.mods.shift);
@@ -228,6 +231,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             move |s: &mut State| {
                 s.settings_tab = tab;
                 s.fonts = None;
+                s.dated.close();
             },
         )
     };
@@ -246,6 +250,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(page) = &s.fonts {
         return window.child(fonts::view(s, page, dark));
     }
+    if s.dated.is_open() {
+        return window.child(renaming::view(s, dark));
+    }
     let rows = match s.settings_tab {
         Tab::General => general(s, dark),
         Tab::Appearance => appearance(s, dark),
@@ -255,7 +262,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let mut card = col().w_full().px(18.0).radius(10.0).fill(t.card).border(1.0, t.card_border);
     for (n, row) in rows.into_iter().enumerate() {
         if n > 0 {
-            card = card.child(el().w_full().h(1.0).fill(t.separator));
+            card = card.child(line(dark));
         }
         card = card.child(row);
     }
@@ -277,6 +284,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         notice @ (Notice::KeyNotForgotten(_)
         | Notice::NotDisconnected { .. }
         | Notice::OpenFailed(_)
+        | Notice::RenameFailed(_)
         | Notice::PageNotOpened(_)),
     ) = &s.notice
     {
@@ -328,13 +336,24 @@ fn general(s: &State, dark: bool) -> Vec<El> {
         choice("language", language, dark).on_press(|s: &mut State, tx: &mut Tx| s.pick_language(tx)),
         dark,
     ));
-    rows.push(item(
+    let folder = item(
         w.notes_folder,
         &folder,
         framed("change-folder", w.change, dark)
             .on_press(|s: &mut State, tx: &mut Tx| Command::ChooseFolder.run(s, tx)),
         dark,
-    ));
+    );
+    let dated = s.dated.count();
+    // 後から出ても、下の行を別の行と取り違えないように、メモのフォルダの行とまとめる。
+    let mut folder = col().w_full().child(folder);
+    if dated > 0 {
+        let label = w.rename_dated.replace("{n}", &dated.to_string());
+        let button = framed("rename-dated", &label, dark).on_press(State::open_dated);
+        // ボタンが長いので、狭い窓では下に置く。
+        let words = words(w.dated_names, w.rename_dated_detail, dark).flex_basis(150.0);
+        folder = folder.child(line(dark)).child(beside(words, button).flex_wrap());
+    }
+    rows.push(folder);
     rows.push(item(
         w.settings_file,
         w.settings_file_detail,
@@ -415,14 +434,27 @@ fn editing(s: &State, dark: bool) -> Vec<El> {
     ]
 }
 
+/// 行の間の線。
+fn line(dark: bool) -> El {
+    el().w_full().h(1.0).fill(tok::theme(dark).separator)
+}
+
 /// 名前と説明を左に、`control` を右に置く。
 pub(super) fn item(title: &str, detail: &str, control: El, dark: bool) -> El {
+    beside(words(title, detail, dark), control)
+}
+
+fn words(title: &str, detail: &str, dark: bool) -> El {
     let t = tok::theme(dark);
     let mut words = col().grow(1.0).min_w(0.0).gap(3.0);
     words = words.child(text(title.to_owned()).font(type_::BODY).color(t.text).wrap());
     if !detail.is_empty() {
         words = words.child(text(detail.to_owned()).font(type_::LABEL).color(t.text_secondary).wrap());
     }
+    words
+}
+
+fn beside(words: El, control: El) -> El {
     row().w_full().min_h(56.0).py(10.0).gap(16.0).center_y().child(words).child(control)
 }
 
