@@ -92,6 +92,8 @@ pub struct Words {
     pub folder_missing: &'static str,
     pub save_failed: &'static str,
     pub open_failed: &'static str,
+    /// 後に URL が続く。
+    pub page_not_opened: &'static str,
     pub not_utf8: &'static str,
     pub conflict: &'static str,
     /// 競合の控えのファイル名に入れる言葉。

@@ -165,6 +165,7 @@ impl Notice {
         match self {
             Notice::SaveFailed(e) => with(w.save_failed, e),
             Notice::OpenFailed(e) => with(w.open_failed, e),
+            Notice::PageNotOpened(url) => format!("{} {url}", w.page_not_opened),
             Notice::NotUtf8 => w.not_utf8.to_owned(),
             Notice::Conflict(copy) => {
                 with(w.conflict, &copy.file_name().unwrap_or_default().to_string_lossy())

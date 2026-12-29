@@ -4,8 +4,8 @@ use memoris::app::{self, Notice, Staged, State, Status};
 use memoris::store::{Config, Scheme};
 use memoris::sync::fake::FakeServer;
 use memoris::sync::{
-    Account, Answer, Cancel, CurlProblem, Method, Offline, Remote, Request, Response, Stopped, Transport,
-    Upload,
+    Account, Answer, Cancel, CurlProblem, Method, Offline, Remote, Request, Response, Skip, Stopped,
+    Transport, Upload,
 };
 use rune::{App, AppSpec, ClipboardContent, Env, Ime, Key, KeyEvent, Mods, Runtime};
 use std::path::{Path, PathBuf};
@@ -5087,6 +5087,17 @@ fn a_failed_reconnect_keeps_why_the_old_connection_stopped() {
     assert!(matches!(ui.phase(), Phase::Stopped(Stopped::ManyGone(_))) && ui.has("many-gone"));
 }
 
+/// 設定の窓のボタンを押して、すぐにコピーされた鍵と、開いたページの数。
+fn handed(ui: &mut Ui, button: &str) -> (Option<String>, usize) {
+    tap(ui, button);
+    let mut found = (None, 0);
+    in_settings(ui, &mut |rt| {
+        let copied = rt.take_copy_request().inspect(|copied| assert!(copied.is_secret()));
+        found = (copied.map(|copied| copied.content().text().to_owned()), rt.take_url_requests().len());
+    });
+    found
+}
+
 /// 「鍵をコピー」と「用意のページを開く」は、今の鍵を渡すだけで、している同期も接続も変えない。
 #[test]
 fn the_key_in_use_can_be_copied_again() {
@@ -5104,13 +5115,11 @@ fn the_key_in_use_can_be_copied_again() {
         ui.rt.update(|s, _| s.sync_now());
         ui.poll();
         wait_for("要求", || cloud.road().is_waiting);
-        tap(&mut ui, button);
-        assert!(ui.rt.take_copy_request().is_none() && ui.phase() == &Phase::Syncing, "{button}");
+        // している同期が済むのを待たない
+        assert_eq!(handed(&mut ui, button), (Some(key('a')), opens));
+        assert_eq!(ui.phase(), &Phase::Syncing, "{button}");
         cloud.open();
         ui.finish_round();
-        let copied = ui.rt.take_copy_request().expect("鍵をコピーする");
-        assert!(copied.is_secret());
-        assert_eq!((copied.content().text(), ui.rt.take_url_requests().len()), (&*key('a'), opens));
         assert_eq!((ui.phase(), cloud.rounds()), (&Phase::Ready, 2), "{button}");
         assert_eq!((cloud.text("t.md").as_deref(), cloud.road().key.clone()), (Some("ab"), Some(key('a'))));
         assert_eq!(fs::read_to_string(ui.cfg()).unwrap(), before);
@@ -5120,9 +5129,7 @@ fn the_key_in_use_can_be_copied_again() {
 
         // 保管した鍵が壊れても、使えている鍵を替えない
         cloud.road().failures[0] = Some(io::ErrorKind::InvalidData);
-        tap(&mut ui, button);
-        ui.finish_round();
-        assert_eq!(ui.rt.take_copy_request().unwrap().content().text(), key('a'));
+        assert_eq!(handed(&mut ui, button).0, Some(key('a')));
     }
 }
 
@@ -5175,9 +5182,7 @@ fn a_lost_key_is_replaced_without_losing_notes() {
             (Some("a"), Some("o"))
         );
         // もう 1 度押しても、同じ鍵
-        tap(&mut ui, "copy-key");
-        ui.finish_round();
-        assert_eq!(ui.rt.take_copy_request().unwrap().content().text(), new);
+        assert_eq!(handed(&mut ui, "copy-key").0.as_ref(), Some(&new));
 
         cloud.road().status = None;
         tap(&mut ui, "sync-now");
@@ -5274,6 +5279,10 @@ fn a_connection_code_connects_another_device() {
         wait_for("要求", || cloud.road().is_waiting);
         // 押し直しても、何も増えない
         tap(&mut ui, "sync-connect");
+        in_settings(&mut ui, &mut |rt| {
+            let start = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("sync-start"));
+            assert!(start.unwrap().disabled, "つないでいる間は、鍵を渡さない");
+        });
         tap(&mut ui, "sync-start");
         cloud.open();
         ui.finish_round();
@@ -5299,6 +5308,69 @@ fn the_usage_is_shown_only_while_syncing() {
     assert!(settings_text(&mut ui).contains("Memoris の分だけの数字です"), "「同期」が開く");
 }
 
+/// 同期していないファイルがあれば、使用量の色で知らせ、押すと、その一覧を開く。
+#[test]
+fn skipped_files_change_the_colour_of_the_usage() {
+    let mut ui = Ui::synced("a", &Cloud::new());
+    let color = |ui: &mut Ui| {
+        ui.rt.frame(0.0);
+        let shown = ui
+            .rt
+            .elements()
+            .into_iter()
+            .find(|e| e.text.as_ref().is_some_and(|text| text.contains("/ 10 GB")));
+        shown.unwrap().text_color
+    };
+    let usual = color(&mut ui);
+    ui.rt.update(|s, _| s.syncing.skipped.extend([("a\\b.md".into(), Skip::BadName)]));
+    let warned = color(&mut ui);
+    assert_ne!(warned, usual);
+    let usage = memoris::sync::Usage { notes: 900_000_000, images: 5 };
+    ui.rt.update(|s, _| s.syncing.usage = Some(usage));
+    assert_eq!(color(&mut ui), warned, "いっぱいに近いときと同じ色");
+    ui.click("sync-usage");
+    assert!(settings_text(&mut ui).contains("a\\b.md"));
+}
+
+/// 開けなかったことは、押したところの設定の窓にも出す。どの言語でも、ページのアドレスが分かる。
+#[test]
+fn what_could_not_be_opened_is_said_in_the_settings_too() {
+    let mut ui = Ui::synced("a", &Cloud::new());
+    open_sync_page(&mut ui);
+    for language in memoris::i18n::Lang::ALL {
+        ui.rt.update(|s, tx| s.configure(tx, |c| c.language = Some(language.code().into())));
+        for (notice, want) in [
+            (Notice::PageNotOpened("https://example.com/x".into()), "https://example.com/x"),
+            (Notice::OpenFailed("理由".into()), "理由"),
+        ] {
+            ui.rt.update(|s, _| s.notice = Some(notice));
+            assert!(settings_text(&mut ui).contains(want) && ui.shown().contains(want), "{language:?}");
+        }
+    }
+}
+
+/// 「つなぎ直す」を押しても、「同期をやめる」は動かない。2 回押しても、誤ってやめない。
+#[test]
+fn stop_syncing_stays_in_its_place() {
+    let mut ui = Ui::synced("a", &Cloud::new());
+    open_sync_page(&mut ui);
+    let place = |ui: &mut Ui, key: &str| {
+        let mut rect = None;
+        in_settings(ui, &mut |rt| {
+            // 上から見たところ
+            (0..60).for_each(|_| rt.wheel(400.0, 300.0, 60.0));
+            (0..30).for_each(|_| _ = rt.frame(0.016));
+            rect = rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
+        });
+        rect.unwrap()
+    };
+    let (stop, reconnect) = (place(&mut ui, "sync-stop"), place(&mut ui, "sync-reconnect"));
+    assert!(stop[1] + stop[3] <= reconnect[1], "{stop:?} {reconnect:?}");
+    tap(&mut ui, "sync-reconnect");
+    assert!(has_in_settings(&mut ui, "copy-key"));
+    assert_eq!(place(&mut ui, "sync-stop"), stop);
+}
+
 /// 狭ければ、使用量から省く。止まっていることだけは、狭くても分かる。
 #[test]
 fn the_usage_gives_way_to_the_file_name() {
@@ -5313,6 +5385,10 @@ fn the_usage_gives_way_to_the_file_name() {
     });
     ui.rt.frame(0.0);
     assert!(ui.shown().contains("t.md") && !ui.has("sync-usage"), "{}", ui.shown());
+    // 同期していないファイルがあることも、狭くても分かる
+    ui.rt.update(|s, _| s.syncing.skipped.extend([("big.md".into(), Skip::TooLarge)]));
+    ui.rt.frame(0.0);
+    assert!(ui.has("sync-usage"));
     for sidebar in [false, true] {
         ui.rt.update(|s, _| s.syncing.phase = Phase::Stopped(Stopped::Unauthorized));
         ui.rt.frame(0.0);
@@ -5436,9 +5512,7 @@ fn a_changed_folder_can_be_confirmed() {
     tap(&mut ui, "sync-this-folder");
     ui.finish_round();
     assert!(settings_text(&mut ui).contains("「このフォルダで同期する」を押して"));
-    tap(&mut ui, "copy-key");
-    ui.finish_round();
-    assert_eq!(ui.rt.take_copy_request().unwrap().content().text(), key('a'));
+    assert_eq!(handed(&mut ui, "copy-key").0, Some(key('a')));
     assert!(has_in_settings(&mut ui, "copy-key") && has_in_settings(&mut ui, "sync-copied"));
     cloud.road().status = None;
     tap(&mut ui, "sync-this-folder");
