@@ -5359,6 +5359,24 @@ fn notes_from_other_devices_are_listed() {
     assert_eq!(ui.rt.state.doc.as_ref().unwrap().text, "a");
 }
 
+/// たくさん送っている途中でも、届いたメモは一覧に出る。そこで終了しても、次の起動で残っている。
+#[test]
+fn arrived_notes_are_listed_before_the_rest_is_sent() {
+    let titles = |ui: &Ui| ui.rt.state.titles.iter().map(|(_, title)| title.clone()).collect::<Vec<_>>();
+    let cloud = Cloud::new();
+    cloud.put("new.md", "# 届いた");
+    let mut ui = Ui::connected("a", &cloud);
+    cloud.shut(Some(Method::Put));
+    ui.wait(2.1);
+    wait_for("要求", || cloud.road().is_waiting);
+    ui.poll();
+    assert_eq!(ui.phase(), &Phase::Syncing);
+    assert_eq!(titles(&ui), ["a", "届いた"]);
+    let ui = ui.restart_with(&cloud);
+    assert_eq!(titles(&ui), ["a", "届いた"]);
+    cloud.open();
+}
+
 /// 日時の名前のメモを標準の大きさの窓で開いても、どの言語でも、使用量と保存の状態が両方見える。
 #[test]
 fn the_usage_is_shown_in_every_language_at_the_usual_size() {

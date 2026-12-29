@@ -166,6 +166,7 @@ pub struct Syncing {
     /// 次の 1 回にだけ使う。その回が調べ終える前に止まれば、その次に使う。
     answer: Option<Answer>,
     fates: Fates,
+    arrived: Arrived,
     /// 今の回か、つなぐことを始める前の様子。
     before: Phase,
     /// 使う人に渡すよう頼まれた鍵。ほかのことが済んでから用意する。
@@ -270,12 +271,13 @@ impl Syncing {
             Job::Connect { .. } => Doing::Connect,
             Job::Forget => Doing::Forget,
         });
-        let link =
-            self.link.get_or_insert_with(|| Link::new(config_dir, &self.outside, &self.fates, &self.waker));
+        let link = self.link.get_or_insert_with(|| {
+            Link::new(config_dir, &self.outside, &self.fates, &self.arrived, &self.waker)
+        });
         let order = Order { turn: self.turn, cancel: link.cancel.clone(), job };
         let Err(order) = link.send(order) else { return };
         // スレッドが終わってしまっていた
-        let link = Link::new(config_dir, &self.outside, &self.fates, &self.waker);
+        let link = Link::new(config_dir, &self.outside, &self.fates, &self.arrived, &self.waker);
         let sent = link.send(Order { cancel: link.cancel.clone(), ..*order });
         debug_assert!(sent.is_ok(), "始めたばかりのスレッドは、頼みを待っている");
         self.link = Some(link);
@@ -497,6 +499,16 @@ enum Fate {
     Renamed(PathBuf),
 }
 
+/// 同期のスレッドが書いた、ほかの端末の内容のパス。残りを送り終える前に終了しても、一覧に出せるようにする。
+#[derive(Clone, Default)]
+struct Arrived(Arc<Mutex<Vec<PathBuf>>>);
+
+impl Arrived {
+    fn lock(&self) -> MutexGuard<'_, Vec<PathBuf>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// 同期のスレッドが、画面に先に伝えておくこと。鍵は `place`。
 #[derive(Clone, Default)]
 struct Fates(Arc<Mutex<HashMap<String, Fate>>>);
@@ -575,12 +587,20 @@ impl Drop for Link {
 }
 
 impl Link {
-    fn new(config_dir: &Path, outside: &Outside, fates: &Fates, waker: &Option<Waker>) -> Link {
+    fn new(
+        config_dir: &Path,
+        outside: &Outside,
+        fates: &Fates,
+        arrived: &Arrived,
+        waker: &Option<Waker>,
+    ) -> Link {
         let mut worker = Worker {
             outside: outside.clone(),
             config_dir: config_dir.to_owned(),
             key: None,
             fates: fates.clone(),
+            arrived: arrived.clone(),
+            waker: waker.clone(),
             refused: Refused::default(),
         };
         let ((orders, next), (answers, replies)) = (mpsc::channel::<Order>(), mpsc::channel());
@@ -683,6 +703,8 @@ struct Worker {
     /// 保管場所から読んだもの。同期のたびには読まない。
     key: Option<String>,
     fates: Fates,
+    arrived: Arrived,
+    waker: Option<Waker>,
     refused: Refused,
 }
 
@@ -755,6 +777,10 @@ impl Worker {
             removing: &|file| self.fates.put(file, Fate::Removed),
             renamed: &|old, new| self.fates.put(old, Fate::Renamed(new.to_owned())),
             copied: &|copy| keep_copy(&self.config_dir, copy),
+            written: &|files| {
+                self.arrived.lock().extend_from_slice(files);
+                Alarm(self.waker.clone()).ring();
+            },
         };
         if round.is_asked {
             self.refused = Refused::default();
@@ -928,7 +954,7 @@ impl State {
         if self.is_composing_anywhere() {
             return false;
         }
-        let mut redraw = false;
+        let mut redraw = self.take_arrived();
         while let Some(link) = &self.syncing.link {
             match link.replies.try_recv() {
                 Ok((turn, reply)) => self.take_reply(turn == self.syncing.turn, reply),
@@ -1143,6 +1169,25 @@ impl State {
         Some(sync::key(&parts.join("/")))
     }
 
+    /// ほかの端末の内容が届いていれば、一覧と画像に出す。
+    fn take_arrived(&mut self) -> bool {
+        let files = std::mem::take(&mut *self.syncing.arrived.lock());
+        if files.is_empty() {
+            return false;
+        }
+        let (images, notes): (Vec<_>, Vec<_>) =
+            files.into_iter().partition(|file| Kind::of(&file.to_string_lossy()) == Some(Kind::Image));
+        // 監視しているのは、開いているメモのフォルダだけ
+        if !images.is_empty() {
+            self.images.forget();
+        }
+        // 覚えられなくても、今の一覧には出る
+        let _ = self.recent.arrive(&notes, self.doc.as_ref().map(|doc| doc.path.as_path()));
+        self.read_titles();
+        self.prune_list();
+        true
+    }
+
     fn take_report(&mut self, report: Report) {
         let time = (self.syncing.outside.time)();
         let Syncing { usage, last, skipped, gone, timing, answer, .. } = &mut self.syncing;
@@ -1161,18 +1206,9 @@ impl State {
         self.syncing.asks = matches!(report.stopped, Some(Stopped::ManyGone(_)));
         self.syncing.phase = report.stopped.map_or(Phase::Ready, Phase::Stopped);
 
-        // 監視しているのは、開いているメモのフォルダだけ
-        if report.written.iter().any(|file| Kind::of(&file.to_string_lossy()) == Some(Kind::Image)) {
-            self.images.forget();
-        }
         self.check_disk();
         self.follow_rename();
-        if !report.written.is_empty() {
-            let is_note = |file: &&PathBuf| Kind::of(&file.to_string_lossy()) == Some(Kind::Note);
-            let notes: Vec<_> = report.written.iter().filter(is_note).cloned().collect();
-            let _ = self.recent.arrive(&notes, self.doc.as_ref().map(|doc| doc.path.as_path()));
-            self.read_titles();
-        }
+        self.take_arrived();
         self.prune_list();
         self.take_copies(report.conflicts);
         // なくなっていたメモのフォルダが、戻ったのかもしれない
@@ -1232,6 +1268,7 @@ impl State {
 
     /// 終了する前に、まだ送っていないものを送る。`LAST_CHANCE` を過ぎたら、curl を終わらせる。
     pub(super) fn finish_sync(&mut self, cleanup: QuitCleanup) {
+        self.take_arrived();
         self.count_save();
         let is_hopeless = self.syncing.phase == Phase::Stopped(Stopped::FolderMissing);
         let may_send = self.config.sync_url.is_some()

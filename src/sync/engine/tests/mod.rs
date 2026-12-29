@@ -133,7 +133,7 @@ impl Device {
 
 /// 画面に伝えることは、捨てる。
 fn hooks(stop: &dyn Fn() -> bool) -> Hooks<'_> {
-    Hooks { stop, removing: &|_| {}, renamed: &|_, _| {}, copied: &|_| {} }
+    Hooks { stop, removing: &|_| {}, renamed: &|_, _| {}, copied: &|_| {}, written: &|_| {} }
 }
 
 fn tree(folder: &Path) -> BTreeMap<String, String> {
