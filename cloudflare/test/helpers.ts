@@ -42,3 +42,7 @@ export const DAY = 86_400_000;
 
 // 画像に .text() を使うと警告が出るので、バイトから読む
 export const text = async (res: Response) => new TextDecoder().decode(await res.arrayBuffer());
+
+/** メモの合計の上限を、今の大きさから `room` バイト先にする。先の大きさを返す */
+export const leaveRoom = (room: number) =>
+  runInDurableObject(notes(), (instance, state) => (instance["maxNotesTotal"] = state.storage.sql.databaseSize + room));

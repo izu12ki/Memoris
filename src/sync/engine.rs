@@ -304,8 +304,24 @@ impl<T: Transport> Round<'_, T> {
             let mut plan = self.settle()?;
             self.remove(std::mem::take(&mut plan.removals))?;
             let mut again = self.download(&mut plan)?;
-            again |= self.delete(plan.deletions)?;
+            // 同じ中身を別の名前で送るなら、移したもの。新しい名前が届くまで、前の名前を消さない。
+            // 容量がいっぱいで送れないときも、ほかの端末には前の名前のまま残る
+            let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for file in &plan.outgoing {
+                names.entry(file.local.hash.clone()).or_default().push(file.key.clone());
+            }
+            let (mut moved, gone): (Vec<_>, Vec<_>) = plan
+                .deletions
+                .into_iter()
+                .partition(|(key, ..)| self.known_hash(key).is_some_and(|hash| names.contains_key(hash)));
+            again |= self.delete(gone)?;
             again |= self.upload(plan.outgoing)?;
+            moved.retain(|(key, ..)| {
+                let hash = self.known_hash(key);
+                let names = hash.and_then(|hash| names.get(hash)).into_iter().flatten();
+                names.into_iter().any(|name| self.known_hash(name) == hash)
+            });
+            again |= self.delete(moved)?;
             if !self.sent.is_empty() {
                 // ほかの端末の行が間にある。それを受け取れば、自分の行も過ぎる
                 again |= self.receive()?;
@@ -316,6 +332,11 @@ impl<T: Transport> Round<'_, T> {
         }
         self.work_left = true;
         Ok(())
+    }
+
+    /// サーバーにあると分かっている中身。
+    fn known_hash(&self, key: &str) -> Option<&String> {
+        self.record.files.get(key).map(|entry| &entry.hash)
     }
 
     fn check_stop(&self) -> Result<(), Halted> {
@@ -3399,6 +3420,48 @@ mod tests {
         );
     }
 
+    /// 移したファイルを新しい名前で送れなければ、ほかの端末には、前の名前のまま残す。
+    #[test]
+    fn a_folder_moved_while_the_server_is_full_stays_on_the_other_devices() {
+        let files = [("in/a.md", "a"), ("in/p.png", "p"), ("old.md", "old"), ("c.md", "c"), ("d.md", "d")];
+        let (server, a, b) = pair(&files);
+        server.leave_room(Some(0));
+        fs::rename(a.at("in"), a.at("out")).unwrap();
+        a.delete("old.md");
+        for _ in 0..2 {
+            assert_eq!(a.sync(&server).stopped, Some(Stopped::Full));
+            b.sync_all(&server);
+            assert_eq!(b.read("in/a.md"), Some("a".into()));
+            // 移していないものは、いっぱいでも消せる
+            assert_eq!(b.read("old.md"), None);
+            // 本文の増えない画像は、上限を超えるまでは入る
+            assert_eq!(b.read("out/p.png"), Some("p".into()));
+        }
+        server.leave_room(None);
+        a.sync_all(&server);
+        b.sync_all(&server);
+        assert_eq!(b.files(), a.files());
+        assert_eq!(b.files(), map(&[("out/a.md", "a"), ("out/p.png", "p"), ("c.md", "c"), ("d.md", "d")]));
+    }
+
+    /// 送れたかが分からないうちも、前の名前を消さない。
+    #[test]
+    fn the_old_name_is_deleted_only_after_the_new_one_has_arrived() {
+        for arrives in [false, true] {
+            for kill in [false, true] {
+                let (server, a, b) = pair(&[("a.md", "text"), ("b.md", "b"), ("c.md", "c")]);
+                fs::rename(a.at("a.md"), a.at("new.md")).unwrap();
+                lose(&server, &a, Method::Put, arrives, kill);
+                b.sync_all(&server);
+                assert_eq!(b.read("a.md"), Some("text".into()), "{arrives} {kill}");
+                a.sync_all(&server);
+                b.sync_all(&server);
+                assert_eq!(b.files(), map(&[("new.md", "text"), ("b.md", "b"), ("c.md", "c")]));
+                assert_eq!(a.files(), b.files());
+            }
+        }
+    }
+
     #[test]
     fn groups_are_small() {
         let len = |sizes: &[u64]| group_len(sizes.iter().copied());
@@ -3710,6 +3773,8 @@ mod tests {
 
     /// ここからの種では、読んで確かめてから書くまでの間にも、人がファイルを変える。
     const GAPS: u64 = 1_000_000;
+    /// ここからの種では、サーバーの容量も、いっぱいになったり空いたりする。
+    const FULL: u64 = 2_000_000;
 
     /// 種 `seed` の手順を行い、すべての端末が同じになり、書いた文章が残っていることを確かめる。
     fn agree(seed: u64) {
@@ -3822,6 +3887,11 @@ mod tests {
                 server.drop_held(|_| true);
                 devices.iter().for_each(|device| device.wait(31));
             }
+            if seed >= FULL && roll(5) == 0 {
+                let room = (roll(3) > 0).then(|| roll(10) as u64);
+                log(format!("容量の残り {room:?}"));
+                server.leave_room(room);
+            }
             let name = roll(devices.len());
             let folder = &devices[name].places.folder;
             if roll(30) == 0 {
@@ -3868,6 +3938,7 @@ mod tests {
                 }
             }
         }
+        server.leave_room(None);
         server.deliver_late();
         let mut seq = 0;
         for round in 0..3 {
@@ -3921,7 +3992,12 @@ mod tests {
         // `removed` へ移さずに消す、印を付ける前に送る、遅れて届いた文章で置き換える、
         // 調べたときの中身を覚える、途中まで書いたものを忘れる、
         // 済んだ印を消さない
-        agree_on_all((0..70).chain([99, 607, 1277, 112, 369, 760, 2439, 6267, 343]).chain(GAPS..GAPS + 30));
+        agree_on_all(
+            (0..70)
+                .chain([99, 607, 1277, 112, 369, 760, 2439, 6267, 343])
+                .chain(GAPS..GAPS + 30)
+                .chain(FULL..FULL + 30),
+        );
     }
 
     /// 種を増やして、手元で確かめる。`MEMORIS_SYNC_SEEDS=1000..6000`。
