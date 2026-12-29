@@ -27,6 +27,8 @@ const AFTER_SAVE: f64 = 3.0;
 pub(super) const EVERY: f64 = 60.0;
 /// うまくいかなかった後に待つ秒数。失敗が続けば、倍にしていく。
 const RETRY: f64 = 5.0;
+/// 窓に戻って同期した後、もう 1 度確かめるまで。直前にほかの端末で書いた分は、まだ届いていないことがある。
+const AFTER_RETURN: f64 = 5.0;
 const LONGEST_RETRY: f64 = 300.0;
 /// 窓を離れてから、この時間のうちに別の窓に移れば、アプリから離れたとはみなさない。
 const MOVING: Duration = Duration::from_secs(1);
@@ -297,6 +299,8 @@ struct Timing {
     asked: bool,
     /// 窓に戻った。
     returned: bool,
+    /// 今の回は、窓に戻ったので始めた。
+    has_returned: bool,
     /// 起動の後か、残りがあるとき。裏にあっても行う。
     soon: Option<f64>,
     /// 最後の保存から決まる時刻。
@@ -331,6 +335,7 @@ impl Default for Timing {
             left: None,
             asked: false,
             returned: false,
+            has_returned: false,
             soon: Some(START),
             after_save: None,
             regular: START,
@@ -370,6 +375,8 @@ impl Timing {
             // 先に別の窓が前に出ていれば、離れたのではない
             if self.front == Some(window) {
                 (self.front, self.left) = (None, Some((window, time)));
+                // ほかの端末ですぐに続きを書けるように、待たずに送る
+                self.after_save = self.after_save.map(|at| at.min(clock));
             }
             return;
         }
@@ -382,11 +389,12 @@ impl Timing {
     }
 
     fn saved(&mut self, clock: f64) {
-        self.after_save = Some(clock + AFTER_SAVE);
+        self.after_save = Some(if self.front.is_some() { clock + AFTER_SAVE } else { clock });
         self.unsent = true;
     }
 
     fn started(&mut self) {
+        self.has_returned = self.returned;
         (self.asked, self.returned, self.soon, self.after_save) = (false, false, None, None);
         self.sending = std::mem::take(&mut self.unsent);
     }
@@ -417,6 +425,7 @@ impl Timing {
 
     fn finished(&mut self, stopped: Option<&Stopped>, work_left: bool, clock: f64, time: SystemTime) {
         let was_sending = std::mem::take(&mut self.sending);
+        let has_returned = std::mem::take(&mut self.has_returned);
         // いっぱいでも、入るものは送り終えている
         let is_sent = matches!(stopped, None | Some(Stopped::Full));
         self.unsent |= work_left || was_sending && !is_sent;
@@ -424,7 +433,11 @@ impl Timing {
         match stopped {
             None => {
                 self.failures = 0;
-                self.soon = work_left.then(|| clock + delay(self.leftovers, EVERY));
+                self.soon = if work_left {
+                    Some(clock + delay(self.leftovers, EVERY))
+                } else {
+                    has_returned.then_some(clock + AFTER_RETURN)
+                };
                 self.leftovers = if work_left { self.leftovers + 1 } else { 0 };
                 self.hold = Hold::No;
             }
@@ -1329,7 +1342,37 @@ mod tests {
         timing.started();
         timing.saved(20.0);
         timing.finished(None, false, 21.0, at(0));
-        assert_eq!(next(&timing, 21.0), Some(23.0));
+        assert_eq!(next(&timing, 21.0), Some(20.0));
+    }
+
+    /// 書いてすぐに離れたら、待たずに送る。
+    #[test]
+    fn leaving_the_window_sends_at_once() {
+        let mut timing = Timing::default();
+        round(&mut timing, None, false, 10.0);
+        timing.saved(20.0);
+        assert_eq!(next(&timing, 20.0), Some(23.0));
+        leave(&mut timing, 21.0);
+        assert_eq!(next(&timing, 21.0), Some(21.0));
+        // 離れるときの保存も、同じ
+        round(&mut timing, None, false, 21.0);
+        assert_eq!(next(&timing, 21.0), None);
+        timing.saved(22.0);
+        assert_eq!(next(&timing, 22.0), Some(22.0));
+    }
+
+    /// 窓に戻ったら、少し後にもう 1 度だけ確かめる。
+    #[test]
+    fn a_return_is_checked_once_more() {
+        let mut timing = Timing::default();
+        round(&mut timing, None, false, 10.0);
+        leave(&mut timing, 20.0);
+        timing.focused(Window::Main, true, 30.0, at(100));
+        assert_eq!(next(&timing, 30.0), Some(30.0));
+        round(&mut timing, None, false, 30.0);
+        assert_eq!(next(&timing, 30.0), Some(35.0));
+        round(&mut timing, None, false, 35.0);
+        assert_eq!(next(&timing, 35.0), Some(95.0));
     }
 
     /// curl を入れれば直るので、つながらないときと同じように、間を延ばしながら試す。
