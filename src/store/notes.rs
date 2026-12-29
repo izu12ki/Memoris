@@ -109,7 +109,8 @@ pub(super) fn title_of(text: &str, path: &Path) -> String {
 /// 最近開いたか、ほかの端末から届いたメモの絶対パス。1 行に 1 つ保存する。
 #[derive(Debug)]
 pub struct Recent {
-    file: PathBuf,
+    /// `hand_over` した後は None で、もう書かない。
+    file: Option<PathBuf>,
     entries: Vec<PathBuf>,
 }
 
@@ -117,13 +118,13 @@ impl Recent {
     pub fn load(file: PathBuf) -> Recent {
         let mut entries = read_paths(&file).unwrap_or_default();
         entries.truncate(MOST_RECENT);
-        Recent { file, entries }
+        Recent { file: Some(file), entries }
     }
     pub fn touch(&mut self, note: &Path) -> io::Result<()> {
         self.entries.retain(|e| e != note);
         self.entries.insert(0, note.to_owned());
         self.entries.truncate(MOST_RECENT);
-        write_paths(&self.file, &self.entries)
+        self.write()
     }
     /// ほかの端末で作ったり直したりしたメモを、更新日時の順に差し込む。前からある行の並びは変えない。
     /// `open` は開いているメモで、それより上には入れない。次の起動で、別のメモが開かないようにするため。
@@ -151,14 +152,28 @@ impl Recent {
             times.insert(to, Some(at));
         }
         self.entries.truncate(MOST_RECENT);
-        if self.entries == before { Ok(()) } else { write_paths(&self.file, &self.entries) }
+        if self.entries == before { Ok(()) } else { self.write() }
     }
     pub fn entries(&self) -> &[PathBuf] {
         &self.entries
     }
-    /// `old` の名前が `new` に変わった。順は変えない。
+    /// `old` の名前が `new` に変わった。順は変えない。`new` がもうあれば、上にあるほうの行に残す。
     pub fn rename(&mut self, old: &Path, new: &Path) -> io::Result<()> {
-        if rename(&mut self.entries, old, new) { write_paths(&self.file, &self.entries) } else { Ok(()) }
+        if old == new || !self.entries.iter().any(|e| e == old) {
+            return Ok(());
+        }
+        let is_either = |e: &PathBuf| e == old || e == new;
+        let top = self.entries.iter().position(is_either).unwrap_or(0);
+        self.entries.retain(|e| !is_either(e));
+        self.entries.insert(top, new.to_owned());
+        self.write()
+    }
+    /// 記録を書く役を渡す。この後、自分は覚えるだけで、ファイルには書かない。
+    pub(crate) fn hand_over(&mut self) -> Recent {
+        Recent { file: self.file.take(), entries: self.entries.clone() }
+    }
+    fn write(&self) -> io::Result<()> {
+        self.file.as_ref().map_or(Ok(()), |file| write_paths(file, &self.entries))
     }
     /// なくなったファイルを外す。`open` は、開いている間は残す。
     pub fn prune(&mut self, open: Option<&Path>) {
@@ -169,7 +184,8 @@ impl Recent {
 /// ピン留めしたメモの絶対パス。留めた順。なくなったファイルも、戻ったときのために残す。
 #[derive(Debug)]
 pub struct Pins {
-    file: PathBuf,
+    /// `hand_over` した後は None で、もう書かない。
+    file: Option<PathBuf>,
     /// 記録を読めたか。読めないまま書くと、前のピンを失う。
     loaded: bool,
     entries: Vec<PathBuf>,
@@ -178,24 +194,38 @@ pub struct Pins {
 impl Pins {
     pub fn load(file: PathBuf) -> Pins {
         let read = read_paths(&file);
-        Pins { loaded: read.is_ok(), entries: read.unwrap_or_default(), file }
+        Pins { loaded: read.is_ok(), entries: read.unwrap_or_default(), file: Some(file) }
     }
     /// 留める、または外す。書けなければ何も変えない。
     pub fn toggle(&mut self, note: &Path) -> io::Result<()> {
-        let old = if self.loaded { self.entries.clone() } else { read_paths(&self.file)? };
+        let old = match &self.file {
+            Some(file) if !self.loaded => read_paths(file)?,
+            _ => self.entries.clone(),
+        };
         let mut entries = old.clone();
         entries.retain(|e| e != note);
         if entries.len() == old.len() {
             entries.push(note.to_owned());
         }
-        write_paths(&self.file, &entries)?;
+        if let Some(file) = &self.file {
+            write_paths(file, &entries)?;
+        }
         self.entries = entries;
         self.loaded = true;
         Ok(())
     }
     /// `old` の名前が `new` に変わった。
     pub fn rename(&mut self, old: &Path, new: &Path) -> io::Result<()> {
-        if rename(&mut self.entries, old, new) { write_paths(&self.file, &self.entries) } else { Ok(()) }
+        if old == new || !self.contains(old) {
+            return Ok(());
+        }
+        self.entries.retain(|e| e != new);
+        self.entries.iter_mut().filter(|e| *e == old).for_each(|e| *e = new.to_owned());
+        self.file.as_ref().map_or(Ok(()), |file| write_paths(file, &self.entries))
+    }
+    /// 記録を書く役を渡す。この後、自分は覚えるだけで、ファイルには書かない。
+    pub(crate) fn hand_over(&mut self) -> Pins {
+        Pins { file: self.file.take(), loaded: self.loaded, entries: self.entries.clone() }
     }
     pub fn contains(&self, note: &Path) -> bool {
         self.entries.iter().any(|e| e == note)
@@ -203,16 +233,6 @@ impl Pins {
     pub fn entries(&self) -> &[PathBuf] {
         &self.entries
     }
-}
-
-/// `old` があったら `new` に替えて true。
-fn rename(entries: &mut Vec<PathBuf>, old: &Path, new: &Path) -> bool {
-    if !entries.iter().any(|e| e == old) {
-        return false;
-    }
-    entries.retain(|e| e != new);
-    entries.iter_mut().filter(|e| *e == old).for_each(|e| *e = new.to_owned());
-    true
 }
 
 pub(crate) fn read_paths(file: &Path) -> io::Result<Vec<PathBuf>> {
@@ -463,6 +483,49 @@ mod tests {
         assert_eq!(Pins::load(dir.path().join("pinned.txt")).entries(), [new.clone(), b.clone()]);
         recent.rename(&a, &b).unwrap();
         assert_eq!(recent.entries(), [b, new], "ない名前では、何も変えない");
+    }
+
+    /// 新しい名前がもう一覧にあれば、最近のメモは上にあるほうの行に残す。下げると、次の起動で別のメモが開く。
+    #[test]
+    fn a_renamed_note_that_is_already_listed_keeps_the_higher_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let [a, b, c] = ["a.md", "b.md", "c.md"].map(|n| dir.path().join(n));
+        for (old, new, want) in [(&a, &c, [&c, &b]), (&c, &a, [&a, &b])] {
+            let mut recent = Recent::load(dir.path().join("recent.txt"));
+            for note in [&a, &b, &c] {
+                recent.touch(note).unwrap();
+            }
+            recent.rename(old, new).unwrap();
+            assert_eq!(recent.entries().iter().collect::<Vec<_>>(), want);
+        }
+        // ピン留めは、留めた行のまま
+        let mut pins = Pins::load(dir.path().join("pinned.txt"));
+        for note in [&a, &b, &c] {
+            pins.toggle(note).unwrap();
+        }
+        pins.rename(&c, &a).unwrap();
+        assert_eq!(pins.entries(), [b, a]);
+    }
+
+    /// 書く役を渡した後は、受け取った側だけが書く。
+    #[test]
+    fn lists_that_were_handed_over_are_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let [recent_file, pin_file] = ["recent.txt", "pinned.txt"].map(|n| dir.path().join(n));
+        let [a, b, c, d] = ["a.md", "b.md", "c.md", "d.md"].map(|n| dir.path().join(n));
+        let (mut recent, mut pins) = (Recent::load(recent_file.clone()), Pins::load(pin_file.clone()));
+        recent.touch(&a).unwrap();
+        pins.toggle(&a).unwrap();
+        let (mut last_recent, mut last_pins) = (recent.hand_over(), pins.hand_over());
+        last_recent.rename(&a, &b).unwrap();
+        last_pins.rename(&a, &b).unwrap();
+        recent.rename(&a, &c).unwrap();
+        pins.rename(&a, &c).unwrap();
+        recent.touch(&d).unwrap();
+        pins.toggle(&d).unwrap();
+        assert_eq!((recent.entries(), pins.entries()), (&[d.clone(), c.clone()][..], &[c, d][..]));
+        assert_eq!(Recent::load(recent_file).entries(), std::slice::from_ref(&b));
+        assert_eq!(Pins::load(pin_file).entries(), [b]);
     }
 
     #[test]

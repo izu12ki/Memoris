@@ -1363,10 +1363,23 @@ impl State {
             link.cancel.cancel();
         }
         link.orders = None;
+        // この後に届いた名前の変更は、画面に出ない。記録には、画面でなくスレッドが、最後まで付いていかせる
+        let moved = std::mem::take(&mut self.syncing.moved);
+        let (mut recent, mut pins) = (self.recent.hand_over(), self.pins.hand_over());
         thread::spawn(move || {
+            let mut follow = || {
+                for (old, new) in std::mem::take(&mut *moved.lock()) {
+                    // 覚えられなくても、メモは残っている
+                    let _ = recent.rename(&old, &new);
+                    let _ = pins.rename(&old, &new);
+                }
+            };
             link.wait(LAST_CHANCE - CLEAN_UP);
             link.cancel.cancel();
+            // 答えない相手を待っていたなら、残りの時間は短いので、分かっている分を先に書く
+            follow();
             link.wait(CLEAN_UP / 2);
+            follow();
             cleanup.finish();
         });
     }

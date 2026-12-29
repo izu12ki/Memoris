@@ -5403,6 +5403,51 @@ fn a_copy_made_while_quitting_is_reported_at_the_next_launch() {
     assert_eq!(ui.rt.state.notice, None);
 }
 
+/// 終了の間にほかの端末から届いた名前にも、ピン留めと最近のメモが付いていき、次の起動で同じメモを開く。
+#[test]
+fn a_rename_received_while_quitting_is_followed_at_the_next_launch() {
+    for is_open in [false, true] {
+        // 本物では、終了を待つ間に画面が動くとは限らない。動いても、同じ記録になる
+        for pumps in [false, true] {
+            let cloud = Cloud::new();
+            let mut ui = Ui::connected("# t\n卵", &cloud);
+            let [b, c, new] = ["b.md", "c.md", "会議.md"].map(|name| ui.notes().join(name));
+            fs::write(&b, "# b\nb").unwrap();
+            fs::write(&c, "# c\nc").unwrap();
+            ui.open(&b);
+            ui.rt.state.toggle_pin(&b);
+            ui.open(&c);
+            ui.sync_now();
+            cloud.rename("b.md", "会議.md", "# 会議\nb");
+            // 送るものがあると、終了する前に 1 回同期する
+            ui.typed("+");
+            if is_open {
+                ui.open(&b);
+            }
+            ui.rt.request_quit(rune::QuitReason::User);
+            let start = Instant::now();
+            let pins = ui.dir.path().join("cfg/pinned.txt");
+            // 動かさなければ終わったことが分からないので、待つ長さを決めて、記録だけを見る
+            wait_for("終了", || {
+                if pumps {
+                    ui.rt.frame(0.0);
+                    return ui.rt.quit_cleanup_status() == rune::QuitCleanupStatus::Completed;
+                }
+                let is_followed = fs::read_to_string(&pins).unwrap().contains("会議.md");
+                is_followed || start.elapsed() > Duration::from_secs(3)
+            });
+            assert!(new.exists() && !b.exists());
+            let ui = ui.restart_with(&cloud);
+            let case = format!("{is_open} {pumps}");
+            assert_eq!(ui.rt.state.pins.entries(), std::slice::from_ref(&new), "{case}");
+            assert_eq!(ui.rt.state.pinned, [(new.clone(), "会議".to_owned())], "{case}");
+            let recent = if is_open { [new.clone(), c, ui.note()] } else { [c, new.clone(), ui.note()] };
+            assert_eq!(ui.rt.state.recent.entries(), recent, "{case}");
+            assert_eq!(ui.open_file(), recent[0], "{case}");
+        }
+    }
+}
+
 /// 途中でやめた回の控えも知らせる。ほかの知らせがあれば、閉じるまで待つ。
 #[test]
 fn a_copy_made_in_a_cancelled_round_is_reported() {
