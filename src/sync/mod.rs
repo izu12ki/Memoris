@@ -8,6 +8,7 @@ pub mod engine;
 #[doc(hidden)]
 pub mod fake;
 mod files;
+mod moves;
 pub mod record;
 pub mod remote;
 pub mod scan;
@@ -22,6 +23,7 @@ pub use engine::{Answer, Hooks, Places, Refused, Report, Skip, Stopped, sync};
 pub(crate) use files::is_inside;
 #[cfg(test)]
 pub(crate) use files::{KEEP_REMOVED_DAYS, REMOVED_MARK};
+pub use moves::{Moves, moved_text};
 pub use record::{Change, Doubt, Entry, Record, Sending, start_over};
 pub use remote::{
     Changes, Failure, Kind, Listed, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Remote, Row, Unknown, Upload, Usage,

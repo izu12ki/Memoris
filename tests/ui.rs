@@ -552,6 +552,38 @@ fn leaving_the_window_or_quitting_renames() {
     }
 }
 
+/// 同期で移動として伝えるために、つないでいる間だけ、変えた名前を覚える。
+#[test]
+fn renames_are_remembered_only_while_syncing() {
+    let renames = |ui: &Ui| fs::read_to_string(ui.dir.path().join("cfg/renames.txt")).ok();
+    let mut ui = Ui::named("題.md", "# 題\n卵");
+    ui.retitle("買い物");
+    ui.leave_title();
+    assert_eq!((ui.files_there(), renames(&ui)), (vec!["買い物.md".into()], None));
+
+    let cloud = Cloud::new();
+    let mut ui = Ui::connected("# t\n卵", &cloud);
+    // 大文字と小文字だけの変更は、同期では同じ名前。
+    ui.retitle("T");
+    ui.leave_title();
+    assert_eq!((ui.files_there(), renames(&ui)), (vec!["T.md".into()], None));
+    ui.key(Key::Up);
+    ui.retitle("買い物");
+    ui.leave_title();
+    assert_eq!(renames(&ui).as_deref(), Some("t.md\t買い物.md\n"));
+    // 前の名前を 1 度も送っていなければ、同期の後に忘れる。
+    ui.sync_now();
+    assert_eq!(renames(&ui), None);
+
+    // 覚えられなくても、名前は変える。
+    let cloud = Cloud::new();
+    let mut ui = Ui::connected("# t\n卵", &cloud);
+    fs::create_dir(ui.dir.path().join("cfg/renames.txt")).unwrap();
+    ui.retitle("買い物");
+    ui.leave_title();
+    assert_eq!((ui.files_there(), &ui.rt.state.notice), (vec!["買い物.md".into()], &None));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_failed_rename_keeps_the_text() {

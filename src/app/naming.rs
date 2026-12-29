@@ -203,6 +203,7 @@ impl State {
             return Ok(None);
         };
         if path != doc.path {
+            self.remember_move(&doc.path, &path);
             fs::rename(&doc.path, &path)?;
         }
         Ok(Some(path))

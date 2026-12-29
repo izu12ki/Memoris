@@ -5,8 +5,8 @@ use super::settings_sync::{Failure, SyncPage};
 use super::state::{Notice, State, now};
 use crate::store::{Config, link_target, read_paths, write_paths, writing};
 use crate::sync::{
-    self, Account, Answer, Cancel, Curl, Hooks, Kind, Places, Refused, Remote, Report, Skip, Stopped,
-    Transport, Usage, clean_folders, is_inside, start_over, stopped,
+    self, Account, Answer, Cancel, Curl, Hooks, Kind, Moves, Places, Record, Refused, Remote, Report, Skip,
+    Stopped, Transport, Usage, clean_folders, is_inside, start_over, stopped,
 };
 use jiff::civil::DateTime;
 use rune::{QuitCleanup, Waker};
@@ -36,6 +36,8 @@ const MOVING: Duration = Duration::from_secs(1);
 pub(super) const LAST_CHANCE: Duration = Duration::from_secs(2);
 /// そのうち、curl を終わらせて片付けるための時間。
 const CLEAN_UP: Duration = Duration::from_millis(200);
+/// 名前を変えたメモを覚える、設定フォルダのファイル。
+const MOVES_FILE: &str = "renames.txt";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Phase {
@@ -788,6 +790,13 @@ impl Worker {
         let (label, daily) = (round.conflict_label, &round.daily);
         let report =
             sync::sync(&places, &remote, &mut self.refused, label, daily, round.answer, now(), &hooks);
+        let moves = self.config_dir.join(MOVES_FILE);
+        if Moves::load(&moves) != Moves::default()
+            && let Some(record) = Record::load(&places.record)
+        {
+            // 消せなくても、次の同期でまた試す。
+            let _ = Moves::prune(&moves, &record);
+        }
         Ok(Reply::Synced(account, Box::new(report)))
     }
 
@@ -1157,16 +1166,31 @@ impl State {
 
     /// 開いているメモの、同期での `key`。メモのフォルダの外なら None。
     fn note_key(&self) -> Option<String> {
-        let (doc, folder) = (self.doc.as_ref()?, self.config.folder.as_ref()?);
-        let path = match doc.path.strip_prefix(folder) {
+        self.key_of(&self.doc.as_ref()?.path)
+    }
+
+    /// `path` の、同期での `key`。メモのフォルダの外なら None。
+    fn key_of(&self, path: &Path) -> Option<String> {
+        let folder = self.config.folder.as_ref()?;
+        let path = match path.strip_prefix(folder) {
             Ok(path) => path.to_owned(),
             Err(_) => {
-                let above = fs::canonicalize(doc.path.parent()?).ok()?.join(doc.path.file_name()?);
+                let above = fs::canonicalize(path.parent()?).ok()?.join(path.file_name()?);
                 above.strip_prefix(fs::canonicalize(folder).ok()?).ok()?.to_owned()
             }
         };
         let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
         Some(sync::key(&parts.join("/")))
+    }
+
+    /// 名前を変える前に覚える。同期が、新しいファイルと削除ではなく、移動として伝えるため。
+    pub(super) fn remember_move(&self, old: &Path, new: &Path) {
+        if self.config.sync_url.is_some()
+            && let (Some(old), Some(new)) = (self.key_of(old), self.key_of(new))
+        {
+            // 覚えられなくても名前は変える。同期では、新しいファイルと削除になる。
+            let _ = Moves::add(&self.config_dir.join(MOVES_FILE), &[(old, new)]);
+        }
     }
 
     /// ほかの端末の内容が届いていれば、一覧と画像に出す。
