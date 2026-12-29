@@ -1135,11 +1135,11 @@ impl State {
 
     /// 控えを作ったことを知らせる。ほかの知らせは隠さずに、閉じるのを待つ。
     fn show_copies(&mut self) -> bool {
-        if !matches!(self.notice, None | Some(Notice::Conflict(_))) {
+        if !matches!(self.notice, None | Some(Notice::Conflict(_) | Notice::SyncConflict(_))) {
             return false;
         }
         let Some(last) = self.syncing.copies.last().cloned() else { return false };
-        self.notice = Some(Notice::Conflict(last));
+        self.notice = Some(Notice::SyncConflict(last));
         forget_copies(&self.config_dir, &std::mem::take(&mut self.syncing.copies));
         true
     }

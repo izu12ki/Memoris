@@ -102,6 +102,7 @@ pub(super) const WORDS: Words = Words {
     page_not_opened: "Não foi possível abrir o navegador. Abra você mesmo este endereço:",
     not_utf8: "Não é possível abrir este arquivo porque ele não é um texto UTF-8",
     conflict: "Outro app também alterou esta nota. Sua versão foi mantida em uma cópia",
+    sync_conflict: "Conflito de sincronização. A versão deste dispositivo foi mantida em outro arquivo na mesma pasta",
     conflict_label: "conflito",
     deleted: "Este arquivo foi apagado fora do app. Se você digitar ou mudar de nota, ele será criado de novo. Feche esta mensagem se não precisar mais dele",
     removed_elsewhere: "Esta nota foi apagada em outro dispositivo. Continue escrevendo para criá-la de novo",

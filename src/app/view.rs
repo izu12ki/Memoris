@@ -11,6 +11,7 @@ use crate::store::default_folder;
 use crate::sync::Answer;
 use rune::tok::{self, type_};
 use rune::{Cx, DragAutoScroll, El, ScrollSpec, Tx, col, el, row, text};
+use std::path::Path;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.dark(cx.system_dark());
@@ -162,14 +163,14 @@ fn welcome(s: &State, dark: bool) -> El {
 
 impl Notice {
     pub(super) fn message(&self, w: &Words) -> String {
+        let name = |copy: &Path| copy.file_name().unwrap_or_default().to_string_lossy().into_owned();
         match self {
             Notice::SaveFailed(e) => with(w.save_failed, e),
             Notice::OpenFailed(e) => with(w.open_failed, e),
             Notice::PageNotOpened(url) => format!("{} {url}", w.page_not_opened),
             Notice::NotUtf8 => w.not_utf8.to_owned(),
-            Notice::Conflict(copy) => {
-                with(w.conflict, &copy.file_name().unwrap_or_default().to_string_lossy())
-            }
+            Notice::Conflict(copy) => with(w.conflict, &name(copy)),
+            Notice::SyncConflict(copy) => with(w.sync_conflict, &name(copy)),
             Notice::Deleted => w.deleted.to_owned(),
             Notice::FolderMissing(folder) => with(w.folder_missing, &folder.display().to_string()),
             Notice::ConfigError(e) => with(w.config_error, e),
