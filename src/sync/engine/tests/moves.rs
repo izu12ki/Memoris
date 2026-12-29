@@ -585,6 +585,113 @@ fn an_old_name_waits_while_another_text_has_the_new_one() {
     }
 }
 
+/// 直した文章を送った答えが届かないまま題名を直しても、前の名前を使い直した別のメモとは取り違えない。
+#[test]
+fn an_edit_without_an_answer_is_not_taken_for_another_note() {
+    const LONG: &str = "AAAA とても長くなった文章。空きがなければ入らない";
+    for is_full in [true, false] {
+        // 答えが届いたときと、同じになる
+        for kill in [None, Some(false), Some(true)] {
+            let case = format!("{is_full} {kill:?}");
+            let (server, a, b) = pair(&[("a.md", "AAAA"), ("b.md", "BBBB"), ("other.md", "other")]);
+            a.write("a.md", "AAAA2");
+            match kill {
+                Some(kill) => cut(&server, &a, Method::Put, "a.md", Cut::AnswerLost, kill),
+                None => drop(a.sync_all(&server)),
+            }
+            a.retitle("b.md", "c.md", "BBBB!");
+            a.retitle("a.md", "b.md", LONG);
+            if is_full {
+                server.leave_room(Some(10));
+                for _ in 0..2 {
+                    let report = a.sync(&server);
+                    assert_eq!(server.body("a.md"), Some("AAAA2".into()), "{case}");
+                    assert_eq!((report.stopped, report.work_left), (Some(Stopped::Full), true), "{case}");
+                    assert_eq!(a.moves().get("a.md"), Some("b.md"), "{case}");
+                }
+                server.leave_room(None);
+            }
+            a.sync_all(&server);
+            let renamed = b.sync_watching(&server);
+            assert!(renamed.contains(&(b.at("a.md"), b.at("b.md"))), "{case} {renamed:?}");
+            // b には前からの `b.md` があるので、ファイルの名前は変えず、画面だけが付いていく
+            assert_eq!(b.removed().into_values().collect::<Vec<_>>(), ["AAAA"], "{case}");
+            settled(&server, [&a, &b], &[("b.md", LONG), ("c.md", "BBBB!"), ("other.md", "other")]);
+        }
+    }
+}
+
+/// 使い直した名前に送った答えが届かないまま、2 つのメモの題名をどちらも直しても、もう 1 つの行き先へは導かない。
+#[test]
+fn a_reused_name_is_right_after_both_titles_change_without_an_answer() {
+    let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+    a.retitle(OLD, NEW, TEXT);
+    a.write(OLD, "2 つ目");
+    cut(&server, &a, Method::Put, OLD, Cut::AnswerLost, false);
+    b.sync_all(&server);
+    a.retitle(NEW, "買い物リスト.md", TEXT);
+    a.retitle(OLD, "会議.md", "2 つ目 会議");
+    a.sync_all(&server);
+    let renamed = b.sync_watching(&server);
+    assert!(!renamed.contains(&(b.at(OLD), b.at("買い物リスト.md"))), "{renamed:?}");
+    settled(
+        &server,
+        [&a, &b],
+        &[("買い物リスト.md", TEXT), ("会議.md", "2 つ目 会議"), ("other.md", "other")],
+    );
+}
+
+/// 題名を直したメモが大きすぎて送れない間は、前の名前をサーバーに残す。小さくなれば、移動として伝わる。
+#[test]
+fn a_retitled_note_too_large_to_send_keeps_its_old_name() {
+    use crate::sync::MAX_NOTE_BYTES;
+    // 1 つだけのメモでも、なくなったとは数えない
+    for others in [&[][..], &[("other.md", "other")]] {
+        for reuses in [false, true] {
+            let case = format!("{} {reuses}", others.len());
+            let mut files = [&[(OLD, FIRST)], others].concat();
+            let (server, a, b) = pair(&files);
+            let before = map(&files);
+            a.retitle(OLD, NEW, TEXT);
+            fs::File::create(a.at(NEW)).unwrap().set_len(MAX_NOTE_BYTES + 1).unwrap();
+            if reuses {
+                // 空いた名前の別のメモも、前の文章の上に書かない
+                a.write(OLD, "2 つ目");
+            }
+            for answer in [None, None, Some(Answer::RestoreFromServer), None] {
+                let report = a.run(server.clone(), answer);
+                assert_eq!((report.stopped, report.work_left), (None, false), "{case}");
+                assert_eq!((report.gone, report.skipped), (BTreeSet::new(), skips(&[(NEW, Skip::TooLarge)])));
+                assert_eq!(a.read(OLD), reuses.then(|| "2 つ目".into()), "{case}");
+                assert_eq!(b.sync_watching(&server), []);
+                assert_eq!((live(&server), b.files()), (before.clone(), before.clone()), "{case}");
+            }
+            a.write(NEW, TEXT);
+            a.sync_all(&server);
+            let renamed = b.sync_watching(&server);
+            files[0] = (NEW, TEXT);
+            if reuses {
+                files.push((OLD, "2 つ目"));
+            } else {
+                assert_eq!((renamed, b.removed()), (vec![(b.at(OLD), b.at(NEW))], map(&[])), "{case}");
+            }
+            settled(&server, [&a, &b], &files);
+        }
+    }
+}
+
+/// 大きすぎて送れないメモの前の名前は、消したメモの件数に入れない。
+#[test]
+fn a_retitled_note_too_large_to_send_is_not_asked_about() {
+    let (server, a, _b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+    a.retitle(OLD, NEW, TEXT);
+    fs::File::create(a.at(NEW)).unwrap().set_len(crate::sync::MAX_NOTE_BYTES + 1).unwrap();
+    a.delete("other.md");
+    let report = a.sync(&server);
+    assert_eq!((report.stopped, report.work_left), (None, false));
+    assert_eq!(live(&server), map(&[(OLD, FIRST)]));
+}
+
 /// 題名と中身を入れ替えた 2 つのメモが、互いを待ち続けない。
 #[test]
 fn swapped_titles_do_not_wait_for_each_other() {

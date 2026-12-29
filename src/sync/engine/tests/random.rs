@@ -59,6 +59,10 @@ struct Person {
     left: BTreeMap<(usize, String), String>,
     /// `key` ごとの、その名前で始まったメモの数。
     begun: BTreeMap<String, usize>,
+    /// 前の行がまだあって、`renames.txt` に書けなかった題名の、前の名前の `key`。
+    unsaid: BTreeSet<String>,
+    /// 次に送る文章が届いたところで、アプリが終わる。同じ回の中では、答えがなくても、受け取り直して済むため。
+    ends_at_put: bool,
     /// 今の同期の間に、人がファイルを作った `key`。
     made: BTreeSet<String>,
     steps: Vec<String>,
@@ -93,6 +97,8 @@ impl Person {
             edits: BTreeSet::new(),
             left: BTreeMap::new(),
             begun: BTreeMap::new(),
+            ends_at_put: false,
+            unsaid: BTreeSet::new(),
             made: BTreeSet::new(),
             steps: Vec::new(),
         }
@@ -173,7 +179,9 @@ impl Person {
     /// 端末 `name` で、名前が変わったと画面に伝えた先が、続きのメモか。`renamed` は、前と今のパスと、前の文章。
     /// 続きでなくてもよいのは、`mark_text` に書いた 2 つだけ。行き先の名前で、2 つ以上のメモが始まったときと、
     /// 番号で終わらない前の名前で、2 つ以上のメモが始まったとき。どちらも、始まるたびに数えた `begun` で分かる。
-    /// 番号で終わる前の名前を使い直しただけなら、許さない。
+    /// 番号で終わる前の名前を使い直しただけなら、許さない。ただし、2 つ目のメモが名前を空けたことを行に書けず、
+    /// 同期する前に 3 つ目が同じ名前を使うと、書き換えに見えるので、後から始まったメモへ付いていくことがある。
+    /// 前に始まったメモへ付いていくのは、いつも間違い。
     fn check_renames(&self, name: usize, folder: &Path, renamed: &[(String, String, String)]) {
         for (at, (old, new, text)) in renamed.iter().enumerate() {
             let later = renamed[at + 1..].iter();
@@ -183,7 +191,12 @@ impl Person {
             // `mark_text` の間違いも見つかるよう、別に決める。ここでは、日時の名前は使わない
             let number = old.trim_end_matches(".md").rsplit_once(' ').map_or("", |(_, number)| number);
             let is_numbered = number.parse::<u32>().is_ok();
-            let is_limit = is_used_again(new) || is_used_again(last) || !is_numbered && is_used_again(old);
+            let number_of =
+                |text: &str| marks(text).next().and_then(|mark| mark[1..mark.len() - 1].parse().ok());
+            let is_later = number_of(&now) > number_of(text) as Option<usize>;
+            let is_unsaid = self.unsaid.contains(&key(old)) && is_later;
+            let is_limit =
+                is_unsaid || is_used_again(new) || is_used_again(last) || !is_numbered && is_used_again(old);
             // 目印のない、開いただけのデイリーノートは、どのメモか分からない
             let is_known = marks(text).next().is_some() && key(old) != key(new);
             assert!(
@@ -411,6 +424,15 @@ impl Person {
         self.steps.push(format!("  端末 {name}: 新しいメモを書く {path} {text:?}"));
     }
 
+    /// `path` のメモを書き足す。
+    fn write_more(&mut self, name: usize, folder: &Path, path: &str) {
+        self.written += 1;
+        let text = format!("{}<{}>", fs::read_to_string(folder.join(path)).unwrap(), self.written);
+        self.replace(name, folder, path, &text);
+        fs::write(folder.join(path), &text).unwrap();
+        self.steps.push(format!("  端末 {name}: 書き足す {path} {text:?}"));
+    }
+
     /// `old` の題名を直し、空いている `new` にする。
     fn retitle_to(&mut self, name: usize, folder: &Path, old: &str, new: &str) {
         self.written += 1;
@@ -421,6 +443,9 @@ impl Person {
         fs::write(folder.join(new), &text).unwrap();
         self.replace(name, folder, old, "");
         fs::rename(folder.join(old), folder.join(new)).unwrap();
+        if Moves::load(&moves_file(folder)).get(&key(old)).is_some() {
+            self.unsaid.insert(key(old));
+        }
         Moves::add(&moves_file(folder), &[(key(old), key(new))]).unwrap();
         fs::write(folder.join(new), &text).unwrap();
         self.edits.insert((before, text.clone()));
@@ -537,6 +562,8 @@ impl Transport for Chaos {
         let one = |request: &Request| {
             let mut person = self.person.lock().unwrap_or_else(PoisonError::into_inner);
             let event = if self.odds > 0 && person.dice.one_in(self.odds) { person.dice.roll(8) } else { 8 };
+            let ends = request.method == Method::Put && std::mem::take(&mut person.ends_at_put);
+            let event = if ends { 5 } else { event };
             person.steps.push(format!("    {:?} {} {event}", request.method, request.target));
             let path = request.target.strip_prefix("/v1/files/").and_then(file_path);
             person.touched.extend(path.clone());
@@ -570,6 +597,8 @@ const FULL: u64 = 2_000_000;
 const DELETES: u64 = 3_000_000;
 /// ここからの種では、題名を直して名前を変える。
 const TITLES: u64 = 4_000_000;
+/// ここからの種では、直した文章が届いたところで終わり、その後に題名を直すこともある。
+const EDITS: u64 = 5_000_000;
 
 /// 移した印の文の始まり。
 const MARK: &str = "Memoris moved this note";
@@ -830,6 +859,13 @@ fn agree(seed: u64) {
                 person_now().write_new(name, folder, &a);
                 person_now().write_new(name, folder, &b);
                 sync_one(name, 0, usize::MAX, false);
+                if seed >= EDITS && roll(3) > 0 {
+                    person_now().write_more(name, folder, &a);
+                    person_now().ends_at_put = true;
+                    // 何かが起きる回として扱う。ほかには、めったに起きない
+                    sync_one(name, 1000, usize::MAX, false);
+                    person_now().ends_at_put = false;
+                }
                 person_now().retitle_to(name, folder, &b, &c);
                 person_now().retitle_to(name, folder, &a, &b);
                 server.leave_room(Some(roll(30) as u64));
@@ -1026,7 +1062,10 @@ fn three_devices_always_agree() {
             .chain(DELETES..DELETES + some(12))
             .chain(TITLES..TITLES + some(40))
             // 移した先を消し、印だけが残っている
-            .chain([TITLES + 93]),
+            .chain([TITLES + 93])
+            // 終えられなかった回の後に、使い直した名前の題名を直す
+            .chain([TITLES + 100])
+            .chain(EDITS..EDITS + some(20)),
     );
 }
 

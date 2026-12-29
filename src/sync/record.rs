@@ -79,11 +79,13 @@ pub struct Sending {
     pub base: u64,
     /// その後の要求に、サーバーが、前の行のままだと答えた。それでも、まだ途中にあって、これから届くことがある。
     pub is_answered: bool,
+    /// 名前を変えたメモの前の名前に、別のメモを送った。前の版の記録にはなく、なければ false。
+    pub is_reused: bool,
 }
 
 impl Sending {
     pub fn now(base: u64) -> Sending {
-        Sending { at: SystemTime::now(), base, is_answered: false }
+        Sending { at: SystemTime::now(), base, is_answered: false, is_reused: false }
     }
 
     /// `now` までに届いていなければ、もう届かないか。
@@ -321,6 +323,7 @@ fn write_sending(hash: Option<&String>, sending: &Sending) -> Value {
         "at": (write_time(sending.at)),
         "base": (sending.base),
         "answered": (sending.is_answered),
+        "reused": (sending.is_reused),
     })
 }
 
@@ -329,6 +332,7 @@ fn read_sending(value: &Value) -> Option<Sending> {
         at: read_time(value.get("at")?)?,
         base: value.get("base")?.as_u64()?,
         is_answered: value.get("answered")?.as_bool()?,
+        is_reused: value.get("reused").map_or(Some(false), Value::as_bool)?,
     })
 }
 
@@ -450,7 +454,12 @@ mod tests {
     }
 
     fn doubts() -> [(&'static str, Doubt); 5] {
-        let sending = |is_answered| Sending { at: SystemTime::UNIX_EPOCH + LATE, base: 9, is_answered };
+        let sending = |is_answered| Sending {
+            at: SystemTime::UNIX_EPOCH + LATE,
+            base: 9,
+            is_answered,
+            is_reused: !is_answered,
+        };
         let before = Some(stamp(SystemTime::UNIX_EPOCH));
         let hash = Some(HASH.to_owned());
         [
@@ -516,6 +525,27 @@ mod tests {
             assert_eq!(Record::load(&file), Some(record));
         }
         assert_eq!(fs::read_dir(dir.path().join("new")).unwrap().count(), 1);
+    }
+
+    /// 前の版の記録には、印も、使い直した名前かどうかもない。
+    #[test]
+    fn a_record_without_the_newer_fields_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sync.json");
+        record().save(&file).unwrap();
+        let mut value = rune_json::parse_owned(&fs::read_to_string(&file).unwrap()).unwrap().to_string();
+        for field in [r#","reused":true"#, r#","reused":false"#] {
+            assert!(value.contains(field));
+            value = value.replace(field, "");
+        }
+        let marks = value.find(r#","marks":["#).unwrap();
+        value.replace_range(marks..value.len() - 1, "");
+        fs::write(&file, value).unwrap();
+        let mut old = Record { marks: BTreeMap::new(), ..record() };
+        for doubt in old.doubts.values_mut() {
+            doubt.sent.values_mut().chain(&mut doubt.deletion).for_each(|one| one.is_reused = false);
+        }
+        assert_eq!(Record::load(&file), Some(old));
     }
 
     /// 種類を増やした新しい版の代わりに、この版が知っている種類の行を、知らないものとして保存しておく。
@@ -640,6 +670,7 @@ mod tests {
             at: now - Duration::from_secs(minutes * 60),
             base: 3,
             is_answered,
+            is_reused: false,
         };
         let sent = |hash: char, one| (hash.to_string().repeat(64), one);
         let doubt = Doubt {

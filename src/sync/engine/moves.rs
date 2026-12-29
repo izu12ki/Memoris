@@ -31,7 +31,8 @@ impl<T: Transport> Round<'_, T> {
 
     /// 調べている間に名前が変わると、前の名前も新しい名前も見つからないことがある。もう 1 度調べれば分かる。
     pub(super) fn has_missed_move(&self) -> bool {
-        let is_there = |key: &String| self.scan.files.contains_key(key);
+        let hidden = self.hidden();
+        let is_there = |key: &String| self.scan.files.contains_key(key) || self.is_hidden(&hidden, key);
         self.moves
             .iter()
             .any(|(old, to)| self.record.files.contains_key(old) && !is_there(old) && !is_there(to))
@@ -64,7 +65,18 @@ impl<T: Transport> Round<'_, T> {
     /// 移した先の名前が、まだサーバーにないか。それまでは、前の名前に上書きしない。
     /// 移した先が前からある名前なら、中身が届いたかは見ない。入れ替えた 2 つが、互いを待ち続けるため。
     pub(super) fn is_on_its_way(&self, key: &str) -> bool {
-        self.moved_to(key).is_some_and(|to| self.live_hash(to).is_none())
+        self.is_held(key) || self.moved_to(key).is_some_and(|to| self.live_hash(to).is_none())
+    }
+
+    /// 移した先が端末にあるのに、大きすぎるなどで送れないか。サーバーにあるのは、前の名前の文章だけなので、残す。
+    /// 印だけになった前の名前には、残す文章はない。
+    pub(super) fn is_held(&self, key: &str) -> bool {
+        let Some(to) = self.moves.get(key) else { return false };
+        let is_skipped = match self.scan.files.get(to) {
+            Some(local) => !self.is_usable(&local.path) || self.record.unknown.contains_key(to),
+            None => self.is_hidden(&self.hidden(), to),
+        };
+        is_skipped && self.live_hash(key).is_some() && !self.reused().contains(key)
     }
 
     /// 印の `hash` を `marked` に覚え、受け取った印ごとの、前の `key` から、今の `key` を返す。
