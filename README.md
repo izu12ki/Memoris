@@ -138,7 +138,7 @@ Point at a note in the sidebar and click the pin to pin or unpin it. Right-click
 
 ## Sync
 
-You can use the same notes on several computers, through a server in your own Cloudflare account. Sync is off until you set it up, and without it your notes never leave your device. It syncs the `.md` notes and the pictures (PNG, JPEG, GIF, WebP) in your notes folder, not your settings or pins. Do not use it on a folder that iCloud Drive or Dropbox already syncs.
+You can use the same notes on several computers, through a server in your own Cloudflare account. Sync is off until you set it up, and without it your notes never leave your device. It syncs the `.md` notes and the pictures (PNG, JPEG, GIF, WebP) in your notes folder, not your settings or pins. Files and folders whose names start with `.` are never synced, and are not listed as skipped. Do not use it on a folder that iCloud Drive or Dropbox already syncs.
 
 ### Set it up
 
@@ -147,11 +147,11 @@ You need a Cloudflare account and a GitHub or GitLab account. Sync also uses you
 1. Open Settings (⌘,) → **Sync**.
 2. Press **Open R2** and sign up for R2, Cloudflare's file storage, which holds your pictures. It is free up to 10 GB, but Cloudflare asks for a payment method.
 3. Press **Start syncing**. Memoris copies a new key and opens Cloudflare's setup page, which copies the server's code into your GitHub or GitLab account and runs it. Paste the key into `MEMORIS_KEY` there and finish.
-4. Paste the address of the new server (`https://…workers.dev`) into Memoris and press **Connect**.
+4. The setup screens call the server a Worker. To find its address (`https://…workers.dev`), open **Workers & Pages** in the Cloudflare dashboard and select it. Paste the address into Memoris and press **Connect**.
 
 On your other computers, you do not set up Cloudflare again: press **Copy connection code** on the first one and **Paste connection code** on the other. **Stop syncing** leaves your notes both on the device and in Cloudflare. Updating Memoris does not update the server in your account.
 
-Memoris syncs while it is open: shortly after launch, when you come back to the window, a few seconds after a save, every minute while the window is in front, and, to send what is left, when you quit. Offline, you can keep writing; changes are sent once you are connected.
+Memoris syncs while it is open: shortly after launch, when you come back to the window, a few seconds after a save, every minute while the window is in front, and when you quit. Quitting waits at most 2 seconds; what was not sent goes at the next launch. Offline, you can keep writing; changes are sent once you are connected.
 
 If two computers changed the same note, the version that reached Cloudflare first keeps the name, and the other is saved beside it as `name (conflict date time).md`. When you connect a folder for the first time, its notes and those in Cloudflare are combined in the same way.
 
@@ -164,11 +164,19 @@ So that a lost folder does not empty every computer, Memoris stops syncing, and 
 - the notes folder is missing or cannot be read;
 - at least half of the known notes and pictures, and at least 10, disappear at once;
 - there were two or more and all of them disappear;
+- Memoris's settings folder is inside the notes folder;
 - you choose another notes folder.
 
-"Known" means already synced, and "at once" means since the last sync. In the two cases that count files, the note window asks you to choose **Delete everywhere** or **Restore from server**; nothing is sent or received until you do. After changing the folder, sync waits until you press **Sync this folder** in Settings → Sync, which combines the two. A file that Memoris cannot read or sync, such as one in an unreadable subfolder, is not counted as deleted.
+"Known" means already synced, and "at once" means since the last sync. In the two cases that count files, the note window asks you to choose, and nothing is sent or received until you do:
 
-The computers that receive a deletion are not asked. They move the file to the `removed` folder inside the [settings folder](#settings) and keep it there for at least 30 days. The same happens when you connect a folder that still has a file, unchanged, that was deleted elsewhere. To get one back, press **Open deleted notes folder** in Settings → Sync and move the file into your notes folder; it syncs again. The computer where you deleted it has no copy there. The server also keeps deleted files for 30 days, but Memoris has no screen for them yet ([how to fetch one](cloudflare/README.md#get-a-deleted-file-back)).
+- **Delete everywhere:** the missing files are deleted from Cloudflare and from your other computers, which move them to `removed`. Cloudflare keeps them for 30 days.
+- **Restore from server:** Cloudflare's copies are downloaded back into your folder. Nothing is deleted.
+
+Moving or renaming a folder inside your notes folder can bring up this question, because its files are gone from their old paths. Nothing has been sent yet. If that is all you did, choose **Delete everywhere**: the files are sent under their new paths and the old ones are deleted. **Restore from server** would bring the old paths back as well, leaving every file twice on every computer.
+
+After changing the folder, sync waits until you press **Sync this folder** in Settings → Sync, which combines the two. A file that Memoris cannot read or sync, such as one in an unreadable subfolder, is not counted as deleted.
+
+The computers that receive a deletion are not asked. They move the file to the `removed` folder inside the [settings folder](#settings) and keep it there for at least 30 days. The same happens when you connect a folder that still has a file, unchanged, that was deleted elsewhere. To get one back, press **Open deleted notes folder** in Settings → Sync and move the file into your notes folder. It was renamed to `name (removed date time).md`, so give it its old name back; it then syncs again. The computer where you deleted it has no copy there. The server also keeps deleted files for 30 days, but Memoris has no screen for them yet ([how to fetch one](cloudflare/README.md#get-a-deleted-file-back)).
 
 ### Limits
 

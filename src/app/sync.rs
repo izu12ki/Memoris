@@ -24,7 +24,7 @@ const START: f64 = 2.0;
 /// 保存してから送るまでの秒数。書き続けている間は、次の保存から数え直す。
 const AFTER_SAVE: f64 = 3.0;
 /// 窓が前にある間の間隔。
-const EVERY: f64 = 60.0;
+pub(super) const EVERY: f64 = 60.0;
 /// うまくいかなかった後に待つ秒数。失敗が続けば、倍にしていく。
 const RETRY: f64 = 5.0;
 const LONGEST_RETRY: f64 = 300.0;
