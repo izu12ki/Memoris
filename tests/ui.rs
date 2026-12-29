@@ -5803,9 +5803,9 @@ fn text_is_sent_after_a_failed_connection_in_the_background() {
     let cloud = Cloud::new();
     let mut ui = Ui::synced("a", &cloud);
     ui.typed("b");
-    ui.focus(false);
     cloud.shut(Some(Method::Put));
-    ui.wait(3.1);
+    ui.focus(false);
+    ui.poll();
     wait_for("要求", || cloud.road().is_waiting);
     ui.rt.update(|s, _| s.connect(account('b')));
     cloud.road().status = Some(401);
