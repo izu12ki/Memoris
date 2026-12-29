@@ -172,7 +172,7 @@ So that a lost folder does not empty every computer, Memoris stops syncing, and 
 - **Delete everywhere:** the missing files are deleted from Cloudflare and from your other computers, which move them to `removed`. Cloudflare keeps them for 30 days.
 - **Restore from server:** Cloudflare's copies are downloaded back into your folder. Nothing is deleted.
 
-Moving or renaming a folder inside your notes folder can bring up this question, because its files are gone from their old paths. Nothing has been sent yet. If that is all you did, choose **Delete everywhere**: the files are sent under their new paths and the old ones are deleted. **Restore from server** would bring the old paths back as well, leaving every file twice on every computer. The exception is a new name that starts with `.`: those files are not synced, so **Delete everywhere** would leave them only on this computer.
+Files that you only moved or renamed inside the notes folder do not count, because their contents are still there. They still count if you also edited them, or if the new name, or a folder it is in, starts with `.` and so is not synced. If you are asked after such a move, **Delete everywhere** sends the edited files under their new names and deletes the old ones, but files under a `.` name stay only on this computer. **Restore from server** brings the old names back beside the new ones.
 
 After changing the folder, sync waits until you press **Sync this folder** in Settings → Sync, which combines the two. A file that Memoris cannot read or sync, such as one in an unreadable subfolder, is not counted as deleted.
 
@@ -189,7 +189,7 @@ The computers that receive a deletion are not asked. They move the file to the `
 | Deleted notes and pictures | kept 30 days | Memoris |
 
 - A file over its limit is not synced. It stays on your device and is listed in Settings → Sync.
-- When storage is full, sync shows “Storage full” and Cloudflare takes nothing that needs more space. Your notes are still saved on your device. Deleting still works and frees space 30 days later. A file that you move or rename meanwhile keeps its old name on your other computers until there is space.
+- When storage is full, sync shows “Storage full” and Cloudflare takes nothing that needs more space. Your notes are still saved on your device. Deleting still works and frees space 30 days later. A file that you move or rename meanwhile, without editing it, keeps its old name on your other computers until there is space; a new file under that old name waits too.
 - The bottom right of the window shows how much you use, and changes colour from 80% of 1 GB or 10 GB. It counts only what Memoris stores. Cloudflare's free amounts are for your whole account, and R2 use beyond them is billed.
 - The free plan also has a daily limit. If you reach it, sync waits until 00:00 UTC.
 
