@@ -159,7 +159,8 @@ fn files_in(folder: &Path) -> BTreeMap<String, PathBuf> {
             if entry.file_type().unwrap().is_dir() {
                 folders.push((entry.path(), path));
             } else {
-                files.insert(path, entry.path());
+                // 濁点の書き方だけが違うファイルが並ぶと、片方が見えなくなる
+                assert_eq!(files.insert(path, entry.path()), None);
             }
         }
     }
