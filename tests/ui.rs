@@ -3899,7 +3899,7 @@ fn a_refused_key_waits_for_the_person() {
     assert_eq!((ui.phase(), cloud.text("t.md").as_deref()), (&Phase::Ready, Some("ab")));
 }
 
-/// 同期の間に頼まれたら、終わってからもう 1 度だけ行う。
+/// 同期の間に何度頼まれても、終わってからもう 1 度だけ行う。窓に戻ったので、その後にもう 1 度確かめる。
 #[test]
 fn a_trigger_during_a_round_leads_to_one_more() {
     let cloud = Cloud::new();
@@ -3917,9 +3917,14 @@ fn a_trigger_during_a_round_leads_to_one_more() {
     assert_eq!(cloud.rounds(), 2);
     cloud.open();
     ui.finish_round();
-    ui.wait(10.0);
+    ui.wait(1.0);
     ui.finish_round();
     assert_eq!(cloud.rounds(), 3);
+    for _ in 0..3 {
+        ui.wait(10.0);
+        ui.finish_round();
+        assert_eq!(cloud.rounds(), 4);
+    }
 }
 
 #[test]
