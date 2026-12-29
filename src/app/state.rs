@@ -217,14 +217,14 @@ impl State {
             // すべてのファイルは読まず、一覧の題名とファイルの名前とだけ比べる。
             let taken = s.titles.iter().chain(&s.pinned).map(|(_, title)| title.as_str());
             let title = store::untitled(&folder, s.words().untitled, taken);
-            store::new_note(&folder, &title).map_err(OpenError::Io)
+            Ok(store::new_note(&folder, &title))
         });
     }
 
     /// 題名を決めて作る。名前を付けたので、本文を書く前からファイルにする。
     pub(super) fn new_named_note(&mut self, title: &str) {
         let Some(folder) = self.config.folder.clone() else { return };
-        self.switch(|_| store::named_note(&folder, title).map_err(OpenError::Io));
+        self.switch(|_| Ok(store::named_note(&folder, title)));
         self.save();
     }
 
