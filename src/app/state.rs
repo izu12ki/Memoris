@@ -198,7 +198,7 @@ impl State {
             self.open_path(&last);
         }
         if self.doc.is_none() {
-            self.new_note(now());
+            self.new_note();
         }
     }
 
@@ -211,19 +211,20 @@ impl State {
         self.switch(|s| store::daily_note(&folder, &s.config.daily, date));
     }
 
-    pub fn new_note(&mut self, now: DateTime) {
+    pub fn new_note(&mut self) {
         let Some(folder) = self.config.folder.clone() else { return };
         self.switch(|s| {
-            // すべてのファイルは読まず、一覧の題名とだけ比べる。
+            // すべてのファイルは読まず、一覧の題名とファイルの名前とだけ比べる。
             let taken = s.titles.iter().chain(&s.pinned).map(|(_, title)| title.as_str());
-            Ok(store::new_note(&folder, now, &store::untitled(s.words().untitled, taken)))
+            let title = store::untitled(&folder, s.words().untitled, taken);
+            store::new_note(&folder, &title).map_err(OpenError::Io)
         });
     }
 
     /// 題名を決めて作る。名前を付けたので、本文を書く前からファイルにする。
-    pub(super) fn new_named_note(&mut self, now: DateTime, title: &str) {
+    pub(super) fn new_named_note(&mut self, title: &str) {
         let Some(folder) = self.config.folder.clone() else { return };
-        self.switch(|_| Ok(store::named_note(&folder, now, title)));
+        self.switch(|_| store::named_note(&folder, title).map_err(OpenError::Io));
         self.save();
     }
 
@@ -766,7 +767,7 @@ impl State {
         // 覚えたフォルダと違えば、通信せずに止まる。
         self.sync_now();
         self.end_search();
-        self.new_note(now());
+        self.new_note();
         if let Err(e) = written {
             self.notice = Some(Notice::ConfigError(e.to_string()));
         }

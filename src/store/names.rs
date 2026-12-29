@@ -76,37 +76,58 @@ pub fn is_dated(stem: &str) -> bool {
 /// 空いているパス。`now` は今のファイルで、重なりに数えない。
 pub fn path_for(folder: &Path, title: &str, now: Option<&Path>) -> io::Result<Option<PathBuf>> {
     let Some(stem) = stem_for(title) else { return Ok(None) };
-    let mut listed: HashMap<String, Vec<OsString>> = HashMap::new();
-    for entry in fs::read_dir(folder)? {
-        let name = entry?.file_name();
-        listed.entry(name_key(&name.to_string_lossy())).or_default().push(name);
-    }
-    // 書き方が違っても自分だと分かるよう、パスではなくファイルそのもので比べる
-    let here = match now {
-        Some(now) => file_id(now)?,
-        None => None,
-    };
-    let is_free = |name: &str| -> io::Result<bool> {
-        for other in listed.get(&name_key(name)).into_iter().flatten() {
-            if here.is_none() || file_id(&folder.join(other))? != here {
-                return Ok(false);
-            }
-        }
-        // ディスクは `name_key` より多くの違いを同じ名前とみなすことがある（APFS の `ß` と `ss` など）
-        Ok(file_id(&folder.join(name))?.is_none_or(|there| here.as_ref() == Some(&there)))
-    };
+    let listing = Listing::read(folder, now)?;
     let mut name = fit_name(&stem, ".md");
     let mut n = 2;
-    while !is_free(&name)? {
+    while !listing.is_free(&name)? {
         name = fit_name(&stem, &format!(" {n}.md"));
         n += 1;
     }
     Ok(Some(folder.join(name)))
 }
 
+/// フォルダの中の名前。新しい名前が空いているかを確かめる。
+pub(super) struct Listing<'a> {
+    folder: &'a Path,
+    /// `name_key` ごとの、実際の名前。
+    listed: HashMap<String, Vec<OsString>>,
+    /// 今のファイル。書き方が違っても自分だと分かるよう、パスではなくファイルそのもので比べる。
+    here: Option<FileId>,
+}
+
+impl<'a> Listing<'a> {
+    pub(super) fn read(folder: &'a Path, now: Option<&Path>) -> io::Result<Listing<'a>> {
+        let mut listed: HashMap<String, Vec<OsString>> = HashMap::new();
+        for entry in fs::read_dir(folder)? {
+            let name = entry?.file_name();
+            listed.entry(name_key(&name.to_string_lossy())).or_default().push(name);
+        }
+        let here = match now {
+            Some(now) => file_id(now)?,
+            None => None,
+        };
+        Ok(Listing { folder, listed, here })
+    }
+
+    pub(super) fn is_free(&self, name: &str) -> io::Result<bool> {
+        for other in self.listed.get(&name_key(name)).into_iter().flatten() {
+            if self.here.is_none() || file_id(&self.folder.join(other))? != self.here {
+                return Ok(false);
+            }
+        }
+        // ディスクは `name_key` より多くの違いを同じ名前とみなすことがある（APFS の `ß` と `ss` など）
+        Ok(file_id(&self.folder.join(name))?.is_none_or(|there| self.here.as_ref() == Some(&there)))
+    }
+}
+
+#[cfg(unix)]
+type FileId = (u64, u64);
+#[cfg(not(unix))]
+type FileId = PathBuf;
+
 /// 同じファイルかを比べるための値。リンクは、先ではなくそれ自体を見る。なければ None。
 #[cfg(unix)]
-fn file_id(path: &Path) -> io::Result<Option<(u64, u64)>> {
+fn file_id(path: &Path) -> io::Result<Option<FileId>> {
     use std::os::unix::fs::MetadataExt as _;
     Ok(found(fs::symlink_metadata(path))?.map(|meta| (meta.dev(), meta.ino())))
 }
@@ -114,7 +135,7 @@ fn file_id(path: &Path) -> io::Result<Option<(u64, u64)>> {
 /// Windows の std はファイルの番号を出せないので、ディスクの上の書き方に直したパスで比べる。
 /// リンクは直すと先になるので、名前は書かれたままにする。
 #[cfg(not(unix))]
-fn file_id(path: &Path) -> io::Result<Option<PathBuf>> {
+fn file_id(path: &Path) -> io::Result<Option<FileId>> {
     let Some(meta) = found(fs::symlink_metadata(path))? else { return Ok(None) };
     if !meta.is_symlink() {
         return found(fs::canonicalize(path));

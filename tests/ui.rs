@@ -210,6 +210,18 @@ fn an_untouched_new_note_leaves_no_file() {
 }
 
 #[test]
+fn a_new_note_in_a_missing_folder_keeps_the_current_one() {
+    let mut ui = Ui::with("a");
+    let far = ui.dir.path().join("far");
+    let open = ui.open_file().to_owned();
+    ui.rt.state.config.folder = Some(far.clone());
+    ui.command('n');
+    assert!(matches!(ui.rt.state.notice, Some(Notice::OpenFailed(_))));
+    assert_eq!((ui.open_file(), ui.text()), (open.as_path(), "a"));
+    assert!(!far.exists(), "フォルダは作らない");
+}
+
+#[test]
 fn a_written_new_note_is_saved_when_leaving_it() {
     let mut ui = Ui::with("a");
     ui.command('n');
@@ -228,14 +240,15 @@ fn a_new_note_starts_with_its_title_selected() {
     ui.typed("議事録");
     assert_eq!(ui.text(), "# 議事録");
 
+    // 題名を打ち直しても、ファイルは「無題 1.md」のままなので、次は 2
     ui.command('n');
     ui.key(Key::Enter);
     ui.typed("本文");
-    assert_eq!(ui.text(), "# 無題 1\n本文", "Enter では見出しを消さない");
+    assert_eq!(ui.text(), "# 無題 2\n本文", "Enter では見出しを消さない");
     ui.command('n');
-    assert_eq!(ui.text(), "# 無題 2");
+    assert_eq!(ui.text(), "# 無題 3");
     ui.command('n');
-    assert_eq!(ui.text(), "# 無題 2", "触らなかった番号は、また使う");
+    assert_eq!(ui.text(), "# 無題 3", "触らなかった番号は、また使う");
 }
 
 #[test]
@@ -3251,6 +3264,7 @@ fn a_name_that_does_not_exist_makes_a_note() {
     ui.key(Key::Down);
     ui.key(Key::Enter);
     assert_eq!(ui.text(), "# 買い\n");
+    assert_eq!(ui.open_file(), ui.notes().join("買い.md"));
     assert_eq!(fs::read_to_string(ui.open_file()).unwrap(), "# 買い\n", "すぐにファイルにする");
     ui.typed("卵");
     assert_eq!(ui.text(), "# 買い\n卵");
