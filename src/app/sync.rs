@@ -812,12 +812,19 @@ impl State {
         }
     }
 
-    /// 鍵を用意して渡す。している同期が済むのを待つ。何度頼んでも、使える鍵がある間は同じ鍵になる。
+    /// 鍵を用意して渡す。使っている鍵がなければ、している同期が済むのを待つ。何度頼んでも、使える鍵がある間は同じ鍵になる。
     pub(super) fn ask_for_key(&mut self, handing: Handing) {
         if self.syncing.phase == Phase::Connecting || self.syncing.doing == Some(Doing::Prepare) {
             return;
         }
         self.sync_page.start_handing();
+        // 使っている鍵があれば、している同期を待たない。読めなかった鍵は、もう一度読んでみる
+        if let Some(account) = &self.syncing.account
+            && !matches!(self.syncing.phase, Phase::NoKey(_))
+        {
+            self.syncing.ready_key = Some((handing, account.key.clone()));
+            return;
+        }
         self.syncing.wanted = Some(handing);
         self.wake();
     }

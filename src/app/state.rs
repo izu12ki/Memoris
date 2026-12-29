@@ -23,6 +23,8 @@ use std::{fs, io};
 pub enum Notice {
     SaveFailed(String),
     OpenFailed(String),
+    /// ブラウザで開けなかったページの URL。
+    PageNotOpened(String),
     NotUtf8,
     Conflict(PathBuf),
     Deleted,

@@ -2,17 +2,22 @@
 use super::settings::{Tab, framed, item};
 use super::state::{Notice, State};
 use super::sync::{Handing, KeyProblem, NotConnected, Phase};
-use super::update::REPOSITORY;
 use super::view::with;
 use crate::i18n::{SyncWords, Words};
 use crate::sync::{Account, BadUrl, CurlProblem, MIN_CURL, Skip, Stopped, Usage, clean_url};
 use rune::tok::{self, type_};
-use rune::{Color, El, TextEdit, Tx, col, oklch, row, text, text_input};
+use rune::{Color, El, OpenUrlError, TextEdit, Tx, col, oklch, row, text, text_input};
 use std::fs;
 use std::time::Duration;
 
 const FIELD: &str = "sync-url";
 const R2: &str = "https://dash.cloudflare.com/?to=/:account/r2/overview";
+/// Cloudflare に Worker を用意するページ。
+const SET_UP: &str = concat!(
+    "https://deploy.workers.cloudflare.com/?url=",
+    env!("CARGO_PKG_REPOSITORY"),
+    "/tree/main/cloudflare"
+);
 /// コピーした鍵と接続コードを、クリップボードから消すまでの時間。用意には、R2 の申し込みも入る。
 const CLEAR_AFTER: Duration = Duration::from_secs(30 * 60);
 /// メモは Durable Object 1 つ分、画像は R2 の、無料の上限。
@@ -119,9 +124,7 @@ impl State {
         tx.copy_secret(key, CLEAR_AFTER);
         self.sync_page.copied = Some(Copied::Key(handing));
         if handing == Handing::SetUp {
-            let _ = tx.open_url(&format!(
-                "https://deploy.workers.cloudflare.com/?url={REPOSITORY}/tree/main/cloudflare"
-            ));
+            self.open_page(SET_UP, tx);
         }
     }
 
@@ -174,6 +177,22 @@ impl State {
         }
     }
 
+    /// ブラウザで開く。開けなければ、自分で開けるように知らせる。
+    fn open_page(&mut self, url: &'static str, tx: &mut Tx) {
+        let opened = tx.open_url_then(url, move |s: &mut State, result, _| s.page_opened(url, result));
+        if opened.is_err() {
+            self.page_opened(url, opened);
+        }
+    }
+
+    fn page_opened(&mut self, url: &str, result: Result<(), OpenUrlError>) {
+        if result.is_err() {
+            self.notice = Some(Notice::PageNotOpened(url.to_owned()));
+        } else if matches!(self.notice, Some(Notice::PageNotOpened(_))) {
+            self.notice = None;
+        }
+    }
+
     fn open_removed(&mut self, tx: &mut Tx) {
         let folder = self.config_dir.join("removed");
         let opened = fs::create_dir_all(&folder)
@@ -200,15 +219,23 @@ fn unconnected(s: &State, dark: bool) -> Vec<El> {
         .child(quiet(w.not_encrypted, dark))
         .child(quiet(w.no_cloud_folder, dark));
 
-    let start = framed("sync-start", w.start, dark).on_press(|s: &mut State| s.ask_for_key(Handing::SetUp));
-    let r2 = framed("open-r2", w.open_r2, dark).on_press(|_: &mut State, tx: &mut Tx| {
-        let _ = tx.open_url(R2);
-    });
+    let start = key_button(s, "sync-start", w.start, Handing::SetUp, dark);
+    let r2 = framed("open-r2", w.open_r2, dark).on_press(|s: &mut State, tx: &mut Tx| s.open_page(R2, tx));
     let begin = block("sync-begin")
         .child(beside(start, w.start_detail, dark))
         .children(handed(s, dark))
         .child(beside(r2, w.needs_r2, dark));
     vec![about, begin, address(s, dark)]
+}
+
+/// 鍵を渡すボタン。つないでいる間は、どの鍵を使うことになるか、まだ決まらない。
+fn key_button(s: &State, key: &'static str, label: &str, handing: Handing, dark: bool) -> El {
+    framed(key, label, dark).disabled(s.syncing.phase == Phase::Connecting).on_press(
+        move |s: &mut State, tx: &mut Tx| {
+            s.ask_for_key(handing);
+            s.hand_over_key(tx);
+        },
+    )
 }
 
 /// 鍵を渡すボタンの下に出す、注意と結果。
@@ -229,9 +256,8 @@ fn handed(s: &State, dark: bool) -> Vec<El> {
 /// つないだ後で、鍵を Worker に入れ直すか、Cloudflare に用意し直すためのボタン。
 fn keys(s: &State, dark: bool) -> El {
     let w = &s.words().sync;
-    let copy = framed("copy-key", w.copy_key, dark).on_press(|s: &mut State| s.ask_for_key(Handing::Copy));
-    let again =
-        framed("set-up-again", w.set_up_again, dark).on_press(|s: &mut State| s.ask_for_key(Handing::SetUp));
+    let copy = key_button(s, "copy-key", w.copy_key, Handing::Copy, dark);
+    let again = key_button(s, "set-up-again", w.set_up_again, Handing::SetUp, dark);
     block("sync-keys")
         .child(beside(copy, w.copy_key_detail, dark))
         .child(beside(again, w.set_up_again_detail, dark))
@@ -288,6 +314,10 @@ fn connected(s: &State, dark: bool) -> Vec<El> {
     let removed = framed("open-removed", w.open_removed, dark).on_press(State::open_removed);
     rows.push(block("sync-removed").child(beside(removed, w.removed_detail, dark)));
 
+    // 「つなぎ直す」で出たり消えたりするものより上に置く。下にあると、続けて押したときに、この場所に来る
+    let stop = framed("sync-stop", w.stop, dark).on_press(State::disconnect);
+    rows.push(block("sync-stopping").child(beside(stop, w.stop_detail, dark)));
+
     if !s.needs_key() {
         let reconnect = framed("sync-reconnect", w.reconnect, dark).on_press(|s: &mut State| {
             let shows = s.asks_address();
@@ -299,8 +329,6 @@ fn connected(s: &State, dark: bool) -> Vec<El> {
         rows.push(keys(s, dark));
         rows.push(address(s, dark));
     }
-    let stop = framed("sync-stop", w.stop, dark).on_press(State::disconnect);
-    rows.push(block("sync-stopping").child(beside(stop, w.stop_detail, dark)));
     rows
 }
 
@@ -503,13 +531,14 @@ pub(super) fn status(s: &State, room: f32, name: &str, line: &str, dark: bool) -
         None => {
             let usage = s.syncing.usage?;
             let label = usage_text(usage, words);
-            if !fits(line, &label) {
+            let has_skipped = !s.syncing.skipped.is_empty();
+            if !fits(line, &label) && !has_skipped {
                 return None;
             }
-            (label, nearly_full(usage))
+            (label, nearly_full(usage) || has_skipped)
         }
     };
-    // 止まっていることは、狭くても分かるようにする
+    // 止まっていることと、同期していないファイルがあることは、狭くても分かるようにする
     let shown = if fits(name, &label) { label.clone() } else { "!".to_owned() };
     let color = if is_warning { warning(dark) } else { t.text_secondary };
     Some(
@@ -594,6 +623,22 @@ mod tests {
     const README_EN: &str = include_str!("../../README.md");
     const README_JA: &str = include_str!("../../README.ja.md");
     const README_WORKER: &str = include_str!("../../cloudflare/README.md");
+
+    /// ブラウザを開けなければ、自分で開けるように、そのページを伝える。次に開けたら、消す。
+    #[test]
+    fn a_page_that_cannot_be_opened_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = State::start(dir.path().join("cfg"), &["ja-JP".to_owned()]);
+        s.notice = None;
+        s.page_opened(R2, Err(OpenUrlError::Failed("理由".into())));
+        assert_eq!(s.notice, Some(Notice::PageNotOpened(R2.into())));
+        s.page_opened(R2, Ok(()));
+        assert_eq!(s.notice, None);
+        // ほかの知らせには触らない
+        s.notice = Some(Notice::NotUtf8);
+        s.page_opened(R2, Ok(()));
+        assert_eq!(s.notice, Some(Notice::NotUtf8));
+    }
 
     /// README と `cloudflare/README.md` の上限の表が、コードと同じ。Worker の定数も同じ。
     #[test]

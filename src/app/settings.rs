@@ -272,7 +272,14 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let message = format!("{}（{e}）", w.config_not_saved);
         page = page.child(text(message).role("alert").font(type_::LABEL).color(t.text).wrap());
     }
-    if let Some(notice @ (Notice::KeyNotForgotten(_) | Notice::NotDisconnected { .. })) = &s.notice {
+    // この窓で押したことの結果
+    if let Some(
+        notice @ (Notice::KeyNotForgotten(_)
+        | Notice::NotDisconnected { .. }
+        | Notice::OpenFailed(_)
+        | Notice::PageNotOpened(_)),
+    ) = &s.notice
+    {
         let message = text(notice.message(w)).role("alert").font(type_::LABEL).color(t.text).wrap();
         page = page.child(message);
     }
