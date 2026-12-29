@@ -47,7 +47,14 @@ impl State {
             .min_size((520.0, 360.0))
             .on_key(on_key)
             .on_focus(|s: &mut State, focused, _| s.sync_focus(Window::Settings, focused))
-            .on_close(|s: &mut State, _| s.sync_focus(Window::Settings, false));
+            .on_close(|s: &mut State, _| {
+                // 変換したまま閉じても、変換中のままにしない。
+                // Rune は窓を片付けるときにも入力欄を使うので、`fonts` は次に開くまで捨てない
+                if let Some(page) = &mut s.fonts {
+                    page.finish_typing();
+                }
+                s.sync_focus(Window::Settings, false);
+            });
         self.settings = Some(tx.open_shared_window(spec));
     }
 

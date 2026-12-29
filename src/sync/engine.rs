@@ -118,28 +118,7 @@ pub fn sync<T: Transport>(
         return Report { stopped: Some(Stopped::FolderMissing), ..Report::default() };
     };
     let record = known.unwrap_or_else(|| new_record(String::new(), &places.folder));
-    let mut round = Round {
-        places,
-        remote,
-        conflict_label,
-        daily: relative(daily),
-        now,
-        hooks,
-        root,
-        waiting: record.waiting.iter().map(|row| (key(&row.path), row.clone())).collect(),
-        record,
-        received_at: SystemTime::now(),
-        sent: BTreeSet::new(),
-        is_dirty: false,
-        scan: Scan::default(),
-        folders: BTreeMap::new(),
-        there: BTreeMap::new(),
-        skipped: BTreeSet::new(),
-        unfinished: None,
-        work_left: false,
-        unflushed: BTreeSet::new(),
-        report: Report::default(),
-    };
+    let mut round = Round::new(places, remote, conflict_label, daily, now, hooks, root, record);
     let finished = round.run(answer);
     let saved = round.save();
     if finished.is_ok() {
@@ -255,6 +234,43 @@ struct Round<'a, T: Transport> {
     /// 名前の変更が、まだディスクに届いていないかもしれないフォルダ。
     unflushed: BTreeSet<PathBuf>,
     report: Report,
+}
+
+impl<'a, T: Transport> Round<'a, T> {
+    #[expect(clippy::too_many_arguments, reason = "`sync` に渡されたものを、そのまま持つ")]
+    fn new(
+        places: &'a Places,
+        remote: &'a Remote<T>,
+        conflict_label: &'a str,
+        daily: &str,
+        now: DateTime,
+        hooks: &'a Hooks<'a>,
+        root: fs::Metadata,
+        record: Record,
+    ) -> Self {
+        Round {
+            places,
+            remote,
+            conflict_label,
+            daily: relative(daily),
+            now,
+            hooks,
+            root,
+            waiting: record.waiting.iter().map(|row| (key(&row.path), row.clone())).collect(),
+            record,
+            received_at: SystemTime::now(),
+            sent: BTreeSet::new(),
+            is_dirty: false,
+            scan: Scan::default(),
+            folders: BTreeMap::new(),
+            there: BTreeMap::new(),
+            skipped: BTreeSet::new(),
+            unfinished: None,
+            work_left: false,
+            unflushed: BTreeSet::new(),
+            report: Report::default(),
+        }
+    }
 }
 
 impl<T: Transport> Round<'_, T> {
@@ -3942,6 +3958,25 @@ mod tests {
                 assert!(b.files().values().any(|text| *text == edited), "{what}");
                 assert!(b.files().values().any(|text| text == theirs) || theirs.is_empty(), "{what}");
             }
+        }
+    }
+
+    /// 更新日時の刻みが粗いディスクでは、変わったばかりの画像がまた変わっても、様子が同じことがある。
+    #[test]
+    fn a_picture_that_just_changed_is_read_again() {
+        let device = Device::with(&[("new.png", "p"), ("old.png", "p")]);
+        make_old(&device.at("old.png"), 0);
+        let (remote, never) = (Remote::new(FakeServer::default()), || false);
+        let (hooks, root) = (hooks(&never), fs::metadata(&device.places.folder).unwrap());
+        let record = new_record(String::new(), &device.places.folder);
+        let mut round = Round::new(&device.places, &remote, "競合", "daily", NOW, &hooks, root, record);
+        assert!(round.look().is_ok());
+        for (path, trusts) in [("new.png", false), ("old.png", true)] {
+            let Ok(Some(mut seen)) = round.read_unchanged(&round.scan.files[path]) else { panic!("{path}") };
+            assert_eq!(seen.stamp.is_some(), trusts, "{path}");
+            // 様子が同じで、中身だけが違う
+            seen.body = b"q".to_vec();
+            assert_eq!(round.is_still(&round.scan.files[path], &seen).unwrap(), trusts, "{path}");
         }
     }
 
