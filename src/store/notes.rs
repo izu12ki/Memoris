@@ -1,6 +1,7 @@
 //! 新しいメモ、デイリーノート、一覧に出す題名、最近開いたファイル、ピン留め。
-use super::document::{Document, OpenError, free_path, replace, writing};
-use jiff::civil::{Date, DateTime};
+use super::document::{Document, OpenError, fit_name, replace, writing};
+use super::names::{Listing, name_key, path_for, stem_for};
+use jiff::civil::Date;
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -9,26 +10,37 @@ const MOST_RECENT: usize = 20;
 /// 新しいメモの見出しの記号。
 pub const HEADING: &str = "# ";
 
-/// 時刻を名前にし、`title` を見出しにしたメモ。何か書かれるまでファイルは作らない。
-pub fn new_note(folder: &Path, now: DateTime, title: &str) -> Document {
+/// 題名を名前にし、見出しにしたメモ。何か書かれるまでファイルは作らない。
+pub fn new_note(folder: &Path, title: &str) -> io::Result<Document> {
     let text = format!("{HEADING}{title}");
-    let mut doc = Document::unsaved(path_at(folder, now), text.clone());
+    let mut doc = Document::unsaved(new_path(folder, title)?, text.clone());
     doc.starter = text;
-    doc
+    Ok(doc)
 }
 
 /// 題名を決めて作るメモ。続けて本文を書けるように、改行まで入れておく。
-pub fn named_note(folder: &Path, now: DateTime, title: &str) -> Document {
-    Document::unsaved(path_at(folder, now), format!("{HEADING}{title}\n"))
+pub fn named_note(folder: &Path, title: &str) -> io::Result<Document> {
+    Ok(Document::unsaved(new_path(folder, title)?, format!("{HEADING}{title}\n")))
 }
 
-fn path_at(folder: &Path, now: DateTime) -> PathBuf {
-    free_path(folder, &now.strftime("%Y-%m-%d %H%M%S").to_string(), "", None)
+fn new_path(folder: &Path, title: &str) -> io::Result<PathBuf> {
+    path_for(folder, title, None)?
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "the title is empty"))
 }
 
-/// `name` に、`taken` の題名と重ならない最小の番号を付ける。
-pub fn untitled<'a>(name: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
-    (1..).map(|n| format!("{name} {n}")).find(|title| taken.clone().all(|t| t != title)).unwrap()
+/// `name` に、`taken` の題名ともフォルダの中の名前とも重ならない最小の番号を付ける。
+pub fn untitled<'a>(folder: &Path, name: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+    // 調べられないときは一覧の題名だけで決め、失敗は作るときに知らせる
+    let listing = Listing::read(folder, None).ok();
+    let is_free = |title: &String| {
+        let key = name_key(title);
+        taken.clone().all(|t| name_key(t) != key)
+            && listing
+                .as_ref()
+                .zip(stem_for(title))
+                .is_none_or(|(listing, stem)| listing.is_free(&fit_name(&stem, ".md")).unwrap_or(true))
+    };
+    (1..).map(|n| format!("{name} {n}")).find(is_free).unwrap()
 }
 
 /// その日のノートに、初めから入れておく本文。
@@ -215,27 +227,63 @@ mod tests {
     }
 
     #[test]
-    fn new_note_is_named_by_time_and_not_created() {
+    fn new_note_is_named_by_its_title_and_not_created() {
         let dir = tempfile::tempdir().unwrap();
-        let now = day(22).at(15, 30, 45, 0);
-        let doc = new_note(dir.path(), now, "無題 1");
-        assert_eq!(doc.path, dir.path().join("2026-12-22 153045.md"));
+        let doc = new_note(dir.path(), "無題 1").unwrap();
+        assert_eq!(doc.path, dir.path().join("無題 1.md"));
         assert_eq!(doc.text, "# 無題 1");
         assert!(!doc.is_dirty(), "見出しだけでは保存しない");
         assert!(!doc.path.exists());
         fs::write(&doc.path, "").unwrap();
-        assert_eq!(new_note(dir.path(), now, "無題 1").path, dir.path().join("2026-12-22 153045-2.md"));
+        assert_eq!(new_note(dir.path(), "無題 1").unwrap().path, dir.path().join("無題 1 2.md"));
+    }
+
+    #[test]
+    fn a_note_without_a_usable_name_or_folder_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let gone = dir.path().join("ない");
+        assert_eq!(new_note(&gone, "無題 1").unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(named_note(&gone, "題").unwrap_err().kind(), ErrorKind::NotFound);
+        assert!(!gone.exists(), "フォルダは作らない");
+        assert_eq!(named_note(dir.path(), " ").unwrap_err().kind(), ErrorKind::InvalidInput);
+        // 番号は選べるので、失敗は作るときに知らせる
+        assert_eq!(untitled(&gone, "無題", std::iter::empty()), "無題 1");
     }
 
     #[test]
     fn untitled_takes_the_smallest_free_number() {
+        let dir = tempfile::tempdir().unwrap();
         for (taken, want) in [
             (&[][..], "無題 1"),
             (&["無題 1", "無題 3", "議事録"], "無題 2"),
             (&["無題", "無題 10", "Untitled 1"], "無題 1"),
         ] {
-            assert_eq!(untitled("無題", taken.iter().copied()), want);
+            assert_eq!(untitled(dir.path(), "無題", taken.iter().copied()), want);
         }
+        // 一覧になくても、フォルダにある名前は使わない
+        fs::write(dir.path().join("無題 1.md"), "").unwrap();
+        assert_eq!(untitled(dir.path(), "無題", std::iter::empty()), "無題 2");
+    }
+
+    #[test]
+    fn untitled_compares_names_as_the_file_names_are_compared() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("note 1.md"), "").unwrap();
+        assert_eq!(untitled(dir.path(), "Note", ["NOTE 2"].into_iter()), "Note 3");
+    }
+
+    /// APFS が同じとみなす名前も避けるので、返した題名には番号が足されない。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn untitled_avoids_names_the_disk_treats_as_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("straße 1.md"), "").unwrap();
+        if !dir.path().join("strasse 1.md").exists() {
+            return; // 違う名前とみなすディスク
+        }
+        let title = untitled(dir.path(), "strasse", std::iter::empty());
+        assert_eq!(title, "strasse 2");
+        assert_eq!(new_note(dir.path(), &title).unwrap().path, dir.path().join("strasse 2.md"));
     }
 
     #[test]

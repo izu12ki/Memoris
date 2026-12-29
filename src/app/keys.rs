@@ -99,7 +99,7 @@ impl Command {
         let now = super::state::now();
         match self {
             Command::Today => s.open_today(now.date()),
-            Command::New => s.new_note(now),
+            Command::New => s.new_note(),
             Command::GoToNote => s.toggle_switcher(tx),
             Command::Open => s.ask_for_file(tx),
             Command::ChooseFolder => s.ask_for_folder(tx),

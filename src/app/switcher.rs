@@ -1,7 +1,7 @@
 //! メモを名前で探して開く一覧。なければ、その名前で作る。
 use super::emoji::fold;
 use super::popup::{Kind, Popup, card};
-use super::state::{State, now};
+use super::state::State;
 use crate::store;
 use rune::tok::{self, type_};
 use rune::{El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
@@ -218,7 +218,7 @@ impl State {
         let Some(title) = self.switcher().map(|s| s.query.text.trim().to_owned()) else { return };
         if !title.is_empty() {
             self.close_popup();
-            self.new_named_note(now(), &title);
+            self.new_named_note(&title);
         }
     }
 }
