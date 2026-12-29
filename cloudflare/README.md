@@ -53,7 +53,7 @@ List the deleted files with their id and path. If `more` is true, add `?after=<n
 auth | curl --config - "$URL/v1/deleted"
 ```
 
-When Memoris renames a note to match its title, the old name is listed here too. It holds the line `Memoris moved this note: …` with the new name in lower case, and the text is in the note under that name. If the old name ends in a number, as in `Untitled 1.md`, a second line holds a checksum of the text it replaced.
+When Memoris renames a note to match its title, the old name is listed here too. It holds the line `Memoris moved this note: …` with the new name in lower case, and the text is in the note under that name. If the old name ends in a number, as in `Untitled 1.md`, a second line holds a checksum of the text it replaced. Names made of a date and time, such as `2026-12-29 192344.md`, have no second line.
 
 Save one of them, by id:
 
