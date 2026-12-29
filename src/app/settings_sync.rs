@@ -1,0 +1,513 @@
+//! 設定の「同期」のページと、本文の右下に出す同期の様子。
+use super::settings::{Tab, framed, item};
+use super::state::{Notice, State};
+use super::sync::{KeyProblem, NotConnected, Phase};
+use super::update::REPOSITORY;
+use super::view::with;
+use crate::i18n::{SyncWords, Words};
+use crate::sync::{Account, BadUrl, Skip, Stopped, Usage, clean_url};
+use rune::tok::{self, type_};
+use rune::{Color, El, TextEdit, Tx, col, oklch, row, text, text_input};
+use std::fs;
+use std::time::Duration;
+
+const FIELD: &str = "sync-url";
+const R2: &str = "https://dash.cloudflare.com/?to=/:account/r2/overview";
+/// コピーした鍵と接続コードを、クリップボードから消すまでの時間。用意には、R2 の申し込みも入る。
+const CLEAR_AFTER: Duration = Duration::from_secs(30 * 60);
+/// メモは Durable Object 1 つ分、画像は R2 の、無料の上限。
+const NOTES_LIMIT: u64 = 1_000_000_000;
+const IMAGES_LIMIT: u64 = 10_000_000_000;
+/// 同期していないファイルを、続けて出す数。
+const SHOWN: usize = 5;
+
+/// ページの中だけのこと。
+#[derive(Default)]
+pub(super) struct SyncPage {
+    url: TextEdit,
+    pub(super) failure: Option<Failure>,
+    copied: Option<Copied>,
+    /// つないでいるのに、別の接続先を入れる欄を出している。
+    is_reconnecting: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Copied {
+    Key,
+    Code,
+}
+
+/// 頼まれたことができなかった理由。次の同期では消さず、直し始めるまで出しておく。
+pub(super) enum Failure {
+    /// 鍵を用意できなかった。None なら、途中で同期のスレッドが終わった。
+    NotStarted(Option<KeyProblem>),
+    Url(BadUrl),
+    NotACode,
+    NotConnected(NotConnected),
+}
+
+impl SyncPage {
+    pub(super) fn is_composing(&self) -> bool {
+        self.url.is_composing()
+    }
+
+    pub(super) fn finish_typing(&mut self) {
+        self.url.finish_composition();
+    }
+}
+
+impl State {
+    fn is_connected(&self) -> bool {
+        self.config.sync_url.is_some()
+    }
+
+    /// ページか、URL の欄が見えなくなっていたら、書きかけの変換を確定する。残すと、同期が始まらない。
+    pub(super) fn leave_sync_page(&mut self) {
+        let is_open = self.settings.as_ref().is_some_and(|w| !w.is_closed())
+            && self.settings_tab == Tab::Sync
+            && self.fonts.is_none();
+        if !is_open {
+            self.sync_page.copied = None;
+        }
+        if self.sync_page.is_composing() && !(is_open && self.asks_address()) {
+            self.sync_page.finish_typing();
+        }
+    }
+
+    /// 接続先を入れる欄を出しているか。
+    fn asks_address(&self) -> bool {
+        !self.is_connected() || self.sync_page.is_reconnecting || self.sync_page.failure.is_some()
+    }
+
+    pub(super) fn open_sync_page(&mut self, tx: &mut Tx) {
+        self.settings_tab = Tab::Sync;
+        self.open_settings(tx);
+        self.fonts = None;
+    }
+
+    /// 用意した鍵をコピーし、Cloudflare に置くページを開く。
+    pub(super) fn hand_over_key(&mut self, tx: &mut Tx) {
+        let Some(key) = self.take_new_key() else { return };
+        tx.copy_secret(key, CLEAR_AFTER);
+        self.sync_page.copied = Some(Copied::Key);
+        let _ = tx.open_url(&format!(
+            "https://deploy.workers.cloudflare.com/?url={REPOSITORY}/tree/main/cloudflare"
+        ));
+    }
+
+    /// 欄に接続コードを貼った人も、つなげるようにする。
+    fn connect_typed(&mut self) {
+        if self.syncing.phase == Phase::Connecting {
+            return;
+        }
+        let typed = &self.sync_page.url.text;
+        if let Some(account) = Account::from_code(typed) {
+            return self.connect(account);
+        }
+        match clean_url(typed) {
+            Ok(url) => self.connect_to(url),
+            Err(why) => self.sync_page.failure = Some(Failure::Url(why)),
+        }
+    }
+
+    fn paste_code(&mut self, tx: &mut Tx) {
+        tx.read_clipboard(|s: &mut State, content, _| match Account::from_code(content.text()) {
+            Some(account) => s.connect(account),
+            None if s.syncing.phase == Phase::Connecting => {}
+            None => s.sync_page.failure = Some(Failure::NotACode),
+        });
+    }
+
+    fn copy_code(&mut self, tx: &mut Tx) {
+        if let Some(account) = self.syncing.account() {
+            tx.copy_secret(account.code(), CLEAR_AFTER);
+            self.sync_page.copied = Some(Copied::Code);
+        }
+    }
+
+    /// 前と違うフォルダで続ける。
+    fn sync_this_folder(&mut self) {
+        if let Some(account) = self.syncing.account().cloned() {
+            self.connect(account);
+        }
+    }
+
+    fn open_removed(&mut self, tx: &mut Tx) {
+        let folder = self.config_dir.join("removed");
+        let opened = fs::create_dir_all(&folder)
+            .map_err(|e| e.to_string())
+            .and_then(|()| tx.open_path(&folder).map_err(|e| format!("{e:?}")));
+        if let Err(e) = opened {
+            self.notice = Some(Notice::OpenFailed(e));
+        }
+    }
+}
+
+/// ページの中の、線で区切るまとまり。
+pub(super) fn rows(s: &State, dark: bool) -> Vec<El> {
+    if s.is_connected() { connected(s, dark) } else { unconnected(s, dark) }
+}
+
+fn unconnected(s: &State, dark: bool) -> Vec<El> {
+    let w = &s.words().sync;
+    let is_connecting = s.syncing.phase == Phase::Connecting;
+    let state = quiet(if is_connecting { w.connecting } else { w.off }, dark);
+    let about = block("sync-about")
+        .pt(0.0)
+        .child(item(w.tab, w.about, state, dark))
+        .child(quiet(w.not_encrypted, dark))
+        .child(quiet(w.no_cloud_folder, dark));
+
+    let start = framed("sync-start", w.start, dark).on_press(State::prepare_sync);
+    let r2 = framed("open-r2", w.open_r2, dark).on_press(|_: &mut State, tx: &mut Tx| {
+        let _ = tx.open_url(R2);
+    });
+    let mut begin =
+        block("sync-begin").child(beside(start, w.start_detail, dark)).child(beside(r2, w.needs_r2, dark));
+    if s.sync_page.copied == Some(Copied::Key) {
+        begin = begin.child(said("sync-copied", w.key_copied.to_owned(), dark));
+    }
+    if let Some(Failure::NotStarted(why)) = &s.sync_page.failure {
+        let why = why.as_ref().map_or(w.try_again.to_owned(), |why| key_problem(why, w));
+        begin = begin.child(said("sync-not-started", why, dark));
+    }
+    vec![about, begin, address(s, dark)]
+}
+
+fn connected(s: &State, dark: bool) -> Vec<El> {
+    let (t, words) = (tok::theme(dark), s.words());
+    let w = &words.sync;
+    let state = match s.syncing.phase {
+        Phase::Syncing => w.syncing.to_owned(),
+        Phase::Connecting => w.connecting.to_owned(),
+        _ => match s.syncing.last {
+            Some(at) => w.last.replace("{time}", &at.strftime("%Y-%m-%d %H:%M").to_string()),
+            None => w.never.to_owned(),
+        },
+    };
+    let now = framed("sync-now", w.now, dark).on_press(State::sync_now);
+    let mut head = block("sync-head").pt(0.0).pb(4.0).child(item(w.tab, &state, now, dark));
+    if let Some(problem) = problem(s.syncing.settled(), w) {
+        head = head.child(said("sync-problem", problem, dark));
+        if *s.syncing.settled() == Phase::Stopped(Stopped::FolderChanged) {
+            let this = framed("sync-this-folder", w.use_this_folder, dark).on_press(State::sync_this_folder);
+            head = head.child(row().child(this));
+        }
+        head = head.pb(12.0);
+    }
+    let mut rows = vec![head];
+
+    if let Some(usage) = s.syncing.usage {
+        let color = if nearly_full(usage) { warning(dark) } else { t.text_secondary };
+        let numbers = text(usage_text(usage, words)).font(type_::LABEL).color(color).wrap();
+        let title = text(w.usage_title).font(type_::BODY).color(t.text);
+        rows.push(
+            block("sync-numbers").gap(3.0).child(title).child(numbers).child(quiet(w.only_memoris, dark)),
+        );
+    }
+    rows.extend(skipped(s, dark));
+
+    let copy = framed("copy-code", w.copy_code, dark)
+        .disabled(s.syncing.account().is_none())
+        .on_press(State::copy_code);
+    let mut code = block("sync-code").child(beside(copy, w.code_detail, dark));
+    if s.sync_page.copied == Some(Copied::Code) {
+        code = code.child(said("sync-copied", w.copied.to_owned(), dark));
+    }
+    rows.push(code);
+
+    let removed = framed("open-removed", w.open_removed, dark).on_press(State::open_removed);
+    rows.push(block("sync-removed").child(beside(removed, w.removed_detail, dark)));
+
+    let reconnect = framed("sync-reconnect", w.reconnect, dark).on_press(|s: &mut State| {
+        let shows = s.asks_address();
+        (s.sync_page.is_reconnecting, s.sync_page.failure) = (!shows, None);
+    });
+    rows.push(block("sync-reconnecting").child(beside(reconnect, w.reconnect_detail, dark)));
+    if s.asks_address() {
+        rows.push(address(s, dark));
+    }
+    let stop = framed("sync-stop", w.stop, dark).on_press(State::disconnect);
+    rows.push(block("sync-stopping").child(beside(stop, w.stop_detail, dark)));
+    rows
+}
+
+/// 接続先を入れる欄。うまくいかなかった理由は、その下に出す。
+fn address(s: &State, dark: bool) -> El {
+    let (t, w) = (tok::theme(dark), &s.words().sync);
+    let field = text_input(&s.sync_page.url, type_::BODY)
+        .key(FIELD)
+        .label(w.url_label)
+        .single_line()
+        .placeholder("https://…workers.dev", t.text_secondary)
+        .color(t.text)
+        .grow(1.0)
+        .min_w(0.0)
+        .on_edit(|s: &mut State| &mut s.sync_page.url)
+        .on_input_change(|s: &mut State, _| {
+            s.stirred();
+            // 直している間に、欄ごと消えないようにする
+            s.sync_page.is_reconnecting = true;
+            s.sync_page.failure = None;
+        })
+        .on_input_selection(|s: &mut State, _| s.stirred())
+        .on_submit(|s: &mut State, _: &mut Tx| s.connect_typed())
+        .caret_blink(s.caret_blinks());
+    let field = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h(30.0)
+        .px(10.0)
+        .center_y()
+        .radius(6.0)
+        .fill(t.text.alpha(0.06))
+        .child(field);
+    let connect = framed("sync-connect", w.connect, dark).on_press(State::connect_typed);
+    let mut rows = block("sync-address")
+        .child(text(w.url_label).font(type_::BODY).color(t.text).wrap())
+        .child(row().w_full().gap(8.0).child(field).child(connect));
+    if let Some(why) = failure(s) {
+        rows = rows.child(said("sync-failure", why, dark));
+    }
+    let paste = framed("paste-code", w.paste_code, dark).on_press(State::paste_code);
+    rows.child(beside(paste, w.have_code, dark))
+}
+
+/// 同期していないファイルと、その理由。
+fn skipped(s: &State, dark: bool) -> Option<El> {
+    let (t, w) = (tok::theme(dark), &s.words().sync);
+    let files = &s.syncing.skipped;
+    if files.is_empty() {
+        return None;
+    }
+    let title = w.skipped.replace("{n}", &files.len().to_string());
+    let title = text(title).font(type_::BODY).color(t.text).wrap();
+    let mut list = block("sync-skipped").gap(3.0).child(title);
+    for (path, why) in files.iter().take(SHOWN) {
+        let why = match why {
+            Skip::TooLarge => w.too_large,
+            Skip::BadName => w.bad_name,
+            Skip::SameName => w.same_name,
+            Skip::NoContent => w.no_content,
+        };
+        list = list.child(quiet(&format!("{path} — {why}"), dark));
+    }
+    if files.len() > SHOWN {
+        list = list.child(quiet(&w.more_skipped.replace("{n}", &(files.len() - SHOWN).to_string()), dark));
+    }
+    Some(list)
+}
+
+/// `key` は、前のまとまりが増えたり減ったりしても、同じものと分かるように付ける。
+fn block(key: &'static str) -> El {
+    col().key(key).w_full().py(12.0).gap(8.0)
+}
+
+/// ボタンと、その説明。横に並ばなければ、説明を下に送る。`grow` は `flex_basis` を 0 に戻すので、先に書く。
+fn beside(button: El, detail: &str, dark: bool) -> El {
+    let detail = quiet(detail, dark).grow(1.0).flex_basis(170.0).min_w(0.0);
+    row().w_full().flex_wrap().gap(8.0).center_y().child(button).child(detail)
+}
+
+fn quiet(words: &str, dark: bool) -> El {
+    text(words.to_owned()).font(type_::LABEL).color(tok::theme(dark).text_secondary).wrap()
+}
+
+/// 頼んだことの結果や、止まった理由。
+fn said(key: &'static str, words: String, dark: bool) -> El {
+    text(words).key(key).role("alert").font(type_::LABEL).color(tok::theme(dark).text).wrap()
+}
+
+/// 止まっているなら、何が起きたかと、次にすること。
+fn problem(phase: &Phase, w: &SyncWords) -> Option<String> {
+    Some(match phase {
+        Phase::Off | Phase::Connecting | Phase::NotConnected(_) | Phase::Ready | Phase::Syncing => {
+            return None;
+        }
+        Phase::Broken => w.broken.to_owned(),
+        Phase::NoKey(why) => key_problem(why, w),
+        Phase::Stopped(why) => stop(why, w),
+    })
+}
+
+fn stop(why: &Stopped, w: &SyncWords) -> String {
+    match why {
+        Stopped::Offline => w.offline,
+        Stopped::Unauthorized => w.wrong_key,
+        Stopped::Misconfigured => w.server_without_key,
+        Stopped::DailyLimit => w.daily_limit,
+        Stopped::Full => w.full,
+        Stopped::FolderMissing => w.folder_missing,
+        Stopped::FolderChanged => w.folder_changed,
+        Stopped::SettingsInside => w.settings_inside,
+        Stopped::ManyGone(_) => w.many_gone,
+        Stopped::Disk(e) => return with(w.disk, e),
+        Stopped::Server(code) => return w.server.replace("{code}", &code.to_string()),
+    }
+    .to_owned()
+}
+
+fn key_problem(why: &KeyProblem, w: &SyncWords) -> String {
+    match why {
+        KeyProblem::Unavailable(e) => return with(w.key_unavailable, e),
+        KeyProblem::Denied => w.key_denied,
+        KeyProblem::Damaged => w.key_damaged,
+        KeyProblem::Missing => w.key_missing,
+    }
+    .to_owned()
+}
+
+/// 欄の下に出す理由。
+fn failure(s: &State) -> Option<String> {
+    let words = s.words();
+    let w = &words.sync;
+    let why = match s.sync_page.failure.as_ref()? {
+        Failure::NotStarted(_) => return None,
+        Failure::NotACode => w.not_a_code,
+        Failure::Url(BadUrl::NotHttps) => w.not_https,
+        Failure::Url(BadUrl::Dashboard) => w.dashboard,
+        Failure::Url(BadUrl::NotAUrl) => w.not_a_url,
+        Failure::NotConnected(why) => match why {
+            NotConnected::Server(Stopped::Offline) => w.cannot_reach,
+            NotConnected::Server(Stopped::Server(code)) => {
+                return Some(with(w.cannot_reach, &format!("HTTP {code}")));
+            }
+            NotConnected::Server(why) => return Some(stop(why, w)),
+            NotConnected::Key(KeyProblem::Missing | KeyProblem::Damaged) if !s.is_connected() => w.no_key_yet,
+            NotConnected::Key(why @ (KeyProblem::Denied | KeyProblem::Unavailable(_)))
+                if s.is_connected() =>
+            {
+                return Some(format!("{} {}", key_problem(why, w), w.stop_first));
+            }
+            NotConnected::Key(why) => return Some(key_problem(why, w)),
+            NotConnected::Settings(e) => return Some(with(words.config_not_saved, e)),
+            NotConnected::SettingsInside => w.settings_inside,
+            NotConnected::Broken => w.try_again,
+        },
+    };
+    Some(why.to_owned())
+}
+
+/// 本文の右下に出す、使用量か、止まっている理由。`room` は、`name` で始まる `line` と合わせて使える幅。
+pub(super) fn status(s: &State, room: f32, name: &str, line: &str, dark: bool) -> Option<El> {
+    if !s.is_connected() {
+        return None;
+    }
+    const PADDING: f32 = 8.0;
+    let (t, words) = (tok::theme(dark), s.words());
+    let width = |words: &str| rune::text::measure(words, &[], type_::LABEL, None).0;
+    let fits = |left: &str, right: &str| width(left) + width(right) + 2.0 * PADDING <= room;
+    let (label, is_warning) = match stopped_briefly(s.syncing.settled(), &words.sync) {
+        Some((why, waits_for_person)) => (why.to_owned(), waits_for_person),
+        None => {
+            let usage = s.syncing.usage?;
+            let label = usage_text(usage, words);
+            if !fits(line, &label) {
+                return None;
+            }
+            (label, nearly_full(usage))
+        }
+    };
+    // 止まっていることは、狭くても分かるようにする
+    let shown = if fits(name, &label) { label.clone() } else { "!".to_owned() };
+    let color = if is_warning { warning(dark) } else { t.text_secondary };
+    Some(
+        row()
+            .key("sync-usage")
+            .role("button")
+            .label(label)
+            .h(26.0)
+            .px(PADDING)
+            .center_y()
+            .radius(6.0)
+            .hover(t.hover)
+            .child(text(shown).font(type_::LABEL).color(color))
+            .on_press(|s: &mut State, tx: &mut Tx| match s.syncing.settled() {
+                Phase::Stopped(Stopped::ManyGone(_)) => s.ask_many_gone(),
+                _ => s.open_sync_page(tx),
+            }),
+    )
+}
+
+/// 止まっている理由と、使う人が何かするまで続かないか。
+fn stopped_briefly(phase: &Phase, w: &SyncWords) -> Option<(&'static str, bool)> {
+    Some(match phase {
+        Phase::Off | Phase::Connecting | Phase::Ready | Phase::Syncing => return None,
+        Phase::NoKey(_) => (w.short_no_key, true),
+        Phase::Broken => (w.short_stopped, false),
+        Phase::NotConnected(_) => (w.short_stopped, true),
+        Phase::Stopped(why) => match why {
+            Stopped::Offline => (w.short_offline, false),
+            Stopped::Unauthorized => (w.short_wrong_key, true),
+            Stopped::DailyLimit => (w.short_daily_limit, false),
+            Stopped::Full => (w.short_full, true),
+            Stopped::ManyGone(_) => (w.short_many_gone, true),
+            Stopped::Server(_) => (w.short_stopped, false),
+            Stopped::Misconfigured
+            | Stopped::FolderMissing
+            | Stopped::FolderChanged
+            | Stopped::SettingsInside
+            | Stopped::Disk(_) => (w.short_stopped, true),
+        },
+    })
+}
+
+/// 注意の色。どちらの背景でも読める濃さにする。
+fn warning(dark: bool) -> Color {
+    if dark { oklch(0.76, 0.14, 60.0) } else { oklch(0.52, 0.14, 45.0) }
+}
+
+/// 端数は切り捨てる。上限に届く前に、届いたようには見せない。
+pub(super) fn usage_text(usage: Usage, w: &Words) -> String {
+    let w = &w.sync;
+    let mb = |bytes: u64| match bytes / 1_000_000 {
+        0 => w.under_mb.to_owned(),
+        n => w.mb.replace("{n}", &n.to_string()),
+    };
+    let gb = |bytes: u64| {
+        let tenths = bytes / 100_000_000;
+        w.gb.replace("{n}", &format!("{}{}{}", tenths / 10, w.decimal, tenths % 10))
+    };
+    let notes = if usage.notes < NOTES_LIMIT { mb(usage.notes) } else { gb(usage.notes) };
+    let images = if usage.images < 100_000_000 { mb(usage.images) } else { gb(usage.images) };
+    w.usage.replace("{notes}", &notes).replace("{images}", &images)
+}
+
+/// どちらかが、上限の 8 割に達した。
+pub(super) fn nearly_full(usage: Usage) -> bool {
+    usage.notes >= NOTES_LIMIT / 10 * 8 || usage.images >= IMAGES_LIMIT / 10 * 8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Lang;
+
+    #[test]
+    fn the_usage_is_short_and_never_says_more_than_is_used() {
+        let ja = |notes, images| usage_text(Usage { notes, images }, Lang::Ja.words());
+        for (notes, images, want) in [
+            (12_300_000, 310_000_000, "メモ 12 MB / 1 GB · 画像 0.3 GB / 10 GB"),
+            (0, 999_999, "メモ 1 MB 未満 / 1 GB · 画像 1 MB 未満 / 10 GB"),
+            (1_000_000, 99_999_999, "メモ 1 MB / 1 GB · 画像 99 MB / 10 GB"),
+            (999_999_999, 100_000_000, "メモ 999 MB / 1 GB · 画像 0.1 GB / 10 GB"),
+            (1_060_000_000, 9_990_000_000, "メモ 1.0 GB / 1 GB · 画像 9.9 GB / 10 GB"),
+        ] {
+            assert_eq!(ja(notes, images), want);
+        }
+        // 小数点の書き方は、言語に合わせる
+        let usage = Usage { notes: 12_300_000, images: 310_000_000 };
+        assert!(usage_text(usage, Lang::De.words()).contains("0,3 GB"));
+        assert!(usage_text(usage, Lang::Fr.words()).contains("0,3 Go"));
+        assert!(usage_text(usage, Lang::En.words()).contains("0.3 GB"));
+    }
+
+    #[test]
+    fn eighty_percent_of_either_is_nearly_full() {
+        for (notes, images, want) in
+            [(799_999_999, 7_999_999_999, false), (800_000_000, 0, true), (0, 8_000_000_000, true)]
+        {
+            assert_eq!(nearly_full(Usage { notes, images }), want, "{notes} {images}");
+        }
+    }
+}

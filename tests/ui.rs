@@ -3413,6 +3413,10 @@ impl Keys for Cloud {
     fn load(&self, _: &Path) -> io::Result<Option<String>> {
         self.key_call("load", 0).map(|road| road.key.clone())
     }
+    fn load_or_make(&self, _: &Path) -> io::Result<String> {
+        let mut road = self.key_call("make", 0)?;
+        Ok(road.key.get_or_insert_with(memoris::sync::new_key).clone())
+    }
     fn save(&self, _: &Path, key: &str) -> io::Result<()> {
         self.key_call("save", 1).map(|mut road| road.key = Some(key.to_owned()))
     }
@@ -4659,6 +4663,498 @@ fn in_settings(ui: &mut Ui, act: &mut dyn FnMut(&mut Runtime<State>)) {
         rt.frame(0.0);
     });
     ui.poll();
+}
+
+/// 設定の窓に出ている文字すべて。
+fn settings_text(ui: &mut Ui) -> String {
+    let mut shown = String::new();
+    in_settings(ui, &mut |rt| {
+        shown = rt.elements().iter().filter_map(|e| e.text.clone()).collect::<Vec<_>>().join("\n");
+    });
+    shown
+}
+
+fn has_in_settings(ui: &mut Ui, key: &str) -> bool {
+    let mut found = false;
+    in_settings(ui, &mut |rt| {
+        found = rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key));
+    });
+    found
+}
+
+/// 設定の窓を「同期」で開く。
+fn open_sync_page(ui: &mut Ui) {
+    ui.rt.update(|s, tx| s.open_settings(tx));
+    ui.poll();
+    in_settings(ui, &mut |rt| press(rt, "tab-sync"));
+}
+
+/// 設定の窓のものを、見えるところまで送ってから押す。
+fn tap(ui: &mut Ui, key: &str) {
+    in_settings(ui, &mut |rt| {
+        for _ in 0..60 {
+            let found = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key));
+            let r = found.unwrap_or_else(|| panic!("{key} がない")).rect;
+            let middle = r[1] + r[3] / 2.0;
+            if (20.0..520.0).contains(&middle) {
+                break;
+            }
+            rt.wheel(400.0, 300.0, if middle < 20.0 { 60.0 } else { -60.0 });
+            for _ in 0..30 {
+                rt.frame(0.016);
+            }
+        }
+        press(rt, key);
+    });
+}
+
+/// 欄の中身を、`text` に替える。
+fn fill_url(ui: &mut Ui, text: &str) {
+    tap(ui, "sync-url");
+    in_settings(ui, &mut |rt| {
+        rt.key(KeyEvent { key: Key::Command('a'), mods: Mods { cmd: true, ..Mods::default() } });
+        rt.ime(Ime::Commit(text.into()));
+    });
+}
+
+/// 「接続コードを貼り付け」を押し、クリップボードに `text` があったことにする。
+fn paste_code(ui: &mut Ui, text: &str) {
+    tap(ui, "paste-code");
+    in_settings(ui, &mut |rt| {
+        let asked = rt.take_clipboard_read_requests();
+        assert_eq!(asked.len(), 1);
+        rt.complete_clipboard_read(asked[0].id, ClipboardContent::new(text));
+    });
+}
+
+/// 押すたびに同じ鍵をコピーし、用意のページを開く。始めたときの鍵で、URL を入れればつながる。
+#[test]
+fn starting_sync_makes_one_key_and_opens_the_deploy_page() {
+    const DEPLOY: &str =
+        "https://deploy.workers.cloudflare.com/?url=https://github.com/izu12ki/Memoris/tree/main/cloudflare";
+    let cloud = Cloud::new();
+    cloud.road().key = None;
+    let mut ui = Ui::unconnected("a", &cloud);
+    open_sync_page(&mut ui);
+    let shown = settings_text(&mut ui);
+    for want in [
+        "Cloudflare の中では、メモは暗号化されません",
+        "iCloud Drive や Dropbox で同期しているフォルダでは使わないでください",
+    ] {
+        assert!(shown.contains(want), "{shown}");
+    }
+    let mut keys = vec![];
+    for _ in 0..2 {
+        tap(&mut ui, "sync-start");
+        ui.finish_round();
+        let copied = ui.rt.take_copy_request().expect("鍵をコピーする");
+        assert!(copied.is_secret(), "履歴に残さない");
+        assert_eq!(ui.rt.take_url_requests(), [DEPLOY]);
+        keys.push(copied.content().text().to_owned());
+        assert!(!ui.rt.state.syncing.has_thread(), "つなぐまで、スレッドを残さない");
+    }
+    assert!(keys[0].len() == 64 && keys[0] == keys[1]);
+    assert_eq!(cloud.road().key.as_ref(), Some(&keys[0]));
+    assert!(settings_text(&mut ui).contains("MEMORIS_KEY"), "貼り付ける場所を伝える");
+    assert_eq!((ui.phase(), cloud.rounds(), ui.saved().sync_url), (&Phase::Off, 0, None));
+
+    // 開き直した後でも、同じ鍵でつながる
+    let mut ui = ui.restart_with(&cloud);
+    open_sync_page(&mut ui);
+    fill_url(&mut ui, &format!(" {URL}/v1 "));
+    tap(&mut ui, "sync-connect");
+    ui.finish_round();
+    assert_eq!((ui.phase(), ui.saved().sync_url.as_deref()), (&Phase::Ready, Some(URL)));
+    assert!(cloud.road().accounts.iter().all(|used| used.key == keys[0]));
+    assert!(has_in_settings(&mut ui, "sync-now") && !has_in_settings(&mut ui, "sync-start"));
+
+    tap(&mut ui, "copy-code");
+    let mut copied = None;
+    in_settings(&mut ui, &mut |rt| copied = rt.take_copy_request());
+    let copied = copied.expect("接続コードをコピーする");
+    assert!(copied.is_secret());
+    assert_eq!(copied.content().text(), Account { url: URL.into(), key: keys[0].clone() }.code());
+    assert!(settings_text(&mut ui).contains("これを持つ人は、メモを読み書きできます"));
+}
+
+#[test]
+fn the_r2_page_can_be_opened_first() {
+    let mut ui = Ui::unconnected("a", &Cloud::new());
+    open_sync_page(&mut ui);
+    tap(&mut ui, "open-r2");
+    in_settings(&mut ui, &mut |rt| {
+        assert_eq!(rt.take_url_requests(), ["https://dash.cloudflare.com/?to=/:account/r2/overview"]);
+    });
+}
+
+/// 鍵を保管できなければ、コピーも、ページを開くこともしない。
+#[test]
+fn a_key_that_cannot_be_kept_is_not_handed_out() {
+    let cloud = Cloud::new();
+    cloud.road().failures[0] = Some(io::ErrorKind::PermissionDenied);
+    let mut ui = Ui::unconnected("a", &cloud);
+    open_sync_page(&mut ui);
+    tap(&mut ui, "sync-start");
+    ui.finish_round();
+    assert!(ui.rt.take_copy_request().is_none() && ui.rt.take_url_requests().is_empty());
+    assert!(settings_text(&mut ui).contains("断られました"));
+    assert!(!ui.rt.state.syncing.has_thread());
+}
+
+/// 理由は、直し始めるか、つながるまで、欄の下に残る。
+#[test]
+fn a_wrong_address_or_key_is_explained_below_the_field() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::unconnected("a", &cloud);
+    open_sync_page(&mut ui);
+    for (typed, want) in [
+        ("https://dash.cloudflare.com/x", "管理画面"),
+        ("http://memo.example.com", "https://"),
+        ("メモ", "URL として読めません"),
+        ("  ", "URL として読めません"),
+    ] {
+        fill_url(&mut ui, typed);
+        tap(&mut ui, "sync-connect");
+        ui.finish_round();
+        let shown = settings_text(&mut ui);
+        assert!(shown.contains(want), "{typed}: {shown}");
+        in_settings(&mut ui, &mut |rt| {
+            let below =
+                |key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+            assert!(below("sync-failure")[1] >= below("sync-url")[1] + below("sync-url")[3]);
+        });
+        fill_url(&mut ui, "x");
+        assert!(!has_in_settings(&mut ui, "sync-failure"), "{typed}: 直し始めたら消す");
+    }
+    assert_eq!((ui.phase(), cloud.rounds()), (&Phase::Off, 0), "サーバーには聞かない");
+
+    for (status, want) in [(401, "鍵が違います"), (0, "つながりません")] {
+        cloud.road().status = Some(status);
+        fill_url(&mut ui, URL);
+        tap(&mut ui, "sync-connect");
+        ui.finish_round();
+        let shown = settings_text(&mut ui);
+        assert!(shown.contains(want), "{shown}");
+        assert_eq!(ui.saved().sync_url, None);
+    }
+
+    // 鍵を作っていなければ、そう伝える
+    (cloud.road().status, cloud.road().key) = (None, None);
+    tap(&mut ui, "sync-connect");
+    ui.finish_round();
+    assert!(settings_text(&mut ui).contains("先に「同期を始める」"));
+}
+
+/// 前の接続がある間も、つなげなかった理由は、次の同期で消えない。
+#[test]
+fn the_reason_outlives_the_next_round_of_the_old_connection() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    open_sync_page(&mut ui);
+    tap(&mut ui, "sync-reconnect");
+    cloud.road().status = Some(401);
+    paste_code(&mut ui, &account('b').code());
+    ui.finish_round();
+    cloud.road().status = None;
+    assert!(settings_text(&mut ui).contains("鍵が違います"));
+    ui.wait(60.1);
+    ui.finish_round();
+    assert_eq!(ui.phase(), &Phase::Ready);
+    assert!(settings_text(&mut ui).contains("鍵が違います"));
+    // 直している間に、欄は消えない
+    fill_url(&mut ui, "x");
+    assert!(has_in_settings(&mut ui, "sync-url") && !has_in_settings(&mut ui, "sync-failure"));
+}
+
+/// 写したときに入る空白と改行は無視する。URL の欄に貼っても、つながる。
+#[test]
+fn a_connection_code_connects_another_device() {
+    let code = account('b').code();
+    let (head, tail) = code.split_at(30);
+    let spaced = format!("\r\n  {head}\n{tail} \n");
+    for by_button in [true, false] {
+        let cloud = Cloud::new();
+        cloud.road().key = None;
+        let mut ui = Ui::unconnected("a", &cloud);
+        open_sync_page(&mut ui);
+        paste_code(&mut ui, "ほかの文章");
+        assert!(settings_text(&mut ui).contains("接続コードがありません"));
+        assert_eq!((ui.phase(), cloud.rounds()), (&Phase::Off, 0));
+        cloud.shut(None);
+        if by_button {
+            paste_code(&mut ui, &spaced);
+        } else {
+            fill_url(&mut ui, &spaced);
+            tap(&mut ui, "sync-connect");
+        }
+        wait_for("要求", || cloud.road().is_waiting);
+        // 押し直しても、何も増えない
+        tap(&mut ui, "sync-connect");
+        tap(&mut ui, "sync-start");
+        cloud.open();
+        ui.finish_round();
+        assert_eq!((ui.phase(), cloud.road().key.clone()), (&Phase::Ready, Some(key('b'))));
+        assert!(cloud.road().accounts.iter().all(|used| *used == account('b')));
+        assert!(ui.rt.take_copy_request().is_none() && ui.rt.take_url_requests().is_empty());
+    }
+}
+
+/// 同期を使わない人の画面には、何も足さない。
+#[test]
+fn the_usage_is_shown_only_while_syncing() {
+    let mut ui = Ui::unconnected("a", &Cloud::new());
+    assert!(!ui.has("sync-usage"));
+    open_sync_page(&mut ui);
+    assert!(!ui.has("sync-usage") && !ui.rt.state.syncing.has_thread());
+
+    let mut ui = Ui::synced("a", &Cloud::new());
+    assert!(ui.shown().contains("メモ 1 MB 未満 / 1 GB · 画像 1 MB 未満 / 10 GB"), "{}", ui.shown());
+    let (status, usage, help) = (ui.rect("status"), ui.rect("sync-usage"), ui.rect("shortcuts"));
+    assert!(status[0] + status[2] <= usage[0] && usage[0] + usage[2] <= help[0], "{usage:?} {help:?}");
+    ui.click("sync-usage");
+    assert!(settings_text(&mut ui).contains("Memoris の分だけの数字です"), "「同期」が開く");
+}
+
+/// 狭ければ、使用量から省く。止まっていることだけは、狭くても分かる。
+#[test]
+fn the_usage_gives_way_to_the_file_name() {
+    let Ui { rt, dir } = Ui::synced("a", &Cloud::new());
+    drop(rt);
+    let mut ui = Ui::sized(dir, "ja-JP", (420.0, 360.0));
+    let usage = memoris::sync::Usage { notes: 900_000_000, images: 5 };
+    ui.rt.update(|s, _| {
+        s.toggle_sidebar();
+        s.syncing.phase = Phase::Ready;
+        s.syncing.usage = Some(usage);
+    });
+    ui.rt.frame(0.0);
+    assert!(ui.shown().contains("t.md") && !ui.has("sync-usage"), "{}", ui.shown());
+    for sidebar in [false, true] {
+        ui.rt.update(|s, _| s.syncing.phase = Phase::Stopped(Stopped::Unauthorized));
+        ui.rt.frame(0.0);
+        let (status, stopped, help) = (ui.rect("status"), ui.rect("sync-usage"), ui.rect("shortcuts"));
+        assert!(status[2] > 30.0 && status[0] + status[2] <= stopped[0], "{sidebar} {status:?} {stopped:?}");
+        assert!(stopped[0] + stopped[2] <= help[0] && help[0] + help[2] <= 420.0, "{stopped:?} {help:?}");
+        ui.rt.update(|s, _| s.toggle_sidebar());
+    }
+}
+
+/// 止まった理由を短く出し、やり直している間も点滅させない。
+#[test]
+fn the_status_says_why_sync_stopped() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    cloud.road().status = Some(0);
+    ui.sync_now();
+    assert!(ui.shown().contains("オフライン") && !ui.shown().contains("/ 10 GB"), "{}", ui.shown());
+    cloud.road().status = None;
+    cloud.shut(None);
+    ui.rt.update(|s, _| s.sync_now());
+    ui.poll();
+    assert_eq!(ui.phase(), &Phase::Syncing);
+    assert!(ui.shown().contains("オフライン"));
+    cloud.open();
+    ui.finish_round();
+    assert!(ui.shown().contains("/ 10 GB"));
+    cloud.road().status = Some(401);
+    ui.sync_now();
+    ui.click("sync-usage");
+    let shown = settings_text(&mut ui);
+    assert!(shown.contains("鍵が違います") && shown.contains("MEMORIS_KEY"), "{shown}");
+}
+
+/// 閉じた問いは、右下から出し直せる。
+#[test]
+fn pressing_the_status_asks_about_missing_notes_again() {
+    let cloud = Cloud::new();
+    let mut ui = all_gone(&cloud);
+    let shown = ui.shown();
+    assert!(shown.contains("削除を反映する") && shown.contains("サーバーから戻す"), "{shown}");
+    ui.click("many-gone-close");
+    ui.click("sync-usage");
+    assert!(ui.has("many-gone"));
+    assert!(ui.rt.shared_window_keys().is_empty(), "設定は開かない");
+}
+
+/// 理由ごとに、何が起きたかと、次にすることを出す。どの言語でも空にしない。
+#[test]
+fn every_way_to_stop_has_words() {
+    let problem = || KeyProblem::Unavailable("使えない".into());
+    let stops = || {
+        [
+            Stopped::Offline,
+            Stopped::Unauthorized,
+            Stopped::Misconfigured,
+            Stopped::DailyLimit,
+            Stopped::Full,
+            Stopped::FolderMissing,
+            Stopped::FolderChanged,
+            Stopped::SettingsInside,
+            Stopped::ManyGone(3),
+            Stopped::Disk("理由".into()),
+            Stopped::Server(500),
+        ]
+    };
+    let mut phases: Vec<Phase> = stops().into_iter().map(Phase::Stopped).collect();
+    phases.push(Phase::Broken);
+    for why in [problem(), KeyProblem::Denied, KeyProblem::Damaged, KeyProblem::Missing] {
+        phases.push(Phase::NoKey(why));
+    }
+    let mut ui = Ui::synced("a", &Cloud::new());
+    open_sync_page(&mut ui);
+    for language in memoris::i18n::Lang::ALL {
+        ui.rt.update(|s, tx| s.configure(tx, |c| c.language = Some(language.code().into())));
+        let mut said = vec![];
+        for phase in &phases {
+            ui.rt.update(|s, _| s.syncing.phase = phase.clone());
+            let mut found = None;
+            in_settings(&mut ui, &mut |rt| {
+                let all = rt.elements();
+                found =
+                    all.into_iter().find(|e| e.key.as_deref() == Some("sync-problem")).and_then(|e| e.text);
+            });
+            let text = found.unwrap_or_else(|| panic!("{language:?} {phase:?}"));
+            assert!(text.chars().count() > 10 && !text.contains('{'), "{language:?} {text}");
+            assert!(!said.contains(&text), "{language:?}: 同じ文 {text}");
+            said.push(text);
+            assert!(ui.has("sync-usage"), "右下にも出す {phase:?}");
+        }
+    }
+}
+
+/// フォルダを変えて止まったら、そのフォルダで続けると決められる。
+#[test]
+fn a_changed_folder_can_be_confirmed() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    let other = ui.dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    ui.rt.update(|s, _| s.use_folder(&other));
+    ui.poll();
+    ui.finish_round();
+    open_sync_page(&mut ui);
+    tap(&mut ui, "sync-this-folder");
+    ui.finish_round();
+    assert_eq!((ui.phase(), fs::read_to_string(other.join("t.md")).unwrap()), (&Phase::Ready, "a".into()));
+    assert!(!has_in_settings(&mut ui, "sync-this-folder"));
+}
+
+/// 前の鍵を読めないまま、別の鍵にはつなげない。先にやめるよう伝える。
+#[test]
+fn an_unreadable_old_key_asks_to_stop_first() {
+    let cloud = Cloud::new();
+    cloud.road().failures[0] = Some(io::ErrorKind::PermissionDenied);
+    let mut ui = Ui::connected("a", &cloud);
+    ui.wait(2.1);
+    ui.finish_round();
+    open_sync_page(&mut ui);
+    tap(&mut ui, "sync-reconnect");
+    paste_code(&mut ui, &account('b').code());
+    ui.finish_round();
+    let shown = settings_text(&mut ui);
+    assert!(shown.contains("「同期をやめる」を押してから"), "{shown}");
+    tap(&mut ui, "sync-stop");
+    ui.finish_round();
+    assert!(has_in_settings(&mut ui, "sync-start"));
+    paste_code(&mut ui, &account('b').code());
+    ui.finish_round();
+    assert_eq!((ui.phase(), cloud.road().key.clone()), (&Phase::Ready, Some(key('b'))));
+}
+
+#[test]
+fn files_that_are_not_synced_are_listed_with_the_reason() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    open_sync_page(&mut ui);
+    assert!(!has_in_settings(&mut ui, "sync-skipped"));
+    for n in 0..7 {
+        let file = fs::File::create(ui.notes().join(format!("big{n}.md"))).unwrap();
+        file.set_len(memoris::sync::MAX_NOTE_BYTES + 1).unwrap();
+    }
+    ui.sync_now();
+    let shown = settings_text(&mut ui);
+    assert!(shown.contains("7 件") && shown.contains("big0.md") && shown.contains("大きすぎます"), "{shown}");
+    assert!(!shown.contains("big6.md") && shown.contains("ほか 2 件"), "長くしない: {shown}");
+}
+
+/// ほかの端末で消したメモの置き場所は、まだなくても開ける。
+#[test]
+fn the_folder_of_removed_notes_opens() {
+    let mut ui = Ui::synced("a", &Cloud::new());
+    open_sync_page(&mut ui);
+    tap(&mut ui, "open-removed");
+    let removed = ui.dir.path().join("cfg/removed");
+    in_settings(&mut ui, &mut |rt| {
+        let asked = rt.take_path_requests();
+        assert_eq!((asked.len(), asked[0].path.as_path()), (1, removed.as_path()));
+    });
+    assert!(removed.is_dir());
+}
+
+/// URL を変換したまま欄が消えても、同期は止まらない。
+#[test]
+fn leaving_the_address_while_composing_does_not_stop_sync() {
+    let ways: [(&str, Act); 4] = [
+        ("tab", |ui| in_settings(ui, &mut |rt| press(rt, "tab-editor"))),
+        ("close", |ui| _ = ui.rt.request_close_window("settings")),
+        ("stop reconnecting", |ui| tap(ui, "sync-reconnect")),
+        ("sidebar button", |ui| {
+            ui.rt.update(|s, tx| {
+                s.settings_tab = app::settings::Tab::General;
+                s.open_settings(tx);
+            });
+        }),
+    ];
+    for (way, leave) in ways {
+        let cloud = Cloud::new();
+        let mut ui = Ui::synced("a", &cloud);
+        open_sync_page(&mut ui);
+        tap(&mut ui, "sync-reconnect");
+        tap(&mut ui, "sync-url");
+        in_settings(&mut ui, &mut |rt| rt.ime(Ime::Preedit("へん".into(), Some((6, 6)), vec![])));
+        let before = cloud.rounds();
+        ui.rt.update(|s, _| s.sync_now());
+        ui.poll();
+        assert_eq!(cloud.rounds(), before, "{way}: 変換している");
+        leave(&mut ui);
+        ui.poll();
+        ui.poll();
+        ui.finish_round();
+        ui.sync_now();
+        assert!(cloud.rounds() > before, "{way}");
+    }
+}
+
+/// どの言語でも、いちばん狭い設定の窓から、ボタンも文もはみ出さない。
+#[test]
+fn the_sync_page_fits_in_the_smallest_window() {
+    for connected in [false, true] {
+        let Ui { rt, dir } = Ui::with("a");
+        drop(rt);
+        let mut state = State::start(dir.path().join("cfg"), &["ja-JP".to_owned()]);
+        state.settings_tab = app::settings::Tab::Sync;
+        if connected {
+            state.config.sync_url = Some(URL.into());
+            state.syncing.phase = Phase::Stopped(Stopped::FolderChanged);
+            state.syncing.usage = Some(memoris::sync::Usage { notes: 900_000_000, images: 9_100_000_000 });
+        }
+        let size = (520.0, 360.0);
+        let spec = AppSpec::new("settings", size, || unreachable!(), app::settings::view);
+        let mut rt = App::new(spec).init(move || state).headless_runtime(size, Env::new(false, 2.0));
+        for language in memoris::i18n::Lang::ALL {
+            rt.update(|s, tx| s.configure(tx, |c| c.language = Some(language.code().into())));
+            rt.frame(0.0);
+            for e in rt.elements().iter().filter(|e| e.role == "button" || e.text.is_some()) {
+                let r = e.rect;
+                assert!(r[0] >= 0.0 && r[0] + r[2] <= size.0, "{language:?} {:?} {:?} {r:?}", e.key, e.text);
+                // 幅が足りないと、文字だけが枠の外にはみ出す
+                for word in e.text.iter().flat_map(|t| t.split_whitespace()).filter(|w| w.is_ascii()) {
+                    let width = rune::text::measure(word, &[], rune::tok::type_::LABEL, None).0;
+                    assert!(width <= r[2] + 1.0, "{language:?} {word} {r:?}");
+                }
+            }
+        }
+    }
 }
 
 fn press(rt: &mut Runtime<State>, key: &str) {

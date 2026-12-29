@@ -12,11 +12,13 @@ pub mod record;
 pub mod remote;
 pub mod scan;
 
-pub use account::{Account, BadUrl, clean_url, forget_key, load_key, new_key, save_key, use_system_store};
+pub use account::{
+    Account, BadUrl, clean_url, forget_key, load_key, load_or_make_key, new_key, save_key, use_system_store,
+};
 pub use curl::{Cancel, Curl};
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
 pub(crate) use engine::stopped;
-pub use engine::{Answer, Hooks, Places, Report, Stopped, sync};
+pub use engine::{Answer, Hooks, Places, Report, Skip, Stopped, sync};
 pub(crate) use files::is_inside;
 pub use record::{Change, Doubt, Entry, Record, Sending, start_over};
 pub use remote::{

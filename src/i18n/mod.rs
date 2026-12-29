@@ -187,6 +187,97 @@ pub struct Words {
     pub config_not_saved: &'static str,
     /// 並びは `ACCENTS` と同じ。
     pub accents: [&'static str; 6],
+    pub sync: SyncWords,
+}
+
+/// 同期の設定のページと、本文の右下の言葉。
+pub struct SyncWords {
+    pub tab: &'static str,
+    pub off: &'static str,
+    pub about: &'static str,
+    pub not_encrypted: &'static str,
+    pub no_cloud_folder: &'static str,
+    pub start: &'static str,
+    pub start_detail: &'static str,
+    pub needs_r2: &'static str,
+    pub open_r2: &'static str,
+    pub key_copied: &'static str,
+    pub url_label: &'static str,
+    pub connect: &'static str,
+    pub connecting: &'static str,
+    pub have_code: &'static str,
+    pub paste_code: &'static str,
+    /// `{time}` は時刻。
+    pub last: &'static str,
+    pub never: &'static str,
+    pub syncing: &'static str,
+    pub now: &'static str,
+    pub usage_title: &'static str,
+    /// `{notes}` と `{images}` は、下の 3 つのどれか。
+    pub usage: &'static str,
+    /// 1 MB に満たない大きさ。
+    pub under_mb: &'static str,
+    pub mb: &'static str,
+    pub gb: &'static str,
+    /// 小数点。
+    pub decimal: &'static str,
+    pub only_memoris: &'static str,
+    pub copy_code: &'static str,
+    pub code_detail: &'static str,
+    pub copied: &'static str,
+    pub open_removed: &'static str,
+    pub removed_detail: &'static str,
+    pub stop: &'static str,
+    pub stop_detail: &'static str,
+    pub reconnect: &'static str,
+    pub reconnect_detail: &'static str,
+    pub use_this_folder: &'static str,
+    /// `{n}` は件数。
+    pub skipped: &'static str,
+    /// 出し切れなかった残り。`{n}` は件数。
+    pub more_skipped: &'static str,
+    pub too_large: &'static str,
+    pub bad_name: &'static str,
+    pub same_name: &'static str,
+    pub no_content: &'static str,
+    pub not_https: &'static str,
+    pub dashboard: &'static str,
+    pub not_a_url: &'static str,
+    pub not_a_code: &'static str,
+    /// つなぐときに、サーバーに届かなかった。
+    pub cannot_reach: &'static str,
+    /// ここから、本文の右下に出す短い言葉。
+    pub short_offline: &'static str,
+    pub short_wrong_key: &'static str,
+    pub short_full: &'static str,
+    pub short_daily_limit: &'static str,
+    pub short_no_key: &'static str,
+    pub short_many_gone: &'static str,
+    pub short_stopped: &'static str,
+    /// ここから、止まった理由と、次にすること。
+    pub offline: &'static str,
+    pub wrong_key: &'static str,
+    pub server_without_key: &'static str,
+    pub daily_limit: &'static str,
+    pub full: &'static str,
+    pub folder_missing: &'static str,
+    pub folder_changed: &'static str,
+    pub settings_inside: &'static str,
+    pub many_gone: &'static str,
+    pub disk: &'static str,
+    /// `{code}` は HTTP の状態。
+    pub server: &'static str,
+    pub broken: &'static str,
+    /// つなぐ途中で、同期のスレッドが終わってしまった。
+    pub try_again: &'static str,
+    pub key_unavailable: &'static str,
+    pub key_denied: &'static str,
+    pub key_damaged: &'static str,
+    pub key_missing: &'static str,
+    /// URL でつなぐための鍵を、まだ作っていない。
+    pub no_key_yet: &'static str,
+    /// 前の接続があり、鍵を扱えないためにつなげなかったとき、理由の後に続ける。
+    pub stop_first: &'static str,
 }
 
 impl Lang {
@@ -329,6 +420,30 @@ mod tests {
             }
             assert!(w.config_template.contains(&codes), "{lang:?}");
             assert_eq!(w.many_gone.matches("{n}").count(), 1, "{lang:?}");
+            let sync = &w.sync;
+            for (text, hole) in [
+                (sync.last, "{time}"),
+                (sync.usage, "{notes}"),
+                (sync.usage, "{images}"),
+                (sync.mb, "{n}"),
+                (sync.gb, "{n}"),
+                (sync.skipped, "{n}"),
+                (sync.more_skipped, "{n}"),
+                (sync.server, "{code}"),
+            ] {
+                assert_eq!(text.matches(hole).count(), 1, "{lang:?} {text}");
+            }
+            // 文の中のボタンの名前は、ボタンに書いてあるとおりにする。
+            for (text, button) in [
+                (sync.not_a_code, sync.copy_code),
+                (sync.broken, sync.now),
+                (sync.no_key_yet, sync.start),
+                (sync.stop_first, sync.stop),
+                (sync.folder_missing, w.general),
+                (sync.settings_inside, w.general),
+            ] {
+                assert!(text.contains(button), "{lang:?} {text}");
+            }
             // 印を外した行が、そのまま設定として読める。
             let settings: String = w
                 .config_template

@@ -4,6 +4,7 @@ use super::fonts::FontPage;
 use super::images::Images;
 use super::popup::Popup;
 use super::settings::Tab;
+use super::settings_sync::SyncPage;
 use super::sync::Syncing;
 use super::table::Tables;
 use super::update::Updates;
@@ -98,6 +99,7 @@ pub struct State {
     pub updates: Updates,
     pub syncing: Syncing,
     pub settings_tab: Tab,
+    pub(super) sync_page: SyncPage,
     /// 設定の窓で、書体を選んでいる間だけある。
     pub(super) fonts: Option<FontPage>,
     /// 開いたことのある設定の窓。
@@ -166,6 +168,7 @@ impl State {
             updates: Updates::default(),
             syncing: Syncing::default(),
             settings_tab: Tab::default(),
+            sync_page: SyncPage::default(),
             fonts: None,
             settings: None,
             handle: None,
@@ -317,6 +320,7 @@ impl State {
         self.is_composing()
             || fields.into_iter().chain(popup).any(TextEdit::is_composing)
             || self.fonts.as_ref().is_some_and(FontPage::is_composing)
+            || self.sync_page.is_composing()
     }
 
     fn show(&mut self, mut doc: Document) {
@@ -521,7 +525,9 @@ impl State {
         redraw |= self.finish_copying_image(tx);
         redraw |= self.take_update(tx);
         redraw |= self.keep_in_sync(clock, tx);
+        self.leave_sync_page();
         redraw |= self.take_synced();
+        self.hand_over_key(tx);
         // 変換の確定は、知らせなしに起きることもある。
         self.look(false);
         redraw |= self.look_for_emoji(tx);

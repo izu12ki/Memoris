@@ -1,10 +1,12 @@
 //! 画面の組み立て。
 use super::editor::editor;
 use super::popup::help_button;
-use super::sidebar::{bar, button, sidebar, with_file_menu};
+use super::settings_sync;
+use super::sidebar::{SIDE, bar, button, sidebar, with_file_menu};
 use super::state::{Notice, State};
 use super::table::GUTTER;
 use super::within::find_bar;
+use crate::i18n::Words;
 use crate::store::default_folder;
 use crate::sync::Answer;
 use rune::tok::{self, type_};
@@ -13,11 +15,11 @@ use rune::{Cx, DragAutoScroll, El, ScrollSpec, Tx, col, el, row, text};
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.dark(cx.system_dark());
     let t = tok::theme(dark);
+    let side = s.doc.is_some() && s.sidebar_open;
     let main = match &s.doc {
-        Some(_) => page(s, dark),
+        Some(_) => page(s, cx.window_width() - if side { SIDE } else { 0.0 }, dark),
         None => welcome(s, dark),
     };
-    let side = s.doc.is_some() && s.sidebar_open;
     let toggle = s.doc.is_some() && !side;
     let mut right =
         col().grow(1.0).min_w(0.0).h_full().child(bar(s, toggle.then(|| cx.titlebar_inset()), dark));
@@ -83,11 +85,15 @@ fn quit_question(s: &State, dark: bool) -> El {
     row().absolute(0.0, 0.0).w_full().h_full().center().fill(t.bg.alpha(0.7)).child(question)
 }
 
-fn page(s: &State, dark: bool) -> El {
+/// `width` は、サイドバーを除いた幅。
+fn page(s: &State, width: f32, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
     let name = s.doc.as_ref().and_then(|d| d.path.file_name()).unwrap_or_default().to_string_lossy();
     let saved = if s.is_saved() { w.saved } else { w.unsaved };
     let status = format!("{name}  ·  {} {}  ·  {saved}", s.edit.text.chars().count(), w.characters);
+    // 両端の余白と、「?」と、その間の空き
+    let room = width - 48.0 - 8.0 - 26.0 - 3.0 * 12.0;
+    let sync = settings_sync::status(s, room, &name, &status, dark);
     let mut status =
         text(status).key("status").font(type_::LABEL).color(t.text_secondary).truncate().min_w(0.0);
     if let Some(doc) = &s.doc {
@@ -121,6 +127,7 @@ fn page(s: &State, dark: bool) -> El {
             .center_y()
             .child(status)
             .child(el().grow(1.0))
+            .children(sync)
             .child(help_button(s, dark)),
     )
 }
@@ -153,29 +160,40 @@ fn welcome(s: &State, dark: bool) -> El {
         )
 }
 
+impl Notice {
+    pub(super) fn message(&self, w: &Words) -> String {
+        match self {
+            Notice::SaveFailed(e) => with(w.save_failed, e),
+            Notice::OpenFailed(e) => with(w.open_failed, e),
+            Notice::NotUtf8 => w.not_utf8.to_owned(),
+            Notice::Conflict(copy) => {
+                with(w.conflict, &copy.file_name().unwrap_or_default().to_string_lossy())
+            }
+            Notice::Deleted => w.deleted.to_owned(),
+            Notice::FolderMissing(folder) => with(w.folder_missing, &folder.display().to_string()),
+            Notice::ConfigError(e) => with(w.config_error, e),
+            Notice::ConfigNotSaved(e) => with(w.config_not_saved, e),
+            Notice::PinFailed(e) => with(w.pin_failed, e),
+            Notice::ImageFailed(e) => with(w.image_failed, e),
+            Notice::ImageNotCopied(e) => with(w.image_not_copied, e),
+            Notice::RemovedElsewhere => w.removed_elsewhere.to_owned(),
+            Notice::KeyNotForgotten(e) => with(w.key_not_forgotten, e),
+            Notice::NotDisconnected { url, key } => {
+                format!("{} {}", with(w.config_not_saved, url), with(w.key_not_forgotten, key))
+            }
+        }
+    }
+}
+
+/// 文の後に、OS の言葉やファイル名を添える。
+pub(super) fn with(message: &str, detail: &str) -> String {
+    format!("{message}（{detail}）")
+}
+
 fn banner(s: &State, notice: &Notice, dark: bool) -> El {
     let w = s.words();
-    let with = |message: &str, detail: &str| format!("{message}（{detail}）");
-    let message = match notice {
-        Notice::SaveFailed(e) => with(w.save_failed, e),
-        Notice::OpenFailed(e) => with(w.open_failed, e),
-        Notice::NotUtf8 => w.not_utf8.to_owned(),
-        Notice::Conflict(copy) => with(w.conflict, &copy.file_name().unwrap_or_default().to_string_lossy()),
-        Notice::Deleted => w.deleted.to_owned(),
-        Notice::FolderMissing(folder) => with(w.folder_missing, &folder.display().to_string()),
-        Notice::ConfigError(e) => with(w.config_error, e),
-        Notice::ConfigNotSaved(e) => with(w.config_not_saved, e),
-        Notice::PinFailed(e) => with(w.pin_failed, e),
-        Notice::ImageFailed(e) => with(w.image_failed, e),
-        Notice::ImageNotCopied(e) => with(w.image_not_copied, e),
-        Notice::RemovedElsewhere => w.removed_elsewhere.to_owned(),
-        Notice::KeyNotForgotten(e) => with(w.key_not_forgotten, e),
-        Notice::NotDisconnected { url, key } => {
-            format!("{} {}", with(w.config_not_saved, url), with(w.key_not_forgotten, key))
-        }
-    };
     let close = button("notice-close", w.close, false, dark).on_press(State::dismiss);
-    strip("notice", message, close, dark)
+    strip("notice", notice.message(w), close, dark)
 }
 
 /// 本文の上に出す、閉じられる 1 行。

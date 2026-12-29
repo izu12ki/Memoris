@@ -165,6 +165,11 @@ pub fn load_key(config_dir: &Path) -> io::Result<Option<String>> {
     load_in(&system(), config_dir)
 }
 
+/// 保管した鍵。なければ、作って保管する。待たされることがあるので、画面とは別のスレッドで呼ぶ。
+pub fn load_or_make_key(config_dir: &Path) -> io::Result<String> {
+    load_or_make_in(&system(), config_dir)
+}
+
 /// 保管した鍵を消す。待たされることがあるので、画面とは別のスレッドで呼ぶ。
 pub fn forget_key(config_dir: &Path) -> io::Result<()> {
     forget_in(&system(), config_dir)
@@ -214,6 +219,22 @@ fn load_in(store: &impl Store, config_dir: &Path) -> io::Result<Option<String>> 
         // 今は使えないだけで、鍵は入っているかもしれない
         Err(e) => Err(error(e)),
     }
+}
+
+fn load_or_make_in(store: &impl Store, config_dir: &Path) -> io::Result<String> {
+    let is_kept = || [FILE, IN_STORE].iter().any(|name| config_dir.join(name).exists());
+    match load_in(store, config_dir) {
+        Ok(Some(key)) => return Ok(key),
+        Ok(None) => {}
+        // 壊れた鍵は、もう使えない
+        Err(e) if e.kind() == ErrorKind::InvalidData => {}
+        // 保管場所を使えなくても、一度も保管していなければ、失う鍵はない
+        Err(e) if e.kind() != ErrorKind::PermissionDenied && !is_kept() => {}
+        Err(e) => return Err(e),
+    }
+    let key = new_key();
+    save_in(store, config_dir, &key)?;
+    Ok(key)
 }
 
 fn forget_in(store: &impl Store, config_dir: &Path) -> io::Result<()> {
@@ -657,6 +678,39 @@ mod tests {
         assert_eq!(load_in(&none, dir.path()).unwrap_err().kind(), ErrorKind::Unsupported);
         let failed = Stand::new().failing(CredentialError::Failed("locked".into()));
         assert!(load_in(&failed, dir.path()).is_err());
+    }
+
+    /// 始めるときの鍵は、何度頼んでも同じ。保管場所のないパソコンでも作れる。
+    #[test]
+    fn a_key_is_made_once() {
+        let [unsupported, failed] = unusable();
+        for store in [Stand::new(), Stand::new().failing(unsupported), Stand::new().failing(failed)] {
+            let dir = tempfile::tempdir().unwrap();
+            let key = load_or_make_in(&store, dir.path()).unwrap();
+            assert!(is_key(&key));
+            assert_eq!(load_or_make_in(&store, dir.path()).unwrap(), key);
+            // やめた後は、別の鍵
+            let _ = forget_in(&store, dir.path());
+            assert_ne!(load_or_make_in(&store, dir.path()).unwrap(), key);
+        }
+        // 壊れた鍵は、もう使えない
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(FILE), "").unwrap();
+        assert!(is_key(&load_or_make_in(&Stand::new(), dir.path()).unwrap()));
+    }
+
+    /// 鍵が入っているかもしれないなら、黙って別の鍵にしない。
+    #[test]
+    fn a_key_that_may_exist_is_not_made_again() {
+        let (store, dir) = (Stand::new(), tempfile::tempdir().unwrap());
+        save_in(&store, dir.path(), OLD).unwrap();
+        for error in unusable().into_iter().chain([CredentialError::Denied]) {
+            assert!(load_or_make_in(&store.failing(error), dir.path()).is_err());
+        }
+        assert_eq!(load_or_make_in(&store, dir.path()).unwrap(), OLD);
+        // 断られたなら、鍵があるかどうかも分からない
+        let denied = Stand::new().failing(CredentialError::Denied);
+        assert!(load_or_make_in(&denied, tempfile::tempdir().unwrap().path()).is_err());
     }
 
     /// 印を書けなくても、平文の鍵は残さず、後で鍵が戻らない。
