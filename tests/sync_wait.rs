@@ -30,7 +30,10 @@ fn saving_does_not_wait_for_sync() {
     let put = |path: String, body: Vec<u8>| {
         let base = server.rows().iter().find(|row| row.path == path).map_or(0, |row| row.seq);
         let hash = rune_sha::hex_lower(&rune_sha::sha256(&body));
-        Remote::new(server.clone()).put(vec![Upload { path, base, hash, body }]).remove(0).unwrap();
+        Remote::new(server.clone())
+            .put(vec![Upload { path, base, hash, modified: None, body }])
+            .remove(0)
+            .unwrap();
     };
     for n in 0..600 {
         put(format!("old{n}.md"), format!("前 {n}").into_bytes());

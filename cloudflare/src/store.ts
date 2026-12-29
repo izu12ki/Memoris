@@ -26,10 +26,27 @@ declare global {
   }
 }
 
-export type Row = { path: string; seq: number; hash: string; size: number; kind: Kind; deleted: boolean };
+/** `modified` は中身の更新日時で、1970 年からのミリ秒。未来のこともある */
+export type Row = {
+  path: string;
+  seq: number;
+  hash: string;
+  size: number;
+  kind: Kind;
+  modified: number;
+  deleted: boolean;
+};
 
-/** 消した中身の 1 件。`deletedAt` はミリ秒 */
-export type Deleted = { id: number; path: string; hash: string; size: number; kind: Kind; deletedAt: number };
+/** 消した中身の 1 件。`deletedAt` もミリ秒 */
+export type Deleted = {
+  id: number;
+  path: string;
+  hash: string;
+  size: number;
+  kind: Kind;
+  modified: number;
+  deletedAt: number;
+};
 
 /** `Memoris-Usage` の値。「メモのバイト数 画像のバイト数」 */
 export type Usage = string;
@@ -46,10 +63,11 @@ type Stored = {
   hash: string;
   size: number;
   kind: Kind;
+  modified: number;
   deleted_at: number | null;
 };
 
-const COLUMNS = "path, seq, hash, size, kind, deleted_at";
+const COLUMNS = "path, seq, hash, size, kind, modified, deleted_at";
 
 const toRow = ({ deleted_at, ...row }: Stored): Row => ({ ...row, deleted: deleted_at !== null });
 
@@ -93,6 +111,7 @@ export class Notes extends DurableObject<Cloudflare.Env> {
         hash TEXT NOT NULL,
         size INTEGER NOT NULL,
         kind TEXT NOT NULL,
+        modified INTEGER NOT NULL,
         deleted_at INTEGER,
         body_id INTEGER
       );
@@ -113,6 +132,7 @@ export class Notes extends DurableObject<Cloudflare.Env> {
         hash TEXT NOT NULL,
         size INTEGER NOT NULL,
         kind TEXT NOT NULL,
+        modified INTEGER NOT NULL,
         deleted_at INTEGER NOT NULL,
         body_id INTEGER
       );
@@ -173,7 +193,7 @@ export class Notes extends DurableObject<Cloudflare.Env> {
   deletedFiles(after: number) {
     const found = this.sql
       .exec<Deleted>(
-        "SELECT id, path, hash, size, kind, deleted_at AS deletedAt FROM deleted WHERE id > ? AND deleted_at > ? ORDER BY id LIMIT ?",
+        "SELECT id, path, hash, size, kind, modified, deleted_at AS deletedAt FROM deleted WHERE id > ? AND deleted_at > ? ORDER BY id LIMIT ?",
         after,
         keptSince(),
         PAGE_ROWS + 1,
@@ -197,11 +217,18 @@ export class Notes extends DurableObject<Cloudflare.Env> {
   }
 
   /** 大きな本文のハッシュは Worker の CPU 時間（無料プランは 10 ms）に収まらないので、ここで確かめる */
-  async put(path: string, kind: "note", hash: string, base: number, body: ArrayBuffer): Promise<Written> {
+  async put(
+    path: string,
+    kind: "note",
+    hash: string,
+    base: number,
+    body: ArrayBuffer,
+    modified: number | null,
+  ): Promise<Written> {
     // この await の間はほかの要求が入る。base の確認と書き込みは、この後にまとめて行う
     if (hex(await sha256(body)) !== hash) return { error: "bad-hash", usage: this.usage() };
     return this.write(() =>
-      this.save(path, kind, hash, body.byteLength, base, () =>
+      this.save(path, kind, hash, body.byteLength, base, modified, () =>
         this.sql.exec<{ id: number }>("INSERT INTO bodies (body) VALUES (?) RETURNING id", body).one().id,
       ),
     );
@@ -234,13 +261,19 @@ export class Notes extends DurableObject<Cloudflare.Env> {
   }
 
   /** R2 に置いた後に、行を書く。size は R2 が返した大きさ */
-  async putImage(path: string, hash: string, size: number, base: number): Promise<Written> {
+  async putImage(
+    path: string,
+    hash: string,
+    size: number,
+    base: number,
+    modified: number | null,
+  ): Promise<Written> {
     const result = this.write(() => {
       // 予約から 1 日を超えると、片付けられていることがある。ない中身の行は作らない
       if (this.sql.exec("SELECT 1 FROM blobs WHERE hash = ?", hash).toArray().length === 0)
         throw new Error("the reserved picture is gone");
       this.sql.exec("UPDATE blobs SET size = ?, stored = 1 WHERE hash = ?", size, hash);
-      return this.save(path, "image", hash, size, base, () => null);
+      return this.save(path, "image", hash, size, base, modified, () => null);
     });
     // 書き換えた前の画像や、拒んだ画像が残る
     await this.schedule();
@@ -258,7 +291,8 @@ export class Notes extends DurableObject<Cloudflare.Env> {
       const now = Date.now();
       // 中身の参照を deleted に移し、files には印だけを残す
       this.sql.exec(
-        "INSERT INTO deleted (path, hash, size, kind, deleted_at, body_id) SELECT path, hash, size, kind, ?, body_id FROM files WHERE key = ?",
+        `INSERT INTO deleted (path, hash, size, kind, modified, deleted_at, body_id)
+         SELECT path, hash, size, kind, modified, ?, body_id FROM files WHERE key = ?`,
         now,
         keyOf(path),
       );
@@ -324,6 +358,8 @@ export class Notes extends DurableObject<Cloudflare.Env> {
     hash: string,
     size: number,
     base: number,
+    // 送る側の更新日時。なければ、今にする
+    modified: number | null,
     // 書くと決まってから本文を入れる
     addBody: () => number | null,
   ): { row: Row } | { error: "stale" | "name-taken" | "not-found" | "full"; row?: Row } {
@@ -342,19 +378,22 @@ export class Notes extends DurableObject<Cloudflare.Env> {
     const added = kind === "note" ? size - (live ? found.size : 0) : 0;
     if (isNew && this.passesLimit(added)) return { error: "full" };
 
-    const row: Row = { path, seq: this.nextSeq(), hash, size, kind, deleted: false };
+    const time = isNew ? (modified ?? Date.now()) : found.modified;
+    const row: Row = { path, seq: this.nextSeq(), hash, size, kind, modified: time, deleted: false };
     this.sql.exec("DELETE FROM bodies WHERE id = (SELECT body_id FROM files WHERE key = ?)", keyOf(path));
     // 行があれば書き換える。INSERT OR REPLACE は、索引まで入れ直して、書く行が増える
     this.sql.exec(
-      `INSERT INTO files (key, path, seq, hash, size, kind, deleted_at, body_id) VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+      `INSERT INTO files (key, path, seq, hash, size, kind, modified, deleted_at, body_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?)
        ON CONFLICT (key) DO UPDATE SET path = excluded.path, seq = excluded.seq, hash = excluded.hash,
-         size = excluded.size, kind = excluded.kind, deleted_at = NULL, body_id = excluded.body_id`,
+         size = excluded.size, kind = excluded.kind, modified = excluded.modified, deleted_at = NULL, body_id = excluded.body_id`,
       keyOf(path),
       path,
       row.seq,
       hash,
       size,
       kind,
+      time,
       addBody(),
     );
     return { row };

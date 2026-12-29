@@ -16,8 +16,8 @@ async function manyPictures(count: number) {
     count,
   );
   await sql(
-    `INSERT INTO files (key, path, seq, hash, size, kind)
-     SELECT 'p/' || hash, 'p/' || hash, -rowid, hash, size, 'image' FROM blobs`,
+    `INSERT INTO files (key, path, seq, hash, size, kind, modified)
+     SELECT 'p/' || hash, 'p/' || hash, -rowid, hash, size, 'image', 0 FROM blobs`,
   );
 }
 

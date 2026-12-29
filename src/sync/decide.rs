@@ -92,7 +92,15 @@ mod tests {
     /// `-h1` は、消した印。
     fn remote(hash: &str) -> Row {
         let (deleted, hash) = hash.strip_prefix('-').map_or((false, hash), |hash| (true, hash));
-        Row { path: "a.md".into(), seq: 7, hash: hash.into(), size: 1, kind: Kind::Note, deleted }
+        Row {
+            path: "a.md".into(),
+            seq: 7,
+            hash: hash.into(),
+            size: 1,
+            kind: Kind::Note,
+            modified: None,
+            deleted,
+        }
     }
 
     fn action(l: Option<&str>, e: Option<&str>, r: Option<&str>, template: bool) -> Action {

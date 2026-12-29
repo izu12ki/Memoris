@@ -36,6 +36,8 @@ pub struct Row {
     pub hash: String,
     pub size: u64,
     pub kind: Kind,
+    /// 中身の更新日時。1970 年からのミリ秒で、ほかの端末が決めた値なので、未来のこともある。
+    pub modified: Option<u64>,
     pub deleted: bool,
 }
 
@@ -82,6 +84,8 @@ pub struct Upload {
     /// 書き換える前の行の `seq`。新しいファイルなら 0。
     pub base: u64,
     pub hash: String,
+    /// `Row` の `modified`。None なら、サーバーが受け取った時刻になる。
+    pub modified: Option<u64>,
     pub body: Vec<u8>,
 }
 
@@ -138,7 +142,8 @@ impl<T: Transport> Remote<T> {
     /// 書いた後の行。`files` と同じ順。
     pub fn put(&self, files: Vec<Upload>) -> Vec<Result<Row, Failure>> {
         let requests = files.into_iter().map(|file| {
-            let headers = vec![("Memoris-Base", file.base.to_string()), ("Memoris-Hash", file.hash)];
+            let mut headers = vec![("Memoris-Base", file.base.to_string()), ("Memoris-Hash", file.hash)];
+            headers.extend(file.modified.map(|time| ("Memoris-Modified", time.to_string())));
             Some(Request { method: Method::Put, target: target(&file.path)?, headers, body: file.body })
         });
         self.write(requests.collect())
@@ -280,7 +285,9 @@ fn row(value: &Value) -> Option<Row> {
     };
     (is_hash(&hash) && value.get("kind")?.as_str()? == name).then_some(())?;
     let (seq, size) = (value.get("seq")?.as_u64()?, value.get("size")?.as_u64()?);
-    Some(Row { path, seq, hash, size, kind, deleted: value.get("deleted")?.as_bool()? })
+    // 並べる順にしか使わないので、おかしくても、ないことにする
+    let modified = value.get("modified").and_then(Value::as_u64);
+    Some(Row { path, seq, hash, size, kind, modified, deleted: value.get("deleted")?.as_bool()? })
 }
 
 pub(super) fn is_hash(text: &str) -> bool {
@@ -350,12 +357,13 @@ mod tests {
     }
 
     fn upload(path: &str, base: u64, body: &str) -> Upload {
-        Upload { path: path.into(), base, hash: hex_lower(&sha256(body.as_bytes())), body: body.into() }
+        let hash = hex_lower(&sha256(body.as_bytes()));
+        Upload { path: path.into(), base, hash, modified: None, body: body.into() }
     }
 
     fn row(path: &str, body: &str) -> Row {
         let (hash, size) = (hex_lower(&sha256(body.as_bytes())), body.len() as u64);
-        Row { path: path.into(), seq: 1, hash, size, kind: Kind::Note, deleted: false }
+        Row { path: path.into(), seq: 1, hash, size, kind: Kind::Note, modified: None, deleted: false }
     }
 
     #[test]
@@ -500,6 +508,23 @@ mod tests {
             canned(vec![api(200, "{}")]).0.put(vec![upload("a.md", 0, "")]),
             [Err(Failure::Unexpected(200))]
         );
+    }
+
+    /// 更新日時がないか、おかしい行も、ほかは使う。
+    #[test]
+    fn a_strange_time_of_change_does_not_stop_a_row() {
+        for (time, want) in [
+            ("", None),
+            (r#","modified":null"#, None),
+            (r#","modified":"1""#, None),
+            (r#","modified":-1"#, None),
+            (r#","modified":1.5"#, None),
+            (r#","modified":1600000000123"#, Some(1_600_000_000_123)),
+        ] {
+            let row = json_row("a.md", 4).replace('}', &format!("{time}}}"));
+            let (remote, _) = canned(vec![api(200, &format!(r#"{{"rows":[{row}],"next":4,"more":false}}"#))]);
+            assert_eq!(remote.changes(0).unwrap().0[0].modified, want, "{time}");
+        }
     }
 
     #[test]
