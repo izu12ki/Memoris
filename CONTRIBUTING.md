@@ -26,6 +26,23 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo fmt --check
 ```
 
+If you change the sync server in [cloudflare/](cloudflare), also run these in that folder (you need Node.js):
+
+```bash
+npm ci
+npx vitest run
+npx tsc --noEmit
+```
+
+The app has its own copy of the server for tests ([src/sync/fake.rs](src/sync/fake.rs)). To check that the app and the real Worker still agree, start the Worker on your computer as described in [cloudflare/README.md](cloudflare/README.md#run-it-on-your-computer), then run this in the repository root with the same key:
+
+```bash
+MEMORIS_SYNC_URL=http://localhost:8787 MEMORIS_SYNC_KEY=your-local-key \
+  cargo test --locked --lib -- --ignored speaks_to_a_real_worker
+```
+
+No Cloudflare account is needed for any of this.
+
 Text shown on screen goes in [src/i18n/](src/i18n), one file per language. Write the ones you can, put the English text in the others, and say so in the pull request. Corrections to existing translations are welcome too.
 
 ## Performance

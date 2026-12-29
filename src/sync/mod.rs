@@ -19,6 +19,8 @@ pub use curl::{Cancel, Curl};
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
 pub(crate) use engine::stopped;
 pub use engine::{Answer, Hooks, Places, Report, Skip, Stopped, sync};
+#[cfg(test)]
+pub(crate) use files::KEEP_REMOVED_DAYS;
 pub(crate) use files::is_inside;
 pub use record::{Change, Doubt, Entry, Record, Sending, start_over};
 pub use remote::{

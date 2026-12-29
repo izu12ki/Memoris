@@ -206,4 +206,37 @@ mod tests {
             assert_eq!(too_many(known, gone), expected, "{known} {gone}");
         }
     }
+
+    /// README に書いた、削除を止める条件が、コードと同じ。
+    #[test]
+    fn readme_states_the_deletion_rules() {
+        assert_eq!(too_many(1, 1), None);
+        assert_eq!(too_many(2, 2), Some(Halt::Everything));
+        assert_eq!(too_many(2 * MANY_GONE, MANY_GONE), Some(Halt::Many(MANY_GONE)));
+        assert_eq!(too_many(2 * MANY_GONE + 1, MANY_GONE), None);
+        assert_eq!(too_many(MANY_GONE + 1, MANY_GONE - 1), None);
+        for (readme, rules) in [
+            (
+                include_str!("../../README.ja.md"),
+                [
+                    format!("覚えているメモと画像の半分以上、かつ {MANY_GONE} 件以上が一度になくなったとき"),
+                    "2 件以上あって、すべてなくなったとき".to_owned(),
+                ],
+            ),
+            (
+                include_str!("../../README.md"),
+                [
+                    format!(
+                        "at least half of the known notes and pictures, and at least {MANY_GONE}, \
+                         disappear at once"
+                    ),
+                    "there were two or more and all of them disappear".to_owned(),
+                ],
+            ),
+        ] {
+            for rule in rules {
+                assert!(readme.contains(&rule), "{rule}");
+            }
+        }
+    }
 }
