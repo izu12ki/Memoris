@@ -260,6 +260,7 @@ pub(super) const WORDS: Words = Words {
         old_curl: "此设备上的 curl 版本过旧，无法用于同步。请更新到 {version} 或更高版本。",
         wrong_key: "密钥不正确。",
         server_without_key: "服务器没有密钥。",
+        newer_server: "此服务器需要更新版本的 Memoris。更新 Memoris 后即可继续同步。",
         daily_limit: "已达到 Cloudflare 今天的免费上限。UTC 0 点之后可以继续同步。",
         full: "Cloudflare 空间已满。请删除不需要的笔记或图片，空间会在删除 30 天后释放。笔记仍会照常保存在此设备上。",
         folder_missing: "找不到笔记文件夹。请连接磁盘，或在“通用”中重新选择文件夹。",

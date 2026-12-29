@@ -270,6 +270,7 @@ pub struct SyncWords {
     pub old_curl: &'static str,
     pub wrong_key: &'static str,
     pub server_without_key: &'static str,
+    pub newer_server: &'static str,
     pub daily_limit: &'static str,
     pub full: &'static str,
     pub folder_missing: &'static str,

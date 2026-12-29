@@ -81,6 +81,8 @@ pub enum Failure {
     Unauthorized,
     /// サーバーの鍵が設定されていないか、短すぎる。
     Misconfigured,
+    /// `Memoris-Api` が 1 ではない。答えの形も分からない。
+    NewerServer,
     /// Cloudflare の無料プランの、1 日の上限。Worker が動かないことも、その先の Durable Object が動かないこともある。
     DailyLimit,
     /// `base` が古い。サーバーの今の行が付く。
@@ -101,7 +103,8 @@ impl Failure {
     /// 1 日の上限には、書き終えた後に達することもある。
     pub fn is_refusal(&self) -> bool {
         match self {
-            Failure::Offline | Failure::DailyLimit | Failure::Stale(_) | Failure::StaleUnknown => false,
+            Failure::Offline | Failure::NewerServer | Failure::DailyLimit => false,
+            Failure::Stale(_) | Failure::StaleUnknown => false,
             Failure::Unexpected(status) => (400..500).contains(status),
             _ => true,
         }
@@ -231,7 +234,10 @@ impl<T: Transport> Remote<T> {
         let header = |name: &str| {
             reply.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
         };
-        if header("Memoris-Api") != Some("1") {
+        if header("Memoris-Api").is_some_and(|version| version != "1") {
+            return Err(Failure::NewerServer);
+        }
+        if header("Memoris-Api").is_none() {
             // Cloudflare が Worker を動かさずに返す答え
             let limit = b"error code: 1027";
             let limited = reply.status == 429 || reply.body.windows(limit.len()).any(|part| part == limit);
@@ -430,18 +436,25 @@ mod tests {
 
     #[test]
     fn a_reply_without_the_api_header_is_offline() {
-        // ログイン画面の HTML、ただの 500、ほかの版
-        let other = Response {
-            headers: vec![("Memoris-Api".into(), "2".into()), ("Memoris-Usage".into(), "1 2".into())],
-            ..page(200, r#"{"server":"s","api":2}"#)
-        };
+        // ログイン画面の HTML と、ただの 500
         let good = r#"{"server":"s","api":1}"#;
-        for reply in [page(200, "<html>Sign in</html>"), page(200, good), page(500, ""), page(302, ""), other]
-        {
+        for reply in [page(200, "<html>Sign in</html>"), page(200, good), page(500, ""), page(302, "")] {
             let (remote, _) = canned(vec![reply]);
             assert_eq!(remote.status(), Err(Failure::Offline));
             assert_eq!(remote.usage(), None);
         }
+    }
+
+    /// 答えがうまくいったと言っていても、中は読まない。書いた後の答えかもしれないので、断られたとはみなさない。
+    #[test]
+    fn a_reply_in_another_version_needs_a_newer_app() {
+        for (status, body) in [(200, r#"{"server":"s","api":2}"#), (409, r#"{"error":"stale"}"#), (429, "")] {
+            let headers = vec![("Memoris-Api".into(), "2".into()), ("Memoris-Usage".into(), "1 2".into())];
+            let (remote, _) = canned(vec![Response { headers, ..page(status, body) }]);
+            assert_eq!(remote.status(), Err(Failure::NewerServer));
+            assert_eq!(remote.usage(), None);
+        }
+        assert!(!Failure::NewerServer.is_refusal());
     }
 
     #[test]

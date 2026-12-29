@@ -86,6 +86,8 @@ pub enum Stopped {
     Curl(CurlProblem),
     Unauthorized,
     Misconfigured,
+    /// サーバーが、この版の知らない約束で話す。Memoris を更新すれば、また同期できる。
+    NewerServer,
     DailyLimit,
     Full,
     FolderMissing,
@@ -1461,6 +1463,7 @@ pub(crate) fn stopped(failure: Failure) -> Stopped {
         Failure::Offline => Stopped::Offline,
         Failure::Unauthorized => Stopped::Unauthorized,
         Failure::Misconfigured => Stopped::Misconfigured,
+        Failure::NewerServer => Stopped::NewerServer,
         Failure::DailyLimit => Stopped::DailyLimit,
         Failure::Full => Stopped::Full,
         Failure::NotFound => Stopped::Server(404),

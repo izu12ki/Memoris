@@ -260,6 +260,7 @@ pub(super) const WORDS: Words = Words {
         old_curl: "この端末の curl は古すぎて、同期に使えません。{version} 以降に更新してください。",
         wrong_key: "鍵が違います。",
         server_without_key: "サーバーに鍵がありません。",
+        newer_server: "このサーバーには、もっと新しい Memoris が必要です。Memoris を更新すると、また同期できます。",
         daily_limit: "Cloudflare の今日の無料の上限に達しました。UTC の 0 時を過ぎると、また同期できます。",
         full: "Cloudflare の容量がいっぱいです。要らないメモや画像を消してください。空くのは、消してから 30 日後です。この端末には、これまでどおり保存できます。",
         folder_missing: "メモのフォルダが見つかりません。ディスクをつなぐか、「一般」でフォルダを選び直してください。",

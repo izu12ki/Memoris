@@ -260,6 +260,7 @@ pub(super) const WORDS: Words = Words {
         old_curl: "El curl de este dispositivo es demasiado antiguo para sincronizar. Actualízalo a la versión {version} o posterior.",
         wrong_key: "Clave incorrecta.",
         server_without_key: "El servidor no tiene clave.",
+        newer_server: "Este servidor necesita una versión más nueva de Memoris. Actualiza Memoris para seguir sincronizando.",
         daily_limit: "Has llegado al límite gratuito de hoy en Cloudflare. Podrás sincronizar de nuevo después de las 00:00 UTC.",
         full: "Tu espacio en Cloudflare está lleno. Elimina notas o imágenes que no necesites; el espacio se libera a los 30 días. Tus notas se siguen guardando en este dispositivo.",
         folder_missing: "No se encuentra la carpeta de notas. Conecta su disco o vuelve a elegirla en General.",

@@ -430,6 +430,7 @@ fn stop(why: &Stopped, w: &SyncWords, copy: &str, retry: &str) -> String {
         }
         Stopped::Unauthorized => return fix_key(w.wrong_key, w, copy, retry),
         Stopped::Misconfigured => return fix_key(w.server_without_key, w, copy, retry),
+        Stopped::NewerServer => w.newer_server,
         Stopped::DailyLimit => w.daily_limit,
         Stopped::Full => w.full,
         Stopped::FolderMissing => w.folder_missing,
@@ -547,6 +548,7 @@ fn stopped_briefly(phase: &Phase, w: &SyncWords) -> Option<(&'static str, bool)>
             Stopped::ManyGone(_) => (w.short_many_gone, true),
             Stopped::Server(_) => (w.short_stopped, false),
             Stopped::Misconfigured
+            | Stopped::NewerServer
             | Stopped::FolderMissing
             | Stopped::FolderChanged
             | Stopped::SettingsInside
