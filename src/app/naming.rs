@@ -40,7 +40,8 @@ impl State {
             in_title: self.is_in_title().unwrap_or(false),
             title,
             is_new,
-            is_untitled: is_new,
+            // ⌘O で題名を決めて作ったメモには、`starter` がない。
+            is_untitled: doc.starter().is_some(),
             failed: false,
         };
     }
