@@ -11,26 +11,31 @@ const MOST_RECENT: usize = 20;
 pub const HEADING: &str = "# ";
 
 /// 題名を名前にし、見出しにしたメモ。何か書かれるまでファイルは作らない。
-pub fn new_note(folder: &Path, title: &str) -> io::Result<Document> {
+pub fn new_note(folder: &Path, title: &str) -> Document {
     let text = format!("{HEADING}{title}");
-    let mut doc = Document::unsaved(new_path(folder, title)?, text.clone());
+    let mut doc = Document::unsaved(new_path(folder, title), text.clone());
     doc.starter = text;
-    Ok(doc)
+    doc
 }
 
 /// 題名を決めて作るメモ。続けて本文を書けるように、改行まで入れておく。
-pub fn named_note(folder: &Path, title: &str) -> io::Result<Document> {
-    Ok(Document::unsaved(new_path(folder, title)?, format!("{HEADING}{title}\n")))
+pub fn named_note(folder: &Path, title: &str) -> Document {
+    Document::unsaved(new_path(folder, title), format!("{HEADING}{title}\n"))
 }
 
-fn new_path(folder: &Path, title: &str) -> io::Result<PathBuf> {
-    path_for(folder, title, None)?
-        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "the title is empty"))
+/// フォルダを調べられなくても、書き始められるようにする。そのときは番号を確かめずに決める。
+/// 同じ名前のファイルがあっても、保存が中身を読んでから書くので、置き換えない。
+fn new_path(folder: &Path, title: &str) -> PathBuf {
+    path_for(folder, title, None).ok().flatten().unwrap_or_else(|| {
+        // 呼ぶ側は空の題名を渡さない
+        let stem = stem_for(title).unwrap_or_else(|| "-".to_owned());
+        folder.join(fit_name(&stem, ".md"))
+    })
 }
 
 /// `name` に、`taken` の題名ともフォルダの中の名前とも重ならない最小の番号を付ける。
 pub fn untitled<'a>(folder: &Path, name: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
-    // 調べられないときは一覧の題名だけで決め、失敗は作るときに知らせる
+    // 調べられないときは一覧の題名だけで決め、失敗は保存が知らせる
     let listing = Listing::read(folder, None).ok();
     let is_free = |title: &String| {
         let key = name_key(title);
@@ -221,6 +226,8 @@ pub(crate) fn write_paths(file: &Path, paths: &[PathBuf]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::store::SaveOutcome;
 
     fn day(d: i8) -> Date {
         Date::constant(2026, 12, d)
@@ -229,25 +236,56 @@ mod tests {
     #[test]
     fn new_note_is_named_by_its_title_and_not_created() {
         let dir = tempfile::tempdir().unwrap();
-        let doc = new_note(dir.path(), "無題 1").unwrap();
+        let doc = new_note(dir.path(), "無題 1");
         assert_eq!(doc.path, dir.path().join("無題 1.md"));
         assert_eq!(doc.text, "# 無題 1");
         assert!(!doc.is_dirty(), "見出しだけでは保存しない");
         assert!(!doc.path.exists());
         fs::write(&doc.path, "").unwrap();
-        assert_eq!(new_note(dir.path(), "無題 1").unwrap().path, dir.path().join("無題 1 2.md"));
+        assert_eq!(new_note(dir.path(), "無題 1").path, dir.path().join("無題 1 2.md"));
     }
 
+    /// 作るのは失敗させず、フォルダの問題は保存が知らせる。
     #[test]
-    fn a_note_without_a_usable_name_or_folder_is_an_error() {
+    fn a_note_is_made_even_when_the_folder_cannot_be_listed() {
         let dir = tempfile::tempdir().unwrap();
         let gone = dir.path().join("ない");
-        assert_eq!(new_note(&gone, "無題 1").unwrap_err().kind(), ErrorKind::NotFound);
-        assert_eq!(named_note(&gone, "題").unwrap_err().kind(), ErrorKind::NotFound);
+        assert_eq!(new_note(&gone, "無題 1").path, gone.join("無題 1.md"));
+        assert_eq!(named_note(&gone, "a/b").path, gone.join("a-b.md"));
         assert!(!gone.exists(), "フォルダは作らない");
-        assert_eq!(named_note(dir.path(), " ").unwrap_err().kind(), ErrorKind::InvalidInput);
-        // 番号は選べるので、失敗は作るときに知らせる
         assert_eq!(untitled(&gone, "無題", std::iter::empty()), "無題 1");
+    }
+
+    /// 調べずに決めた名前にファイルがあっても、保存で置き換えない。
+    #[cfg(unix)]
+    #[test]
+    fn an_unchecked_name_never_overwrites_a_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("notes");
+        fs::create_dir(&folder).unwrap();
+        let there = folder.join("題.md");
+        fs::write(&there, "前からある").unwrap();
+        let mode = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        let now = day(22).at(15, 30, 45, 0);
+        // 一覧は読めず、名前を指せば読み書きできる
+        mode(&folder, 0o300);
+        let listed = fs::read_dir(&folder).is_ok(); // root なら読める
+        let mut doc = named_note(&folder, "題");
+        // ファイルも読めないときは、何も書かずに失敗する
+        mode(&there, 0o200);
+        let unreadable = fs::read(&there).is_err();
+        let blind = unreadable.then(|| doc.save(now).map(|_| ()));
+        mode(&there, 0o600);
+        let saved = doc.save(now);
+        mode(&folder, 0o700);
+        if listed {
+            return;
+        }
+        assert_eq!(blind.map(|r| r.unwrap_err().kind()), unreadable.then_some(ErrorKind::PermissionDenied));
+        let SaveOutcome::Conflict { copy } = saved.unwrap() else { panic!("控えがない") };
+        assert_eq!(fs::read_to_string(&there).unwrap(), "前からある");
+        assert_eq!(fs::read_to_string(copy).unwrap(), "# 題\n");
     }
 
     #[test]
@@ -283,7 +321,7 @@ mod tests {
         }
         let title = untitled(dir.path(), "strasse", std::iter::empty());
         assert_eq!(title, "strasse 2");
-        assert_eq!(new_note(dir.path(), &title).unwrap().path, dir.path().join("strasse 2.md"));
+        assert_eq!(new_note(dir.path(), &title).path, dir.path().join("strasse 2.md"));
     }
 
     #[test]

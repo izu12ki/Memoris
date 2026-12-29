@@ -209,16 +209,61 @@ fn an_untouched_new_note_leaves_no_file() {
     assert_eq!(ui.rt.state.recent.entries(), [ui.note()]);
 }
 
+/// 一覧を読めないフォルダを選んだまま起動する。権限を無視できる root なら None。
+#[cfg(unix)]
+fn start_unlistable() -> Option<Ui> {
+    let dir = Ui::files("a");
+    set_mode(&dir.path().join("notes"), 0o000);
+    let listed = fs::read_dir(dir.path().join("notes")).is_ok();
+    let ui = Ui::start(dir, "ja-JP");
+    if listed {
+        set_mode(&ui.notes(), 0o700);
+        return None;
+    }
+    Some(ui)
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
 #[test]
-fn a_new_note_in_a_missing_folder_keeps_the_current_one() {
-    let mut ui = Ui::with("a");
-    let far = ui.dir.path().join("far");
-    let open = ui.open_file().to_owned();
-    ui.rt.state.config.folder = Some(far.clone());
-    ui.command('n');
-    assert!(matches!(ui.rt.state.notice, Some(Notice::OpenFailed(_))));
-    assert_eq!((ui.open_file(), ui.text()), (open.as_path(), "a"));
-    assert!(!far.exists(), "フォルダは作らない");
+fn an_unlistable_folder_still_opens_the_editor() {
+    let Some(mut ui) = start_unlistable() else { return };
+    let config = fs::read_to_string(ui.cfg()).unwrap();
+    let editor = ui.has("editor");
+    ui.typed("下書き");
+    ui.wait(0.4);
+    let failed = matches!(ui.rt.state.notice, Some(Notice::SaveFailed(_)));
+    let kept = ui.text().to_owned();
+    set_mode(&ui.notes(), 0o700);
+    assert!(editor, "初めての画面ではなく、編集の画面を出す");
+    assert_eq!(ui.rt.state.config.folder, Some(ui.notes()));
+    assert_eq!(fs::read_to_string(ui.cfg()).unwrap(), config);
+    assert!(failed);
+    assert_eq!(kept, "# 下書き");
+    ui.wait(5.2);
+    assert_eq!(fs::read_to_string(ui.notes().join("無題 1.md")).unwrap(), "# 下書き");
+    assert!(ui.rt.state.notice.is_none());
+    assert_eq!(ui.on_disk(), "a");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_title_typed_for_an_unlistable_folder_is_kept() {
+    let Some(mut ui) = start_unlistable() else { return };
+    ui.go_to("議事録");
+    ui.chord(Key::Enter, Mods { shift: true, ..Mods::default() });
+    let failed = matches!(ui.rt.state.notice, Some(Notice::SaveFailed(_)));
+    let kept = ui.text().to_owned();
+    set_mode(&ui.notes(), 0o700);
+    assert!(failed);
+    assert_eq!(kept, "# 議事録\n");
+    ui.wait(5.2);
+    assert_eq!(fs::read_to_string(ui.notes().join("議事録.md")).unwrap(), "# 議事録\n");
 }
 
 #[test]
