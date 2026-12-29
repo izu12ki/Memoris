@@ -53,6 +53,8 @@ List the deleted files with their id and path. If `more` is true, add `?after=<n
 auth | curl --config - "$URL/v1/deleted"
 ```
 
+When Memoris renames a note to match its title, the old name is listed here too. It holds only the line `Memoris moved this note: …` with the new name in lower case, and the text is in the note under that name.
+
 Save one of them, by id:
 
 ```bash
