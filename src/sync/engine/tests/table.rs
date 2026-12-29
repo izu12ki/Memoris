@@ -166,6 +166,21 @@ fn a_folder_with_a_decomposed_name_is_used_as_it_is() {
     assert_eq!(fs::read_dir(&b.places.folder).unwrap().count(), 1);
 }
 
+/// 削除を送る前に戻したファイルは、名前が濁点を分けた書き方でも、消えたことにしない。
+#[test]
+fn a_file_with_a_decomposed_name_put_back_is_not_deleted() {
+    let (server, note) = (FakeServer::default(), "か\u{3099}/は\u{309a}.md");
+    let a = Device::with(&[(note, "one"), ("b.md", "b")]);
+    a.sync_all(&server);
+    a.delete(note);
+    let file = a.at(note);
+    let back = move || fs::write(&file, "one").unwrap();
+    let report = a.run(just_before(&server, Method::Get, "changes?since=2", back), None);
+    assert_eq!((report.stopped, server.body("が/ぱ.md")), (None, Some(b"one".to_vec())));
+    a.sync_all(&server);
+    assert_eq!((a.files().len(), last_seq(&server)), (2, 2));
+}
+
 #[cfg(unix)]
 #[test]
 fn what_could_not_be_written_waits_without_blocking_the_rest() {
