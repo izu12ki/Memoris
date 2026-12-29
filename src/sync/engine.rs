@@ -4673,6 +4673,27 @@ mod tests {
     }
 
     impl Person {
+        fn new(seed: u64) -> Self {
+            Self {
+                seed,
+                dice: Dice(seed),
+                written: 0,
+                alive: BTreeMap::new(),
+                dropped: BTreeMap::new(),
+                dropped_from: BTreeMap::new(),
+                ever_dropped: BTreeSet::new(),
+                synced: [0; 3],
+                seen: [[0; 3]; 3],
+                touched: Vec::new(),
+                forgetful: BTreeSet::new(),
+                restoring: BTreeMap::new(),
+                put_away: BTreeSet::new(),
+                typed: BTreeMap::new(),
+                history: BTreeMap::new(),
+                steps: Vec::new(),
+            }
+        }
+
         const PATHS: [&str; 6] = ["a.md", "が.md", "daily/a.md", "daily/2026-12-28.md", "深い/c.md", "p.png"];
 
         /// 端末 `name` で、`file` の文章を `text` にする前に呼ぶ。消すなら `text` は空。
@@ -4725,6 +4746,16 @@ mod tests {
             }
         }
 
+        /// 端末 `name` が、`from` の文章 `text` を、同じフォルダの中のほかの場所へ移した。元の場所からは消したことになる。
+        fn move_out(&mut self, name: usize, from: &str, text: &str) {
+            for mark in marks(text) {
+                self.ever_dropped.insert(mark.into());
+                self.dropped_from.entry((name, mark.into())).or_default().insert(key(from));
+                let devices = self.dropped.entry(mark.into()).or_default();
+                devices.entry(name).or_insert((0, true, "".into())).0 = self.steps.len();
+            }
+        }
+
         /// 端末 `name` が、`start` に始めた同期を終えた。
         fn finish(&mut self, name: usize, folder: &Path, start: usize) {
             self.forgetful.remove(&name);
@@ -4766,7 +4797,9 @@ mod tests {
         fn may_be_lost(&self, mark: &str) -> bool {
             let owner = self.alive.get(mark);
             self.dropped.get(mark).is_some_and(|devices| {
-                devices.len() > 1
+                let from = |name: &usize| self.dropped_from.get(&(*name, mark.into())).into_iter().flatten();
+                let places: BTreeSet<_> = devices.keys().flat_map(from).collect();
+                devices.len() > 1 && places.len() > 1
                     || devices.iter().any(|(name, (_, has_other, _))| Some(name) != owner && !has_other)
             })
         }
@@ -4803,11 +4836,9 @@ mod tests {
             }
             let texts: Vec<String> =
                 chosen.iter().map(|path| fs::read_to_string(folder.join(path)).unwrap()).collect();
-            // 名前を変えたのと同じ。元の場所からは消した
-            for mark in texts.iter().flat_map(|text| marks(text)) {
-                self.ever_dropped.insert(mark.into());
-                let devices = self.dropped.entry(mark.into()).or_default();
-                devices.entry(name).or_insert((0, true, "".into())).0 = self.steps.len();
+            // 名前を変えたのと同じ
+            for (path, text) in chosen.iter().zip(&texts) {
+                self.move_out(name, path, text);
             }
             let way = self.dice.roll(3);
             let last = chosen.len() - 1;
@@ -4893,12 +4924,8 @@ mod tests {
                 }
                 (5..=6, Some(from)) if old.is_none() => {
                     fs::create_dir_all(new.parent().unwrap()).unwrap();
-                    // 元の場所からは消した。新しい場所のほうを、ほかの端末が消すこともある
-                    for mark in marks(&read(from)) {
-                        self.ever_dropped.insert(mark.into());
-                        let devices = self.dropped.entry(mark.into()).or_default();
-                        devices.entry(name).or_insert((0, true, "".into())).0 = self.steps.len();
-                    }
+                    // 新しい場所のほうを、ほかの端末が消すこともある
+                    self.move_out(name, from, &read(from));
                     fs::rename(folder.join(from), &new).unwrap();
                     format!("名前を変える {from} → {path}")
                 }
@@ -5011,25 +5038,7 @@ mod tests {
 
     /// 種 `seed` の手順を行い、すべての端末が同じになり、書いた文章が残っていることを確かめる。
     fn agree(seed: u64) {
-        let person = Person {
-            seed,
-            dice: Dice(seed),
-            written: 0,
-            alive: BTreeMap::new(),
-            dropped: BTreeMap::new(),
-            dropped_from: BTreeMap::new(),
-            ever_dropped: BTreeSet::new(),
-            synced: [0; 3],
-            seen: [[0; 3]; 3],
-            touched: Vec::new(),
-            forgetful: BTreeSet::new(),
-            restoring: BTreeMap::new(),
-            put_away: BTreeSet::new(),
-            typed: BTreeMap::new(),
-            history: BTreeMap::new(),
-            steps: Vec::new(),
-        };
-        let person = Arc::new(Mutex::new(person));
+        let person = Arc::new(Mutex::new(Person::new(seed)));
         let (server, devices) = (FakeServer::default(), [Device::new(), Device::new(), Device::new()]);
         // 要求の途中で終わらせると、鍵は、壊れた印が付いたままになる
         let person_now = || person.lock().unwrap_or_else(PoisonError::into_inner);
@@ -5325,6 +5334,26 @@ mod tests {
             !live.values().any(|(_, text)| text.contains(*mark)) && !person.may_be_lost(mark) && !is_put_away
         };
         assert_eq!(person.alive.keys().find(is_lost), None, "書いた文章がなくなった");
+    }
+
+    /// 乱数のテストの言い訳が、広すぎない。
+    #[test]
+    fn one_place_cleared_on_two_devices_is_no_excuse() {
+        let lost = |second: &str| {
+            let (mut person, folders) = (Person::new(0), [Device::new(), Device::new()]);
+            for (name, device) in folders.iter().enumerate() {
+                let folder = &device.places.folder;
+                for path in ["a.md", "b.md"] {
+                    person.replace(name, folder, path, "<1>");
+                    fs::write(folder.join(path), "<1>").unwrap();
+                }
+            }
+            for (name, path) in ["a.md", second].into_iter().enumerate() {
+                person.replace(name, &folders[name].places.folder, path, "");
+            }
+            person.may_be_lost("<1>")
+        };
+        assert_eq!((lost("a.md"), lost("b.md")), (false, true));
     }
 
     fn agree_on_all(seeds: impl Iterator<Item = u64> + Clone + Send) {

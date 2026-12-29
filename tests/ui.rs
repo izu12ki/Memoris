@@ -5717,6 +5717,8 @@ fn text_is_sent_after_a_failed_connection_in_the_background() {
     ui.finish_round();
     // やめた回の前の様子に戻る
     assert_eq!(ui.phase(), &Phase::Ready);
+    open_sync_page(&mut ui);
+    assert!(settings_text(&mut ui).contains("鍵が違います"));
     cloud.open();
     cloud.road().status = None;
     assert!(ui.rt.next_wake().is_some());
@@ -5741,6 +5743,8 @@ fn sync_goes_on_after_its_thread_dies() {
     ui.rt.update(|s, _| s.connect(account('b')));
     ui.finish_round();
     assert_eq!(ui.phase(), &Phase::Broken);
+    open_sync_page(&mut ui);
+    assert!(has_in_settings(&mut ui, "sync-failure"), "つなげなかったことも出す");
     assert_eq!(ui.saved().sync_url.as_deref(), Some(URL));
     cloud.road().is_deadly = false;
     ui.typed("b");
