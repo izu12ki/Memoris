@@ -231,6 +231,12 @@ pub struct SyncWords {
     pub stop_detail: &'static str,
     pub reconnect: &'static str,
     pub reconnect_detail: &'static str,
+    pub copy_key: &'static str,
+    pub copy_key_detail: &'static str,
+    pub set_up_again: &'static str,
+    pub set_up_again_detail: &'static str,
+    pub key_access: &'static str,
+    pub key_copied_here: &'static str,
     pub use_this_folder: &'static str,
     /// `{n}` は件数。
     pub skipped: &'static str,
@@ -274,6 +280,8 @@ pub struct SyncWords {
     pub key_denied: &'static str,
     pub key_damaged: &'static str,
     pub key_missing: &'static str,
+    /// 鍵のことで止まったとき、理由の後に続ける。`{paste}` と `{copy}` と `{retry}` は、画面にあるボタンの名前。
+    pub fix_key: &'static str,
     /// URL でつなぐための鍵を、まだ作っていない。
     pub no_key_yet: &'static str,
     /// 前の接続があり、鍵を扱えないためにつなげなかったとき、理由の後に続ける。
@@ -430,6 +438,9 @@ mod tests {
                 (sync.skipped, "{n}"),
                 (sync.more_skipped, "{n}"),
                 (sync.server, "{code}"),
+                (sync.fix_key, "{paste}"),
+                (sync.fix_key, "{copy}"),
+                (sync.fix_key, "{retry}"),
             ] {
                 assert_eq!(text.matches(hole).count(), 1, "{lang:?} {text}");
             }
@@ -443,6 +454,10 @@ mod tests {
                 (sync.settings_inside, w.general),
             ] {
                 assert!(text.contains(button), "{lang:?} {text}");
+            }
+            // 鍵をどうするかは `fix_key` だけに書く。ほかの文に書くと、画面にないボタンを案内しかねない。
+            for text in [sync.wrong_key, sync.server_without_key, sync.key_damaged, sync.key_missing] {
+                assert!(!text.contains("MEMORIS_KEY") && !text.contains(sync.stop), "{lang:?} {text}");
             }
             // 印を外した行が、そのまま設定として読める。
             let settings: String = w

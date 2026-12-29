@@ -3414,6 +3414,12 @@ impl Keys for Cloud {
         self.key_call("load", 0).map(|road| road.key.clone())
     }
     fn load_or_make(&self, _: &Path) -> io::Result<String> {
+        // 壊れた鍵は、作り直す
+        let mut road = self.road();
+        if road.failures[0] == Some(io::ErrorKind::InvalidData) {
+            (road.failures[0], road.key) = (None, None);
+        }
+        drop(road);
         let mut road = self.key_call("make", 0)?;
         Ok(road.key.get_or_insert_with(memoris::sync::new_key).clone())
     }
@@ -4037,13 +4043,13 @@ fn connecting_checks_the_server_first_and_syncs_at_once() {
 fn a_failed_connection_changes_nothing() {
     let other = || Account { url: "https://other.example.com".into(), key: key('b') };
     type Break = fn(&Ui, &Cloud);
-    let refused = NotConnected::Server(Stopped::Unauthorized);
-    let denied = NotConnected::Key(KeyProblem::Denied);
-    let ways: [(Option<NotConnected>, Break); 3] = [
-        (Some(refused), |_, cloud| cloud.road().status = Some(401)),
-        (Some(denied), |_, cloud| cloud.road().failures[1] = Some(io::ErrorKind::PermissionDenied)),
+    let ways: [(&str, Break); 3] = [
+        ("鍵が違います", |_, cloud| cloud.road().status = Some(401)),
+        ("断られました", |_, cloud| cloud.road().failures[1] = Some(io::ErrorKind::PermissionDenied)),
         // 設定ファイルが壊れていて、書けない
-        (None, |ui, _| fs::write(ui.cfg(), "folder =\n").unwrap()),
+        ("設定ファイルに保存できません", |ui, _| {
+            fs::write(ui.cfg(), "folder =\n").unwrap();
+        }),
     ];
     for (want, ruin) in ways {
         let cloud = Cloud::new();
@@ -4052,19 +4058,21 @@ fn a_failed_connection_changes_nothing() {
         ruin(&ui, &cloud);
         ui.rt.update(|s, _| s.connect(other()));
         ui.finish_round();
-        let Phase::NotConnected(why) = ui.phase().clone() else { panic!("{:?}", ui.phase()) };
-        match &want {
-            Some(want) => assert_eq!((&why, fs::read_to_string(ui.cfg()).unwrap()), (want, before.clone())),
-            None => assert!(matches!(why, NotConnected::Settings(_)), "{why:?}"),
+        assert_eq!(ui.phase(), &Phase::Ready, "{want}: 前の接続は止まっていない");
+        if !want.contains("設定") {
+            assert_eq!(fs::read_to_string(ui.cfg()).unwrap(), before);
         }
-        assert_eq!(cloud.road().key, Some(key('a')), "{why:?}");
+        open_sync_page(&mut ui);
+        let shown = settings_text(&mut ui);
+        assert!(shown.contains(want), "{want}: {shown}");
+        assert_eq!(cloud.road().key, Some(key('a')), "{want}");
         assert_eq!(ui.rt.state.config.sync_url.as_deref(), Some(URL));
         fs::write(ui.cfg(), before).unwrap();
         (cloud.road().status, cloud.road().failures) = (None, [None; 3]);
         cloud.put("t.md", "a2");
         ui.wait(60.1);
         ui.finish_round();
-        assert_eq!((ui.phase(), ui.text()), (&Phase::Ready, "a2"), "{why:?}");
+        assert_eq!((ui.phase(), ui.text()), (&Phase::Ready, "a2"), "{want}");
         assert!(cloud.road().accounts.last() == Some(&account('a')));
     }
 
@@ -4395,7 +4403,8 @@ fn the_question_about_missing_notes_stays_until_it_is_answered() {
     cloud.road().status = Some(401);
     ui.rt.update(|s, _| s.connect(account('b')));
     ui.finish_round();
-    assert!(!ui.has("many-gone"));
+    assert!(ui.has("many-gone"));
+    ui.click("many-gone-close");
     cloud.road().status = None;
     ui.wait(60.1);
     ui.finish_round();
@@ -4692,10 +4701,14 @@ fn open_sync_page(ui: &mut Ui) {
 /// 設定の窓のものを、見えるところまで送ってから押す。
 fn tap(ui: &mut Ui, key: &str) {
     in_settings(ui, &mut |rt| {
-        for _ in 0..60 {
+        // 出たり消えたりした行が、動き終わるまで待つ
+        for _ in 0..30 {
+            rt.frame(0.016);
+        }
+        for n in 0..60 {
             let found = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key));
-            let r = found.unwrap_or_else(|| panic!("{key} がない")).rect;
-            let middle = r[1] + r[3] / 2.0;
+            // 遠くにあるものは、まだ作られていない。下まで探したら、上に戻る
+            let middle = found.map_or(if n < 30 { 1000.0 } else { 0.0 }, |e| e.rect[1] + e.rect[3] / 2.0);
             if (20.0..520.0).contains(&middle) {
                 break;
             }
@@ -4838,6 +4851,13 @@ fn a_wrong_address_or_key_is_explained_below_the_field() {
         assert_eq!(ui.saved().sync_url, None);
     }
 
+    // このページにあるボタンだけを案内する
+    cloud.road().status = Some(401);
+    tap(&mut ui, "sync-connect");
+    ui.finish_round();
+    let shown = settings_text(&mut ui);
+    assert!(shown.contains("「同期を始める」を押し") && !shown.contains("鍵をコピー」"), "{shown}");
+
     // 鍵を作っていなければ、そう伝える
     (cloud.road().status, cloud.road().key) = (None, None);
     tap(&mut ui, "sync-connect");
@@ -4864,6 +4884,223 @@ fn the_reason_outlives_the_next_round_of_the_old_connection() {
     // 直している間に、欄は消えない
     fill_url(&mut ui, "x");
     assert!(has_in_settings(&mut ui, "sync-url") && !has_in_settings(&mut ui, "sync-failure"));
+}
+
+/// 新しい接続に失敗しても、前の接続の様子は変わらない。
+#[test]
+fn a_failed_reconnect_does_not_look_like_a_stop() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    open_sync_page(&mut ui);
+    tap(&mut ui, "sync-reconnect");
+    cloud.road().status = Some(401);
+    cloud.shut(None);
+    paste_code(&mut ui, &account('b').code());
+    assert_eq!(ui.phase(), &Phase::Connecting);
+    assert!(ui.shown().contains("/ 10 GB"), "{}", ui.shown());
+    cloud.open();
+    ui.finish_round();
+    assert_eq!(ui.phase(), &Phase::Ready);
+    assert!(ui.shown().contains("/ 10 GB"), "{}", ui.shown());
+    assert!(has_in_settings(&mut ui, "sync-failure") && !has_in_settings(&mut ui, "sync-problem"));
+
+    // 案内のとおりに Worker の鍵を直せば、コードにあった URL へ「つなぐ」だけでつながる
+    cloud.road().status = None;
+    tap(&mut ui, "sync-connect");
+    ui.finish_round();
+    assert_eq!((ui.phase(), cloud.road().key.clone()), (&Phase::Ready, Some(key('a'))));
+    assert!(!has_in_settings(&mut ui, "sync-failure"));
+}
+
+/// 前の接続が止まっていたら、その理由もそのまま残る。
+#[test]
+fn a_failed_reconnect_keeps_why_the_old_connection_stopped() {
+    // 鍵を読めないとき。また読むと、OS に許可を求められるので、待っても変わらない
+    let cloud = Cloud::new();
+    cloud.road().failures[0] = Some(io::ErrorKind::PermissionDenied);
+    let mut ui = Ui::connected("a", &cloud);
+    ui.wait(2.1);
+    ui.finish_round();
+    open_sync_page(&mut ui);
+    tap(&mut ui, "sync-reconnect");
+    cloud.road().status = Some(0);
+    paste_code(&mut ui, &account('b').code());
+    ui.finish_round();
+    fill_url(&mut ui, "x");
+    ui.wait(100.0);
+    assert_eq!((ui.phase(), cloud.key_calls()), (&Phase::NoKey(KeyProblem::Denied), vec!["load"]));
+    assert!(has_in_settings(&mut ui, "sync-problem") && ui.shown().contains("鍵を読めません"));
+
+    // たくさんなくなったことを尋ねているとき
+    let cloud = Cloud::new();
+    let mut ui = all_gone(&cloud);
+    cloud.road().status = Some(401);
+    ui.rt.update(|s, _| s.connect(account('b')));
+    ui.finish_round();
+    assert!(matches!(ui.phase(), Phase::Stopped(Stopped::ManyGone(_))) && ui.has("many-gone"));
+}
+
+/// 「鍵をコピー」と「用意のページを開く」は、今の鍵を渡すだけで、している同期も接続も変えない。
+#[test]
+fn the_key_in_use_can_be_copied_again() {
+    for (button, opens) in [("copy-key", 0), ("set-up-again", 1)] {
+        let cloud = Cloud::new();
+        let mut ui = Ui::synced("a", &cloud);
+        open_sync_page(&mut ui);
+        assert!(!has_in_settings(&mut ui, button));
+        tap(&mut ui, "sync-reconnect");
+        assert!(settings_text(&mut ui).contains("鍵を持つ人は、メモを読み書きできます"));
+        let before = fs::read_to_string(ui.cfg()).unwrap();
+        ui.typed("b");
+        ui.wait(0.4);
+        cloud.shut(Some(Method::Put));
+        ui.rt.update(|s, _| s.sync_now());
+        ui.poll();
+        wait_for("要求", || cloud.road().is_waiting);
+        tap(&mut ui, button);
+        assert!(ui.rt.take_copy_request().is_none() && ui.phase() == &Phase::Syncing, "{button}");
+        cloud.open();
+        ui.finish_round();
+        let copied = ui.rt.take_copy_request().expect("鍵をコピーする");
+        assert!(copied.is_secret());
+        assert_eq!((copied.content().text(), ui.rt.take_url_requests().len()), (&*key('a'), opens));
+        assert_eq!((ui.phase(), cloud.rounds()), (&Phase::Ready, 2), "{button}");
+        assert_eq!((cloud.text("t.md").as_deref(), cloud.road().key.clone()), (Some("ab"), Some(key('a'))));
+        assert_eq!(fs::read_to_string(ui.cfg()).unwrap(), before);
+        assert!(has_in_settings(&mut ui, "sync-copied") && ui.rt.state.syncing.has_thread());
+        ui.sync_now();
+        assert_eq!((ui.phase(), cloud.rounds()), (&Phase::Ready, 3));
+
+        // 保管した鍵が壊れても、使えている鍵を替えない
+        cloud.road().failures[0] = Some(io::ErrorKind::InvalidData);
+        tap(&mut ui, button);
+        ui.finish_round();
+        assert_eq!(ui.rt.take_copy_request().unwrap().content().text(), key('a'));
+    }
+}
+
+/// つなぎ直すか、やめたら、待っていた鍵は渡さない。
+#[test]
+fn a_key_asked_for_before_stopping_is_not_handed_out() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    open_sync_page(&mut ui);
+    tap(&mut ui, "sync-reconnect");
+    cloud.shut(None);
+    ui.rt.update(|s, _| s.sync_now());
+    ui.poll();
+    wait_for("要求", || cloud.road().is_waiting);
+    tap(&mut ui, "copy-key");
+    tap(&mut ui, "sync-stop");
+    cloud.open();
+    ui.finish_round();
+    assert!(ui.rt.take_copy_request().is_none());
+    assert_eq!((ui.phase(), cloud.road().key.clone()), (&Phase::Off, None));
+}
+
+/// 壊れたか、なくした鍵は、新しくできる。Worker の鍵を替えるまでは止まるだけで、メモは消えない。
+#[test]
+fn a_lost_key_is_replaced_without_losing_notes() {
+    for failure in [Some(io::ErrorKind::InvalidData), None] {
+        let cloud = Cloud::new();
+        let mut ui = Ui::synced("a", &cloud);
+        cloud.put("other.md", "o");
+        ui.sync_now();
+        (cloud.road().failures[0], cloud.road().key) = (failure, None);
+        let mut ui = ui.restart_with(&cloud);
+        ui.typed("b");
+        ui.wait(2.1);
+        ui.finish_round();
+        assert!(matches!(ui.phase(), Phase::NoKey(KeyProblem::Damaged | KeyProblem::Missing)));
+        open_sync_page(&mut ui);
+        // Worker の鍵は、まだ前のまま
+        cloud.road().status = Some(401);
+        tap(&mut ui, "copy-key");
+        ui.finish_round();
+        let new = ui.rt.take_copy_request().expect("新しい鍵").content().text().to_owned();
+        assert!(new.len() == 64 && new != key('a'));
+        assert_eq!(ui.phase(), &Phase::Stopped(Stopped::Unauthorized));
+        assert!(settings_text(&mut ui).contains("鍵が違います") && has_in_settings(&mut ui, "sync-copied"));
+        ui.wait(400.0);
+        assert_eq!(ui.names(), ["other.md", "t.md"]);
+        assert_eq!(
+            (cloud.text("t.md").as_deref(), cloud.text("other.md").as_deref()),
+            (Some("a"), Some("o"))
+        );
+        // もう 1 度押しても、同じ鍵
+        tap(&mut ui, "copy-key");
+        ui.finish_round();
+        assert_eq!(ui.rt.take_copy_request().unwrap().content().text(), new);
+
+        cloud.road().status = None;
+        tap(&mut ui, "sync-now");
+        ui.finish_round();
+        assert_eq!((ui.phase(), ui.names()), (&Phase::Ready, vec!["other.md".into(), "t.md".into()]));
+        assert_eq!(
+            (cloud.text("t.md").as_deref(), cloud.text("other.md").as_deref()),
+            (Some("ab"), Some("o"))
+        );
+        assert_eq!(cloud.road().accounts.last().unwrap().key, new);
+    }
+}
+
+/// 断られたときや、鍵があるかもしれないときは、新しい鍵にしない。
+#[test]
+fn a_key_that_may_exist_is_not_replaced() {
+    for failure in [io::ErrorKind::PermissionDenied, io::ErrorKind::Other] {
+        let cloud = Cloud::new();
+        cloud.road().failures[0] = Some(failure);
+        let mut ui = Ui::connected("a", &cloud);
+        ui.wait(2.1);
+        ui.finish_round();
+        let before = ui.phase().clone();
+        open_sync_page(&mut ui);
+        tap(&mut ui, "sync-reconnect");
+        tap(&mut ui, "set-up-again");
+        ui.finish_round();
+        assert!(ui.rt.take_copy_request().is_none() && ui.rt.take_url_requests().is_empty());
+        assert!(has_in_settings(&mut ui, "sync-not-started"));
+        assert_eq!((ui.phase(), cloud.rounds()), (&before, 0));
+        assert_eq!(cloud.road().key, Some(key('a')));
+        // 許可すれば、前の鍵のまま続く
+        cloud.road().failures[0] = None;
+        tap(&mut ui, "copy-key");
+        ui.finish_round();
+        assert_eq!(ui.rt.take_copy_request().unwrap().content().text(), key('a'));
+        assert_eq!(ui.phase(), &Phase::Ready);
+    }
+}
+
+/// 鍵のことで止まったら、案内にあるボタンは、どの言語でも、初めから画面にある。
+#[test]
+fn the_buttons_named_for_a_key_problem_are_on_the_page() {
+    let mut ui = Ui::synced("a", &Cloud::new());
+    open_sync_page(&mut ui);
+    for language in memoris::i18n::Lang::ALL {
+        ui.rt.update(|s, tx| s.configure(tx, |c| c.language = Some(language.code().into())));
+        let w = &language.words().sync;
+        for phase in [
+            Phase::Stopped(Stopped::Unauthorized),
+            Phase::Stopped(Stopped::Misconfigured),
+            Phase::NoKey(KeyProblem::Damaged),
+            Phase::NoKey(KeyProblem::Missing),
+        ] {
+            ui.rt.update(|s, _| s.syncing.phase = phase.clone());
+            in_settings(&mut ui, &mut |rt| {
+                let all = rt.elements();
+                let said = all.iter().find(|e| e.key.as_deref() == Some("sync-problem")).unwrap();
+                let said = said.text.as_ref().unwrap();
+                assert!(!said.contains("。 ") && !said.contains('{'), "{language:?} {said}");
+                for (key, name) in
+                    [("paste-code", w.paste_code), ("copy-key", w.copy_key), ("sync-now", w.now)]
+                {
+                    assert!(said.contains(name), "{language:?} {phase:?} {said}");
+                    assert!(all.iter().any(|e| e.key.as_deref() == Some(key)), "{phase:?} {key}");
+                    assert!(all.iter().any(|e| e.text.as_deref() == Some(name)), "{phase:?} {name}");
+                }
+            });
+        }
+    }
 }
 
 /// 写したときに入る空白と改行は無視する。URL の欄に貼っても、つながる。
@@ -5033,6 +5270,27 @@ fn a_changed_folder_can_be_confirmed() {
     ui.poll();
     ui.finish_round();
     open_sync_page(&mut ui);
+    // できなかった理由は、ボタンのそばに出す。ボタンも、止まった理由も残す
+    cloud.road().status = Some(0);
+    tap(&mut ui, "sync-this-folder");
+    ui.finish_round();
+    assert_eq!(ui.phase(), &Phase::Stopped(Stopped::FolderChanged));
+    assert!(has_in_settings(&mut ui, "sync-problem") && !has_in_settings(&mut ui, "sync-url"));
+    in_settings(&mut ui, &mut |rt| {
+        let rect = |key: &str| rt.elements().iter().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+        let (button, why) = (rect("sync-this-folder"), rect("sync-failure"));
+        assert!((0.0..20.0).contains(&(why[1] - button[1] - button[3])), "{button:?} {why:?}");
+    });
+    // 鍵が違ったのなら、案内したボタンも出し、押した後も残す
+    cloud.road().status = Some(401);
+    tap(&mut ui, "sync-this-folder");
+    ui.finish_round();
+    assert!(settings_text(&mut ui).contains("「このフォルダで同期する」を押して"));
+    tap(&mut ui, "copy-key");
+    ui.finish_round();
+    assert_eq!(ui.rt.take_copy_request().unwrap().content().text(), key('a'));
+    assert!(has_in_settings(&mut ui, "copy-key") && has_in_settings(&mut ui, "sync-copied"));
+    cloud.road().status = None;
     tap(&mut ui, "sync-this-folder");
     ui.finish_round();
     assert_eq!((ui.phase(), fs::read_to_string(other.join("t.md")).unwrap()), (&Phase::Ready, "a".into()));
@@ -5128,14 +5386,14 @@ fn leaving_the_address_while_composing_does_not_stop_sync() {
 /// どの言語でも、いちばん狭い設定の窓から、ボタンも文もはみ出さない。
 #[test]
 fn the_sync_page_fits_in_the_smallest_window() {
-    for connected in [false, true] {
+    for stopped in [None, Some(Stopped::FolderChanged), Some(Stopped::Unauthorized)] {
         let Ui { rt, dir } = Ui::with("a");
         drop(rt);
         let mut state = State::start(dir.path().join("cfg"), &["ja-JP".to_owned()]);
         state.settings_tab = app::settings::Tab::Sync;
-        if connected {
+        if let Some(why) = stopped {
             state.config.sync_url = Some(URL.into());
-            state.syncing.phase = Phase::Stopped(Stopped::FolderChanged);
+            state.syncing.phase = Phase::Stopped(why);
             state.syncing.usage = Some(memoris::sync::Usage { notes: 900_000_000, images: 9_100_000_000 });
         }
         let size = (520.0, 360.0);
@@ -5233,7 +5491,8 @@ fn text_is_sent_after_a_failed_connection_in_the_background() {
     ui.rt.update(|s, _| s.connect(account('b')));
     cloud.road().status = Some(401);
     ui.finish_round();
-    assert_eq!(ui.phase(), &Phase::NotConnected(NotConnected::Server(Stopped::Unauthorized)));
+    // やめた回の前の様子に戻る
+    assert_eq!(ui.phase(), &Phase::Ready);
     cloud.open();
     cloud.road().status = None;
     assert!(ui.rt.next_wake().is_some());
@@ -5257,7 +5516,7 @@ fn sync_goes_on_after_its_thread_dies() {
     assert_eq!((ui.phase(), cloud.rounds()), (&Phase::Broken, 3));
     ui.rt.update(|s, _| s.connect(account('b')));
     ui.finish_round();
-    assert_eq!(ui.phase(), &Phase::NotConnected(NotConnected::Broken));
+    assert_eq!(ui.phase(), &Phase::Broken);
     assert_eq!(ui.saved().sync_url.as_deref(), Some(URL));
     cloud.road().is_deadly = false;
     ui.typed("b");
@@ -5285,9 +5544,11 @@ fn an_unreadable_old_key_is_not_replaced() {
     let cloud = Cloud::new();
     cloud.road().failures[0] = Some(io::ErrorKind::PermissionDenied);
     let mut ui = Ui::connected("a", &cloud);
+    ui.wait(2.1);
+    ui.finish_round();
     ui.rt.update(|s, _| s.connect(account('b')));
     ui.finish_round();
-    assert_eq!(ui.phase(), &Phase::NotConnected(NotConnected::Key(KeyProblem::Denied)));
+    assert_eq!(ui.phase(), &Phase::NoKey(KeyProblem::Denied));
     assert_eq!(cloud.road().key, Some(key('a')));
     // 壊れた鍵は、もう使えないので替える
     cloud.road().failures[0] = Some(io::ErrorKind::InvalidData);
@@ -5340,6 +5601,6 @@ fn settings_inside_the_notes_folder_stop_sync() {
     let again = account('a');
     ui.rt.update(|s, _| s.connect(again));
     ui.finish_round();
-    assert_eq!(ui.phase(), &Phase::NotConnected(NotConnected::SettingsInside));
+    assert_eq!(ui.phase(), &Phase::Stopped(Stopped::SettingsInside));
     assert_eq!(cloud.road().requests, requests);
 }
