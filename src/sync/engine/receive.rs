@@ -173,23 +173,40 @@ impl<T: Transport> Round<'_, T> {
                 self.doubt_change(&file.key, Some(file.row.hash.clone()));
             }
             self.save()?;
-            for (file, body) in group.iter().zip(bodies) {
-                match body {
-                    Ok(body) => {
-                        self.check_stop()?;
-                        plan.outgoing.extend(self.take(file, &body)?);
-                    }
-                    // 行を読んだ後に消えたか、中身だけがなくなった。行は待たせておく
-                    Err(Failure::NotFound) => {
-                        self.skipped.insert(file.row.path.clone(), Skip::NoContent);
-                        answers.has_doubt = true;
-                    }
-                    Err(failure) => self.refused(&file.key, &file.row.path, failure, &mut answers),
-                }
+            let before = self.report.written.len();
+            let taken = self.take_group(group, bodies, &mut plan.outgoing, &mut answers);
+            // 途中でやめても、書いた分は伝える
+            if self.report.written.len() > before {
+                (self.hooks.written)(&self.report.written[before..]);
             }
+            taken?;
             again |= self.finish_group(answers)?;
         }
         Ok(again)
+    }
+
+    fn take_group(
+        &mut self,
+        group: &[Incoming],
+        bodies: Vec<Result<Vec<u8>, Failure>>,
+        outgoing: &mut Vec<Outgoing>,
+        answers: &mut Answers,
+    ) -> Result<(), Halted> {
+        for (file, body) in group.iter().zip(bodies) {
+            match body {
+                Ok(body) => {
+                    self.check_stop()?;
+                    outgoing.extend(self.take(file, &body)?);
+                }
+                // 行を読んだ後に消えたか、中身だけがなくなった。行は待たせておく
+                Err(Failure::NotFound) => {
+                    self.skipped.insert(file.row.path.clone(), Skip::NoContent);
+                    answers.has_doubt = true;
+                }
+                Err(failure) => self.refused(&file.key, &file.row.path, failure, answers),
+            }
+        }
+        Ok(())
     }
 
     /// 受け取った中身を 1 つ書く。手元が調べたときと違えば、書かずに次の回を待つ。

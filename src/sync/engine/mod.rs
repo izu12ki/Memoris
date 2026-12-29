@@ -143,6 +143,8 @@ pub struct Hooks<'a> {
     pub renamed: &'a dyn Fn(&Path, &Path),
     /// 手元の内容の控えを作った。この後、元のファイルを置き換える。置き換えられなければ、控えはなくなることがある。
     pub copied: &'a dyn Fn(&Path),
+    /// ほかの端末の内容を書いた。まとまりごとに呼ぶ。この後に送るものが多いと、終わるまで長くかかる。
+    pub written: &'a dyn Fn(&[PathBuf]),
 }
 
 /// 1 回の同期を行う。画面とは別のスレッドで呼ぶ。`refused` は、次の回にも渡す。

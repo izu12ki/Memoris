@@ -1543,12 +1543,15 @@ fn says_which_name_it_changed_and_what_it_wrote() {
     a.sync_all(&server);
     let told = Mutex::new(Vec::new());
     let renamed = |old: &Path, new: &Path| told.lock().unwrap().push((old.to_owned(), new.to_owned()));
-    let hooks = Hooks { renamed: &renamed, ..hooks(&|| false) };
+    let wrote = Mutex::new(Vec::new());
+    let written = |files: &[PathBuf]| wrote.lock().unwrap().extend_from_slice(files);
+    let hooks = Hooks { renamed: &renamed, written: &written, ..hooks(&|| false) };
     let report =
         sync(&b.places, &Remote::new(server), &mut Refused::default(), "競合", "daily", None, NOW, &hooks);
     assert_eq!(*told.lock().unwrap(), [(b.at("a.md"), b.at("A.md"))]);
     assert_eq!(b.files(), map(&[("A.md", "a"), ("b.md", "b2")]));
     assert!(report.written.contains(&b.at("b.md")), "{:?}", report.written);
+    assert_eq!(*wrote.lock().unwrap(), report.written);
 }
 
 /// 前のフォルダから送った削除が、つなぎ直した後に届いても、新しいフォルダのメモは消えない。

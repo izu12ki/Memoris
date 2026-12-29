@@ -23,7 +23,13 @@ fn saving_does_not_wait_for_sync() {
     let server = FakeServer::default();
     let now = jiff::civil::date(2026, 12, 29).at(12, 0, 0, 0);
     let round = || {
-        let hooks = Hooks { stop: &|| false, removing: &|_| {}, renamed: &|_, _| {}, copied: &|_| {} };
+        let hooks = Hooks {
+            stop: &|| false,
+            removing: &|_| {},
+            renamed: &|_, _| {},
+            copied: &|_| {},
+            written: &|_| {},
+        };
         let remote = Remote::new(server.clone());
         let report = sync(&places, &remote, &mut Refused::default(), "競合", "daily", None, now, &hooks);
         assert_eq!((report.stopped, report.work_left), (None, false));
