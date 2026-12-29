@@ -153,9 +153,10 @@ fn keep_missed(scan: &mut Scan, folder: &Path, record: &Record) {
     let lists = [&scan.unknown, &scan.too_large, &scan.clashing];
     let there: BTreeSet<String> = lists.into_iter().flatten().map(|path| key(path)).collect();
     let is_below = |path: &str| path.match_indices('/').any(|(at, _)| there.contains(&path[..at]));
+    let mut listings = Listings::default();
     for (key, entry) in &record.files {
         let is_listed = scan.files.contains_key(key) || there.contains(key) || is_below(key);
-        if !is_listed && !is_gone_from(folder, &entry.path) {
+        if !is_listed && !listings.is_gone(folder, &entry.path) {
             scan.unknown.push(entry.path.clone());
         }
     }
@@ -184,18 +185,39 @@ pub(super) fn is_gone(file: &Path) -> bool {
         && fs::symlink_metadata(file.with_file_name(mark)).is_err()
 }
 
-/// `folder` の中の、記録にある `path` のファイルが、もうないと、はっきり分かるか。
-/// 記録のパスは NFC なので、濁点の書き方を区別するディスクでは、違う書き方のフォルダやファイルも探す。
-pub(super) fn is_gone_from(folder: &Path, path: &str) -> bool {
-    let is_gone = is_gone(&folder.join(path));
-    if path.is_ascii() || !is_gone {
-        return is_gone;
+/// フォルダの一覧。同じフォルダを何度も読まないよう、続けて確かめる間だけ取っておく。
+#[derive(Default)]
+pub(super) struct Listings(BTreeMap<PathBuf, Listing>);
+
+/// NFC にした名前と、ディスクの上の名前。読めなかったフォルダは None。
+type Listing = Option<BTreeMap<String, Vec<OsString>>>;
+
+impl Listings {
+    /// `folder` の中の、記録にある `path` のファイルが、もうないと、はっきり分かるか。
+    /// 記録のパスは NFC なので、濁点の書き方を区別するディスクでは、違う書き方のフォルダやファイルも探す。
+    /// 記録のとおりの名前は、一覧を取った後に戻ったものも見つかるよう、呼ぶたびにディスクで確かめる。
+    pub(super) fn is_gone(&mut self, folder: &Path, path: &str) -> bool {
+        let is_gone = is_gone(&folder.join(path));
+        if path.is_ascii() || !is_gone {
+            return is_gone;
+        }
+        let (name, rest) = path.split_once('/').map_or((path, None), |(name, rest)| (name, Some(rest)));
+        let Some(names) = self.names(folder) else { return false };
+        let found = names.get(name).cloned().unwrap_or_default();
+        !found.into_iter().any(|found| rest.is_none_or(|rest| !self.is_gone(&folder.join(found), rest)))
     }
-    let (name, rest) = path.split_once('/').map_or((path, None), |(name, rest)| (name, Some(rest)));
-    let is_there = |found: OsString| rest.is_none_or(|rest| !is_gone_from(&folder.join(found), rest));
-    match names_in(folder) {
-        Ok(names) => !names.into_iter().any(|(found, shown)| shown == name && is_there(found)),
-        Err(e) => e.kind() == ErrorKind::NotFound,
+
+    fn names(&mut self, folder: &Path) -> &Listing {
+        self.0.entry(folder.to_owned()).or_insert_with(|| {
+            let found = match names_in(folder) {
+                Ok(found) => found,
+                Err(e) if e.kind() == ErrorKind::NotFound => vec![],
+                Err(_) => return None,
+            };
+            let mut names: BTreeMap<_, Vec<_>> = BTreeMap::new();
+            found.into_iter().for_each(|(name, shown)| names.entry(shown).or_default().push(name));
+            Some(names)
+        })
     }
 }
 
@@ -338,9 +360,14 @@ mod tests {
         assert_eq!(local.path, "ぽ/が.md");
         assert_eq!(local.file, dir.path().join("ほ\u{309a}").join("か\u{3099}.md"));
         // 一覧に出なくても、記録の NFC のパスで見つかる
+        let mut listings = Listings::default();
         let is_there =
-            ["ぽ/が.md", "ぽ/か.md", "ぽ/a.md", "ほ/が.md"].map(|path| !is_gone_from(dir.path(), path));
+            ["ぽ/が.md", "ぽ/か.md", "ぽ/a.md", "ほ/が.md"].map(|path| !listings.is_gone(dir.path(), path));
         assert_eq!(is_there, [true, false, false, false]);
+        // 一覧を取った後に戻したファイルも見つかる
+        fs::write(dir.path().join("ほ\u{309a}/か.md"), "").unwrap();
+        fs::write(dir.path().join("が.md"), "").unwrap();
+        assert!(["ぽ/か.md", "が.md"].iter().all(|path| !listings.is_gone(dir.path(), path)));
     }
 
     #[test]

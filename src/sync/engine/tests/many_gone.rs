@@ -1,5 +1,6 @@
 //! たくさんのメモがなくなったときに、尋ねること。
 use super::*;
+use crate::sync::files::listed;
 
 fn keys(numbers: std::ops::Range<usize>) -> BTreeSet<String> {
     numbers.map(|n| format!("{n}.md")).collect()
@@ -427,4 +428,21 @@ fn asks_about_missing_notes_once_it_is_online() {
         let left = if restores { map(&files) } else { map(&[]) };
         assert_eq!((a.files(), live(&server)), (left.clone(), left));
     }
+}
+
+/// 日本語の名前がたくさんなくなっても、フォルダの一覧は、調べるときと、消すまとまりごとに 1 回ずつしか取らない。
+#[test]
+fn lists_a_folder_once_however_many_are_gone() {
+    let counts = [1, 9].map(|gone| {
+        let files: Vec<_> = (0..40).map(|n| (format!("がぎ/ぐ{n}.md"), format!("text {n}"))).collect();
+        let files: Vec<_> = files.iter().map(|(path, text)| (&**path, &**text)).collect();
+        let (server, a, _) = pair(&files);
+        files[..gone].iter().for_each(|(path, _)| a.delete(path));
+        listed::take();
+        a.sync_all(&server);
+        assert_eq!(server.rows().iter().filter(|row| row.deleted).count(), gone);
+        listed::take()
+    });
+    // メモのフォルダと「がぎ」を、調べるときと消す前に
+    assert_eq!(counts, [4, 4]);
 }
