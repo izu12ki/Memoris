@@ -436,6 +436,7 @@ impl Timing {
             Some(
                 Stopped::Unauthorized
                 | Stopped::Misconfigured
+                | Stopped::NewerServer
                 | Stopped::FolderChanged
                 | Stopped::SettingsInside
                 | Stopped::ManyGone(_),
@@ -1255,6 +1256,17 @@ mod tests {
                 assert_eq!(next(&timing, 10.0), Some(70.0));
             }
         }
+    }
+
+    /// 更新するまで、何度聞いても同じ。
+    #[test]
+    fn a_server_that_needs_a_newer_app_waits_for_the_person() {
+        let mut timing = Timing::default();
+        round(&mut timing, Some(Stopped::NewerServer), true, 10.0);
+        timing.returned = true;
+        assert_eq!(next(&timing, 10.0), None);
+        timing.asked = true;
+        assert_eq!(next(&timing, 10.0), Some(10.0));
     }
 
     /// 送り残しがあれば続けるが、いつまでも残るときに回り続けない。

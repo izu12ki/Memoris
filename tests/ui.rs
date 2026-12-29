@@ -5315,6 +5315,7 @@ fn every_way_to_stop_has_words() {
             Stopped::Curl(CurlProblem::TooOld),
             Stopped::Unauthorized,
             Stopped::Misconfigured,
+            Stopped::NewerServer,
             Stopped::DailyLimit,
             Stopped::Full,
             Stopped::FolderMissing,

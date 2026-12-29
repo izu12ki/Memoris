@@ -260,6 +260,7 @@ pub(super) const WORDS: Words = Words {
         old_curl: "이 기기의 curl은 너무 오래되어 동기화에 사용할 수 없습니다. {version} 이상으로 업데이트하세요.",
         wrong_key: "키가 다릅니다.",
         server_without_key: "서버에 키가 없습니다.",
+        newer_server: "이 서버에는 더 새로운 Memoris가 필요합니다. Memoris를 업데이트하면 다시 동기화할 수 있습니다.",
         daily_limit: "오늘 Cloudflare 무료 한도에 도달했습니다. UTC 0시가 지나면 다시 동기화할 수 있습니다.",
         full: "Cloudflare 용량이 가득 찼습니다. 필요 없는 메모나 이미지를 삭제하세요. 공간은 삭제하고 30일 뒤에 비워집니다. 이 기기에는 그대로 저장됩니다.",
         folder_missing: "메모 폴더를 찾을 수 없습니다. 디스크를 연결하거나 ‘일반’에서 폴더를 다시 선택하세요.",
