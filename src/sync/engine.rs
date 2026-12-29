@@ -2255,6 +2255,30 @@ mod tests {
         }
     }
 
+    /// サーバーは、書き終えてから 1 日の上限に達することもある。
+    #[test]
+    fn an_edit_undone_after_the_daily_limit_stays_undone() {
+        let (server, a, b) = pair(&[("a.md", LONG)]);
+        a.write("a.md", "oops");
+        let limited = Mutex::new(false);
+        let other = server.clone();
+        let before = move |request: &Request| {
+            if request.method == Method::Put && !std::mem::replace(&mut *limited.lock().unwrap(), true) {
+                other.limit_next_reply(1);
+            }
+            None
+        };
+        let report = a.run(Meddler { server: server.clone(), before }, None);
+        assert_eq!(report.stopped, Some(Stopped::DailyLimit));
+        assert_eq!(server.body("a.md"), Some(b"oops".to_vec()));
+        a.write("a.md", LONG);
+        for device in [&a, &b, &a] {
+            assert_eq!(device.sync_all(&server).conflicts, [] as [PathBuf; 0]);
+        }
+        let all = map(&[("a.md", LONG)]);
+        assert_eq!((a.files(), b.files()), (all.clone(), all));
+    }
+
     #[test]
     fn every_unanswered_upload_is_remembered() {
         // 1 つ目だけが届いていることも、2 つ目だけが届いていることもある
