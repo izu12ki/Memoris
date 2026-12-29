@@ -8,6 +8,7 @@ mod install;
 mod keys;
 mod naming;
 mod popup;
+mod renaming;
 pub mod settings;
 mod settings_sync;
 mod sidebar;

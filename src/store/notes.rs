@@ -78,13 +78,18 @@ pub fn daily_note(folder: &Path, daily: &str, date: Date) -> Result<Document, Op
 
 /// 一覧に出す題名。1 行目の文章で、なければファイル名。
 pub fn title(path: &Path) -> String {
-    // 大きなファイルでも一覧がすぐ出るよう、先頭だけ読む。
+    let head = head(path);
+    let valid = std::str::from_utf8(&head).map_or_else(|e| e.valid_up_to(), str::len);
+    title_of(std::str::from_utf8(&head[..valid]).unwrap_or_default(), path)
+}
+
+/// ファイルの先頭。大きなファイルでも一覧がすぐ出るよう、題名のありそうなところだけ読む。
+pub(super) fn head(path: &Path) -> Vec<u8> {
     let mut head = Vec::new();
     if let Ok(file) = fs::File::open(path) {
         let _ = file.take(4096).read_to_end(&mut head);
     }
-    let valid = std::str::from_utf8(&head).map_or_else(|e| e.valid_up_to(), str::len);
-    title_of(std::str::from_utf8(&head[..valid]).unwrap_or_default(), path)
+    head
 }
 
 /// ファイルを読まずに出せる題名。
@@ -159,14 +164,22 @@ impl Recent {
     }
     /// `old` の名前が `new` に変わった。順は変えない。`new` がもうあれば、上にあるほうの行に残す。
     pub fn rename(&mut self, old: &Path, new: &Path) -> io::Result<()> {
-        if old == new || !self.entries.iter().any(|e| e == old) {
-            return Ok(());
+        self.rename_all(&[(old.to_owned(), new.to_owned())])
+    }
+    /// `(前, 今)` を順に当てはめる。書くのは、最後に 1 度だけ。
+    pub fn rename_all(&mut self, moves: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+        let mut has_changed = false;
+        for (old, new) in moves {
+            if old == new || !self.entries.contains(old) {
+                continue;
+            }
+            let is_either = |e: &PathBuf| e == old || e == new;
+            let top = self.entries.iter().position(is_either).unwrap_or(0);
+            self.entries.retain(|e| !is_either(e));
+            self.entries.insert(top, new.clone());
+            has_changed = true;
         }
-        let is_either = |e: &PathBuf| e == old || e == new;
-        let top = self.entries.iter().position(is_either).unwrap_or(0);
-        self.entries.retain(|e| !is_either(e));
-        self.entries.insert(top, new.to_owned());
-        self.write()
+        if has_changed { self.write() } else { Ok(()) }
     }
     /// 記録を書く役を渡す。この後、自分は覚えるだけで、ファイルには書かない。
     pub(crate) fn hand_over(&mut self) -> Recent {
@@ -216,11 +229,22 @@ impl Pins {
     }
     /// `old` の名前が `new` に変わった。
     pub fn rename(&mut self, old: &Path, new: &Path) -> io::Result<()> {
-        if old == new || !self.contains(old) {
+        self.rename_all(&[(old.to_owned(), new.to_owned())])
+    }
+    /// `(前, 今)` を順に当てはめる。書くのは、最後に 1 度だけ。
+    pub fn rename_all(&mut self, moves: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+        let mut has_changed = false;
+        for (old, new) in moves {
+            if old == new || !self.contains(old) {
+                continue;
+            }
+            self.entries.retain(|e| e != new);
+            self.entries.iter_mut().filter(|e| *e == old).for_each(|e| e.clone_from(new));
+            has_changed = true;
+        }
+        if !has_changed {
             return Ok(());
         }
-        self.entries.retain(|e| e != new);
-        self.entries.iter_mut().filter(|e| *e == old).for_each(|e| *e = new.to_owned());
         self.file.as_ref().map_or(Ok(()), |file| write_paths(file, &self.entries))
     }
     /// 記録を書く役を渡す。この後、自分は覚えるだけで、ファイルには書かない。

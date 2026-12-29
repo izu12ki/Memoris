@@ -6788,3 +6788,332 @@ fn settings_inside_the_notes_folder_stop_sync() {
     assert_eq!(ui.phase(), &Phase::Stopped(Stopped::SettingsInside));
     assert_eq!(cloud.road().requests, requests);
 }
+
+// ---- 今ある日時の名前を、まとめて題名に合わせる ----
+
+impl Ui {
+    /// 設定の窓を「一般」で開き、日時の名前のメモを探し終えるまで待つ。
+    fn open_dated(&mut self) {
+        self.rt.update(|s, tx| s.open_settings(tx));
+        self.finish_dated();
+    }
+    fn finish_dated(&mut self) {
+        wait_for("日時の名前", || {
+            self.poll();
+            !self.rt.state.is_looking_for_dated()
+        });
+    }
+    fn write_notes(&self, notes: &[(&str, &str)]) {
+        for (name, text) in notes {
+            let path = self.notes().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+}
+
+const DATED: [(&str, &str); 3] = [
+    ("2026-12-22 153045.md", "# 買い物\n卵"),
+    ("2026-12-23 100000.md", "# 買い物\n牛乳"),
+    ("sub/2026-12-24 100000.md", "# 旅行\n"),
+];
+
+#[test]
+fn dated_names_are_changed_only_after_confirming() {
+    let mut ui = Ui::named("2026-12-22 153045.md", "# 買い物\n卵");
+    ui.write_notes(&DATED);
+    ui.write_notes(&[("memo.md", "# 題")]);
+    let trip = ui.notes().join("sub/2026-12-24 100000.md");
+    ui.rt.update(|s, _| s.toggle_pin(&trip));
+    ui.rt.update(|s, tx| s.open_settings(tx));
+    ui.open_dated();
+    let before = ui.files_there();
+    let shown = settings_text(&mut ui);
+    assert!(shown.contains("日時のファイル名"), "{shown}");
+    assert!(shown.contains("題名に合わせて名前を変える（3 件）"), "{shown}");
+
+    tap(&mut ui, "rename-dated");
+    let shown = settings_text(&mut ui);
+    for text in [
+        "2026-12-22 153045.md",
+        "買い物.md",
+        "2026-12-23 100000.md",
+        "買い物 2.md",
+        "2026-12-24 100000.md",
+        "旅行.md",
+        "名前を変える",
+        "やめる",
+    ] {
+        assert!(shown.contains(text), "{text}: {shown}");
+    }
+    assert!(!shown.contains("memo.md"), "{shown}");
+    // やめ方は 3 つ。どれも何も変えず、窓も閉じない
+    let ways: [fn(&mut Ui); 3] = [
+        |ui| tap(ui, "rename-cancel"),
+        |ui| {
+            in_settings(ui, &mut |rt| {
+                rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+            });
+        },
+        |ui| {
+            tap(ui, "tab-editor");
+            tap(ui, "tab-general");
+        },
+    ];
+    for leave in ways {
+        assert!(has_in_settings(&mut ui, "rename-all"));
+        leave(&mut ui);
+        assert!(!has_in_settings(&mut ui, "rename-all"));
+        assert_eq!(ui.files_there(), before);
+        tap(&mut ui, "rename-dated");
+    }
+
+    tap(&mut ui, "rename-all");
+    ui.finish_dated();
+    assert_eq!(ui.files_there(), ["memo.md", "買い物 2.md", "買い物.md"]);
+    let texts = ["買い物.md", "買い物 2.md", "sub/旅行.md"].map(|name| ui.read(name));
+    assert_eq!(texts, DATED.map(|(_, text)| text));
+    assert_eq!(ui.open_file(), ui.notes().join("買い物.md"));
+    let trip = ui.notes().join("sub/旅行.md");
+    assert_eq!(ui.rt.state.pinned, [(trip.clone(), "旅行".to_owned())]);
+    let pins = fs::read_to_string(ui.dir.path().join("cfg/pinned.txt")).unwrap();
+    assert_eq!(pins, format!("{}\n", trip.display()));
+    assert!(!has_in_settings(&mut ui, "rename-dated") && !has_in_settings(&mut ui, "rename-all"));
+    assert!(!ui.dir.path().join("cfg/renames.txt").exists(), "同期していなければ覚えない");
+    assert_eq!(ui.rt.state.notice, None);
+
+    // 続けて書いても、前の名前のファイルはできず、題名にも付いていく
+    ui.typed("！");
+    ui.retitle("朝食");
+    ui.leave_title();
+    assert_eq!(ui.files_there(), ["memo.md", "朝食.md", "買い物 2.md"]);
+    assert_eq!(ui.read("朝食.md"), "# 朝食\n卵！");
+}
+
+#[test]
+fn renaming_many_notes_does_not_ask_about_missing_ones() {
+    let cloud = Cloud::new();
+    let dir = Ui::files("");
+    let notes = dir.path().join("notes");
+    fs::remove_file(notes.join("t.md")).unwrap();
+    for n in 10..22 {
+        fs::write(notes.join(format!("2026-12-{n} 100000.md")), format!("# メモ{n}\n")).unwrap();
+    }
+    Config::set_sync_url(&dir.path().join("cfg/config.toml"), Some(URL)).unwrap();
+    let mut ui = Ui::start_with(dir, &cloud);
+    ui.sync_now();
+    let live = || {
+        let mut paths: Vec<_> =
+            cloud.server.rows().into_iter().filter(|row| !row.deleted).map(|row| row.path).collect();
+        paths.sort();
+        paths
+    };
+    assert_eq!((live().len(), live()[0].as_str()), (12, "2026-12-10 100000.md"));
+
+    ui.open_dated();
+    tap(&mut ui, "rename-dated");
+    tap(&mut ui, "rename-all");
+    ui.finish_dated();
+    ui.finish_round();
+    ui.sync_now();
+    assert_eq!(ui.phase(), &Phase::Ready);
+    let want: Vec<_> = (10..22).map(|n| format!("メモ{n}.md")).collect();
+    assert_eq!((ui.names(), live()), (want.clone(), want));
+}
+
+/// 一覧を見ている間に変わったものは飛ばし、ある名前には重ねず、ほかは変える。
+#[test]
+fn a_list_that_got_old_overwrites_nothing() {
+    let mut ui = Ui::with("a");
+    ui.write_notes(&[
+        ("2026-12-20 100000.md", "# 題が変わる 2"),
+        ("2026-12-21 100000.md", "# 取られる"),
+        ("2026-12-22 100000.md", "# 消える"),
+        ("2026-12-23 100000.md", "# 残る"),
+    ]);
+    ui.open_dated();
+    tap(&mut ui, "rename-dated");
+    // 名前だけでは、番号を付けたものと見分けられない題名
+    ui.write_notes(&[("2026-12-20 100000.md", "# 題が変わる"), ("取られる.md", "ほかのメモ")]);
+    fs::remove_file(ui.notes().join("2026-12-22 100000.md")).unwrap();
+    tap(&mut ui, "rename-all");
+    ui.finish_dated();
+    let want = ["2026-12-20 100000.md", "2026-12-21 100000.md", "t.md", "取られる.md", "残る.md"];
+    assert_eq!(ui.files_there(), want);
+    assert_eq!((ui.read("取られる.md"), ui.rt.state.notice.is_none()), ("ほかのメモ".into(), true));
+    // 残ったものは、今の題名と空いている名前で、もう 1 度見せる
+    tap(&mut ui, "rename-dated");
+    let shown = settings_text(&mut ui);
+    assert!(shown.contains("取られる 2.md") && shown.contains("題が変わる.md"), "{shown}");
+}
+
+/// 変えられないメモがあっても、ほかは続け、設定の窓でも知らせる。
+#[cfg(unix)]
+#[test]
+fn one_note_that_cannot_be_renamed_does_not_stop_the_rest() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::connected("a", &cloud);
+    ui.write_notes(&[("a/2026-12-20 100000.md", "# 変わらない"), ("b/2026-12-21 100000.md", "# 変わる")]);
+    ui.open_dated();
+    tap(&mut ui, "rename-dated");
+    set_mode(&ui.notes().join("a"), 0o555);
+    let is_root = fs::write(ui.notes().join("a/x"), "").is_ok();
+    tap(&mut ui, "rename-all");
+    set_mode(&ui.notes().join("a"), 0o755);
+    if is_root {
+        return;
+    }
+    assert!(matches!(ui.rt.state.notice, Some(Notice::RenameFailed(_))), "{:?}", ui.rt.state.notice);
+    assert!(ui.notes().join("a/2026-12-20 100000.md").exists() && ui.notes().join("b/変わる.md").exists());
+    let renames = fs::read_to_string(ui.dir.path().join("cfg/renames.txt")).unwrap();
+    assert_eq!(renames, "b/2026-12-21 100000.md\tb/変わる.md\n", "変えたものだけを覚える");
+    let failed = "ファイルの名前を変えられません";
+    assert!(settings_text(&mut ui).contains(failed));
+
+    // うまくいけば、知らせも消える
+    ui.finish_dated();
+    tap(&mut ui, "rename-dated");
+    tap(&mut ui, "rename-all");
+    assert!(ui.notes().join("a/変わらない.md").exists());
+    assert_eq!(ui.rt.state.notice, None);
+}
+
+/// 開いているメモの書きかけと変換中の文字は、名前を変える前に保存する。題名を直していたら、その題名にする。
+#[test]
+fn unsaved_text_is_kept_when_names_change() {
+    for (title, want) in [("", "買い物.md"), ("献立", "献立.md")] {
+        let mut ui = Ui::named("2026-12-22 153045.md", "# 買い物\n卵");
+        ui.write_notes(&[("2026-12-23 100000.md", "# 旅行")]);
+        ui.open_dated();
+        tap(&mut ui, "rename-dated");
+        if title.is_empty() {
+            ui.typed("と牛乳");
+            ui.composing("ぱん");
+        } else {
+            ui.retitle(title);
+        }
+        ui.rt.update(|s, _| s.rename_dated());
+        ui.finish_dated();
+        assert_eq!(ui.files_there(), ["旅行.md", want], "{title}");
+        let text = if title.is_empty() { "# 買い物\n卵と牛乳ぱん" } else { "# 献立\n卵" };
+        assert_eq!((ui.read(want).as_str(), ui.text()), (text, text));
+        assert_eq!((ui.open_file(), &ui.rt.state.notice), (ui.notes().join(want).as_path(), &None));
+        ui.wait(1.0);
+        assert_eq!(ui.files_there(), ["旅行.md", want], "後の保存で、前の名前が戻らない");
+    }
+}
+
+/// 保存できない書きかけがあれば、そのメモの名前は変えない。
+#[test]
+fn a_note_that_cannot_be_saved_keeps_its_dated_name() {
+    let mut ui = Ui::named("2026-12-22 153045.md", "# 買い物\n卵");
+    ui.write_notes(&[("2026-12-23 100000.md", "# 旅行")]);
+    ui.open_dated();
+    tap(&mut ui, "rename-dated");
+    ui.typed("と牛乳");
+    // 外で変わって読めず、保存できない。題名のある先頭だけは読める
+    let mut outside = format!("# 買い物\n{}", "外".repeat(2000)).into_bytes();
+    outside.push(0xff);
+    fs::write(ui.open_file(), outside).unwrap();
+    ui.rt.update(|s, _| s.rename_dated());
+    ui.finish_dated();
+    let files = ui.files_there();
+    assert!(files.contains(&"2026-12-22 153045.md".into()) && files.contains(&"旅行.md".into()), "{files:?}");
+    assert!(ui.text().contains("卵と牛乳"));
+}
+
+/// リンクされたフォルダから開いていても、同じメモだと分かり、その後は題名にも付いていく。
+#[cfg(unix)]
+#[test]
+fn an_open_note_is_followed_however_its_path_is_spelled() {
+    let mut ui = Ui::with("a");
+    ui.write_notes(&[("2026-12-22 153045.md", "# 買い物\n卵")]);
+    let link = ui.dir.path().join("link");
+    std::os::unix::fs::symlink(ui.notes(), &link).unwrap();
+    ui.open(&link.join("2026-12-22 153045.md"));
+    ui.typed("と牛乳");
+    ui.open_dated();
+    tap(&mut ui, "rename-dated");
+    tap(&mut ui, "rename-all");
+    ui.finish_dated();
+    assert_eq!(ui.open_file(), ui.notes().join("買い物.md"));
+    ui.retitle("献立");
+    ui.leave_title();
+    assert_eq!(ui.files_there(), ["t.md", "献立.md"]);
+    assert_eq!((ui.read("献立.md").as_str(), &ui.rt.state.notice), ("# 献立\n卵と牛乳", &None));
+}
+
+/// まだファイルのない新しいメモは、使うつもりだった名前を取られたら、空いている名前にする。
+#[test]
+fn a_new_note_makes_way_for_a_renamed_one() {
+    let mut ui = Ui::named("2026-12-22 153045.md", "# 無題 1\n卵");
+    ui.write_notes(&[("2026-12-23 100000.md", "# 旅行")]);
+    ui.command('n');
+    let title = ui.text().to_owned();
+    assert_eq!(title, "# 無題 2");
+    ui.write_notes(&[("2026-12-24 100000.md", "# 無題 2\n前からある")]);
+    ui.open_dated();
+    tap(&mut ui, "rename-dated");
+    tap(&mut ui, "rename-all");
+    ui.finish_dated();
+    assert_eq!(ui.files_there(), ["旅行.md", "無題 1.md", "無題 2.md"]);
+    ui.key(Key::End);
+    ui.key(Key::Enter);
+    ui.typed("新しい");
+    ui.wait(1.0);
+    assert_eq!(ui.read("無題 2.md"), "# 無題 2\n前からある");
+    assert!(ui.open_file() != ui.notes().join("無題 2.md"));
+    assert!(fs::read_to_string(ui.open_file()).unwrap().contains("新しい"));
+}
+
+/// メモのフォルダを変えたら、前のフォルダの一覧は出さない。
+#[test]
+fn dated_names_follow_the_notes_folder() {
+    let mut ui = Ui::with("a");
+    ui.write_notes(&DATED);
+    let other = ui.dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("2026-12-25 100000.md"), "# 別").unwrap();
+    ui.open_dated();
+    tap(&mut ui, "rename-dated");
+    ui.rt.update(|s, _| s.use_folder(&other));
+    assert!(!has_in_settings(&mut ui, "rename-all"));
+    ui.finish_dated();
+    assert!(settings_text(&mut ui).contains("（1 件）"));
+}
+
+/// 長い一覧は、見えているあたりだけを作る。まとめて変えるのにかかる時間も出す。
+#[test]
+fn many_dated_notes_are_listed_and_renamed_at_once() {
+    const COUNT: usize = 2000;
+    let cloud = Cloud::new();
+    let mut ui = Ui::connected("a", &cloud);
+    let day = |n: usize| format!("2026-{:02}-{:02} {:06}.md", n / 200 + 1, n % 20 + 1, n % 200 / 20 * 5);
+    for n in 0..COUNT {
+        fs::write(ui.notes().join(day(n)), format!("# メモ {n:04}\n{}", "本文\n".repeat(50))).unwrap();
+    }
+    for n in 0..20 {
+        let path = ui.notes().join(day(n * 100));
+        ui.rt.update(|s, _| s.toggle_pin(&path));
+    }
+    let start = Instant::now();
+    ui.open_dated();
+    let looked = start.elapsed();
+    tap(&mut ui, "rename-dated");
+    let mut built = 0;
+    in_settings(&mut ui, &mut |rt| {
+        let is_row = |key: &str| key.starts_with("dated-row-");
+        built = rt.elements().iter().filter(|e| e.key.as_deref().is_some_and(is_row)).count();
+    });
+    assert!((1..80).contains(&built), "{built}");
+    let start = Instant::now();
+    ui.rt.update(|s, _| s.rename_dated());
+    let renamed = start.elapsed();
+    println!("{COUNT} 件: 探す {looked:?}、名前を変える {renamed:?}");
+    ui.finish_dated();
+    assert_eq!(ui.names().len(), COUNT + 1);
+    assert!(ui.names().iter().all(|name| !name.starts_with("2026")));
+    assert!(ui.rt.state.pinned.iter().all(|(path, _)| path.is_file()) && ui.rt.state.pinned.len() == 20);
+    let renames = fs::read_to_string(ui.dir.path().join("cfg/renames.txt")).unwrap();
+    assert_eq!(renames.lines().count(), COUNT);
+}

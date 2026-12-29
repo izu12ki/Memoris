@@ -1,5 +1,7 @@
 //! 題名からファイル名を作る決まり。
 use super::document::fit_name;
+use super::notes::head;
+use super::search::notes_in;
 use crate::markdown;
 use jiff::civil::DateTime;
 use std::collections::HashMap;
@@ -76,18 +78,59 @@ pub fn is_dated(stem: &str) -> bool {
 /// 空いているパス。`now` は今のファイルで、重なりに数えない。
 pub fn path_for(folder: &Path, title: &str, now: Option<&Path>) -> io::Result<Option<PathBuf>> {
     let Some(stem) = stem_for(title) else { return Ok(None) };
-    let listing = Listing::read(folder, now)?;
-    let mut name = fit_name(&stem, ".md");
-    let mut n = 2;
-    while !listing.is_free(&name)? {
-        name = fit_name(&stem, &format!(" {n}.md"));
-        n += 1;
+    Ok(Some(folder.join(Listing::read(folder, now)?.free_name(&stem)?)))
+}
+
+/// 日時の名前を題名に合わせて変えられるメモ。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DatedNote {
+    pub path: PathBuf,
+    /// 名前を決めたときの題名。
+    pub title: String,
+    /// 変えた後のパス。
+    pub to: PathBuf,
+}
+
+/// フォルダの中の、日時の名前で、空でない題名のあるメモ。今のパスの順に返す。
+pub fn dated_notes(folder: &Path) -> Vec<DatedNote> {
+    let mut paths = notes_in(folder);
+    paths.sort_unstable();
+    // フォルダごとに 1 度だけ読み、決めた名前を足していく。読めないフォルダは None。
+    let mut listings: HashMap<&Path, Option<Listing>> = HashMap::new();
+    let mut found = vec![];
+    for path in &paths {
+        let Some((stem, folder)) = dated_stem(path).zip(path.parent()) else { continue };
+        let Some(title) = title_on_disk(path).filter(|title| !is_named_after(stem, title)) else { continue };
+        let listing = listings.entry(folder).or_insert_with(|| Listing::read(folder, None).ok());
+        let (Some(listing), Some(base)) = (listing, stem_for(&title)) else { continue };
+        let Ok(name) = listing.free_name(&base) else { continue };
+        listing.take(&name);
+        found.push(DatedNote { path: path.clone(), title, to: folder.join(name) });
     }
-    Ok(Some(folder.join(name)))
+    found
+}
+
+/// Memoris が付けた日時の名前なら、拡張子を除いた名前。
+fn dated_stem(path: &Path) -> Option<&str> {
+    let stem = path.file_stem()?.to_str()?;
+    (path.extension()? == "md" && is_dated(stem)).then_some(stem)
+}
+
+/// ファイルの先頭にある、空でない題名。UTF-8 でなければ、開けないので None。
+pub(crate) fn title_on_disk(path: &Path) -> Option<String> {
+    let head = head(path);
+    let text = match std::str::from_utf8(&head) {
+        Ok(text) => text,
+        // 先頭だけを読んだので、最後の文字が途中で切れている
+        Err(e) if e.error_len().is_none() => std::str::from_utf8(&head[..e.valid_up_to()]).ok()?,
+        Err(_) => return None,
+    };
+    let title = &text[heading(text)?.title];
+    (!title.is_empty()).then(|| title.to_owned())
 }
 
 /// フォルダの中の名前。新しい名前が空いているかを確かめる。
-pub(super) struct Listing<'a> {
+pub(crate) struct Listing<'a> {
     folder: &'a Path,
     /// `name_key` ごとの、実際の名前。
     listed: HashMap<String, Vec<OsString>>,
@@ -96,7 +139,7 @@ pub(super) struct Listing<'a> {
 }
 
 impl<'a> Listing<'a> {
-    pub(super) fn read(folder: &'a Path, now: Option<&Path>) -> io::Result<Listing<'a>> {
+    pub(crate) fn read(folder: &'a Path, now: Option<&Path>) -> io::Result<Listing<'a>> {
         let mut listed: HashMap<String, Vec<OsString>> = HashMap::new();
         for entry in fs::read_dir(folder)? {
             let name = entry?.file_name();
@@ -109,7 +152,23 @@ impl<'a> Listing<'a> {
         Ok(Listing { folder, listed, here })
     }
 
-    pub(super) fn is_free(&self, name: &str) -> io::Result<bool> {
+    /// `stem.md` か、それに番号を付けた、空いている名前。
+    fn free_name(&self, stem: &str) -> io::Result<String> {
+        let mut name = fit_name(stem, ".md");
+        let mut n = 2;
+        while !self.is_free(&name)? {
+            name = fit_name(stem, &format!(" {n}.md"));
+            n += 1;
+        }
+        Ok(name)
+    }
+
+    /// `name` を、もう使った名前にする。
+    pub(crate) fn take(&mut self, name: &str) {
+        self.listed.entry(name_key(name)).or_default().push(name.into());
+    }
+
+    pub(crate) fn is_free(&self, name: &str) -> io::Result<bool> {
         for other in self.listed.get(&name_key(name)).into_iter().flatten() {
             if self.here.is_none() || file_id(&self.folder.join(other))? != self.here {
                 return Ok(false);
@@ -327,5 +386,79 @@ mod tests {
         let stem = first.file_stem().unwrap().to_str().unwrap();
         assert!(is_named_after(stem, &title));
         assert!(is_named_after(second.file_stem().unwrap().to_str().unwrap(), &title));
+    }
+
+    /// `(今の名前, 題名, 新しい名前)` を、`folder` の中の書き方で返す。
+    fn dated_in(folder: &Path) -> Vec<(String, String, String)> {
+        let inside = |path: &Path| {
+            let parts: Vec<_> =
+                path.strip_prefix(folder).unwrap().iter().map(|part| part.to_str().unwrap()).collect();
+            parts.join("/")
+        };
+        dated_notes(folder).iter().map(|n| (inside(&n.path), n.title.clone(), inside(&n.to))).collect()
+    }
+
+    fn write_all(folder: &Path, notes: &[(&str, &str)]) {
+        for (name, text) in notes {
+            let path = folder.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    }
+
+    #[test]
+    fn dated_notes_are_paired_with_their_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        write_all(
+            dir.path(),
+            &[
+                ("2026-12-22 153045.md", "# 買い物\n卵"),
+                ("2026-12-23 100000.md", "# 買い物\n"),
+                ("sub/2026-12-24 100000-2.md", "---\ntags: a\n---\n# 旅行"),
+                ("2026-12-25 100000.md", "題名のない文"),
+                ("2026-12-26 100000.md", "# \n本文"),
+                ("daily/2026-12-22.md", "# 2026-12-22\n"),
+                ("memo.md", "# 題"),
+                (".trash/2026-12-27 100000.md", "# 隠しフォルダ"),
+                ("2026-12-28 100000.txt", "# メモではない"),
+                // 題名も日時なら、もう合っている
+                ("2026-12-29 100000.md", "# 2026-12-29 100000"),
+            ],
+        );
+        let want = [
+            ("2026-12-22 153045.md", "買い物", "買い物.md"),
+            ("2026-12-23 100000.md", "買い物", "買い物 2.md"),
+            ("sub/2026-12-24 100000-2.md", "旅行", "sub/旅行.md"),
+        ];
+        assert_eq!(dated_in(dir.path()), want.map(|(a, b, c)| (a.into(), b.into(), c.into())));
+    }
+
+    /// フォルダにある名前にも、一覧の中の、書き方だけが違う名前にも重ねない。
+    #[test]
+    fn dated_notes_avoid_names_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        write_all(
+            dir.path(),
+            &[
+                ("2026-12-22 100000.md", "# Note"),
+                ("2026-12-23 100000.md", "# note"),
+                ("2026-12-24 100000.md", "# a/b"),
+                ("a-b.md", "前からある"),
+                // 前の名前が空くのは、変えた後
+                ("2026-12-25 100000.md", "# 2026-12-22 100000"),
+            ],
+        );
+        let names: Vec<_> = dated_in(dir.path()).into_iter().map(|(.., to)| to).collect();
+        assert_eq!(names, ["Note.md", "note 2.md", "a-b 2.md", "2026-12-22 100000 2.md"]);
+    }
+
+    /// 開けない文字コードのファイルは、題名の途中までを名前にしない。長い文章は、先頭だけで分かる。
+    #[test]
+    fn dated_titles_are_read_from_the_head() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("2026-12-22 100000.md"), b"# memo \x93\xfa\x96{\n").unwrap();
+        fs::write(dir.path().join("2026-12-23 100000.md"), format!("# 題\n{}", "あ".repeat(3000))).unwrap();
+        let want = ("2026-12-23 100000.md".into(), "題".into(), "題.md".into());
+        assert_eq!(dated_in(dir.path()), [want]);
     }
 }

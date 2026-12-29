@@ -21,6 +21,12 @@ pub(super) struct Naming {
     failed: bool,
 }
 
+impl Naming {
+    pub(super) fn has_failed(&self) -> bool {
+        self.failed
+    }
+}
+
 impl State {
     /// 開いたか読み直したメモの名前が、題名に付いていくかを決める。
     pub(super) fn watch_name(&mut self) {
@@ -245,17 +251,23 @@ impl State {
 
     /// `old` の名前が `new` に変わった。開いていないメモも含めて、一覧と戻る・進むのパスを替える。
     pub(super) fn follow_path(&mut self, old: &Path, new: &Path) {
-        if old == new {
-            return;
-        }
+        self.follow_paths(&[(old.to_owned(), new.to_owned())]);
+    }
+
+    /// `(前, 今)` の順に、`follow_path` と同じことをする。記録は 1 度だけ書く。
+    pub(super) fn follow_paths(&mut self, moves: &[(PathBuf, PathBuf)]) {
         // 覚えられなくても、編集は続けられる。
-        let _ = self.recent.rename(old, new);
-        let _ = self.pins.rename(old, new);
+        let _ = self.recent.rename_all(moves);
+        let _ = self.pins.rename_all(moves);
         let trail = self.trail.0.iter_mut().chain(&mut self.trail.1);
         let hits = self.find.found.iter_mut().flat_map(|found| &mut found.hits).map(|hit| &mut hit.path);
         let listed = self.titles.iter_mut().chain(&mut self.pinned).map(|(path, _)| path);
-        for path in trail.chain(hits).chain(listed).filter(|path| *path == old) {
-            new.clone_into(path);
+        for path in trail.chain(hits).chain(listed) {
+            for (old, new) in moves {
+                if path == old {
+                    path.clone_from(new);
+                }
+            }
         }
     }
 }
