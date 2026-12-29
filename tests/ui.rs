@@ -7058,7 +7058,7 @@ fn dated_names_are_changed_only_after_confirming() {
     let texts = ["買い物.md", "買い物 2.md", "sub/旅行.md"].map(|name| ui.read(name));
     assert_eq!(texts, DATED.map(|(_, text)| text));
     assert_eq!(ui.open_file(), ui.notes().join("買い物.md"));
-    let trip = ui.notes().join("sub/旅行.md");
+    let trip = ui.notes().join("sub").join("旅行.md");
     assert_eq!(ui.rt.state.pinned, [(trip.clone(), "旅行".to_owned())]);
     let pins = fs::read_to_string(ui.dir.path().join("cfg/pinned.txt")).unwrap();
     assert_eq!(pins, format!("{}\n", trip.display()));
