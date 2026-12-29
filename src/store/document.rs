@@ -6,7 +6,7 @@ use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// ファイルが前に見たときのままかを確かめてから、書き終えるまで持つ。
 /// 同期は別のスレッドで同じファイルを置き換えるので、間に入ると、どちらかの内容が消える。
@@ -322,6 +322,15 @@ impl<'a> Replacement<'a> {
             Err(e) => return Err(e),
         };
         Ok(Replacement { target, bytes, beside })
+    }
+
+    /// 更新日時を、置き換える前に付けておく。付けられないときと直接書くときは、書いた時刻のままになる。
+    pub(crate) fn dated(self, time: SystemTime) -> Self {
+        if let Some(beside) = &self.beside {
+            let file = fs::File::options().write(true).open(&beside.0);
+            let _ = file.and_then(|file| file.set_modified(time));
+        }
+        self
     }
 
     /// `target` をこの中身にする。直接書いたなら、ディスクに届くまで待つためのファイルを返す。

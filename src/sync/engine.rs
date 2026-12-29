@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// サーバーが先に変わっていたときに、調べるところからやり直す回数。
 const ATTEMPTS: usize = 3;
@@ -894,7 +894,7 @@ impl<T: Transport> Round<'_, T> {
         let mut copy = None;
         let written = match &local {
             Some(local) => self.write_over(local, file, body, &mut copy),
-            None => self.write_new_file(&file.row.path, body),
+            None => self.write_new_file(&file.row, body),
         };
         match written {
             Ok(Some(path)) => {
@@ -921,7 +921,7 @@ impl<T: Transport> Round<'_, T> {
             self.work_left = true;
             return Ok(None);
         };
-        let new = Replacement::prepare(&seen.target, body)?;
+        let new = Replacement::prepare(&seen.target, body)?.dated(modified(&file.row));
         if file.keeps_both {
             let (kept, path) = self.copy_path(local);
             write_durably(&kept, &seen.body)?;
@@ -1010,7 +1010,8 @@ impl<T: Transport> Round<'_, T> {
     }
 
     /// 調べたときになかったファイルを作る。その後にできていたら、書かずに None。
-    fn write_new_file(&mut self, path: &str, body: &[u8]) -> Result<Option<String>, Failed> {
+    fn write_new_file(&mut self, row: &Row, body: &[u8]) -> Result<Option<String>, Failed> {
+        let path = &row.path;
         // 大文字と小文字を区別するディスクでは、違う書き方の名前があることもある
         match self.there.get(&key(path)) {
             Some(true) => return Err(ErrorKind::IsADirectory.into()),
@@ -1026,7 +1027,7 @@ impl<T: Transport> Round<'_, T> {
         if !self.is_free(&folder, name)? {
             return Ok(None);
         }
-        let new = Replacement::prepare(&file, body)?;
+        let new = Replacement::prepare(&file, body)?.dated(modified(row));
         between();
         let writing = writing_after_others();
         self.check_root().map_err(Failed::All)?;
@@ -1334,7 +1335,13 @@ impl<T: Transport> Round<'_, T> {
                 let hash = hash(&body);
                 let before = self.doubt(&file.key).sent.insert(hash.clone(), Sending::now(file.base));
                 sent.push((file, hash.clone(), before));
-                uploads.push(Upload { path: path.clone(), base: file.base, hash, modified: None, body });
+                uploads.push(Upload {
+                    path: path.clone(),
+                    base: file.base,
+                    hash,
+                    modified: modified_now(&file.local),
+                    body,
+                });
             }
             self.save()?;
             let mut answers = Answers::default();
@@ -1473,6 +1480,22 @@ fn stamp_now(local: &Local) -> Option<Stamp> {
     fs::metadata(&local.file).ok().map(|meta| Stamp::new(&meta))
 }
 
+/// 送るファイルの更新日時。読めないか、1970 年より前なら None。
+fn modified_now(local: &Local) -> Option<u64> {
+    let time = fs::metadata(&local.file).ok()?.modified().ok()?;
+    time.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_millis().try_into().ok()
+}
+
+/// 受け取ったファイルに付ける更新日時。ないか、未来なら、今。
+/// 書いたばかりなのに古い日時になるが、変わったことは見落とさない。記録の `stamp` は、書いた後は None なので、
+/// 次に必ず中身を読む。読んだ後の `stamp` は、更新日時が 3 秒より前のときだけ使い、その後に人が書けば、
+/// 日時はそのときのものに変わる。日時を戻す道具で変えても、Unix では ctime とファイルの番号で分かる。
+fn modified(row: &Row) -> SystemTime {
+    let now = SystemTime::now();
+    let time = row.modified.and_then(|time| SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(time)));
+    time.filter(|time| *time <= now).unwrap_or(now)
+}
+
 /// 先頭から、一度に送り受けする数。大きい 1 件は、それだけにする。
 fn group_len(sizes: impl Iterator<Item = u64>) -> usize {
     let mut total = 0;
@@ -1511,7 +1534,6 @@ mod tests {
     use std::io::Write as _;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
-    use std::time::{Duration, SystemTime};
     use tempfile::TempDir;
 
     const NOW: DateTime = DateTime::constant(2026, 12, 28, 15, 30, 45, 0);
@@ -4121,6 +4143,151 @@ mod tests {
         assert_eq!(len(&[GROUP_BYTES + 1, 1]), 1);
         assert_eq!(len(&[GROUP_BYTES - 1, 1, 1]), 2);
         assert_eq!(len(&[0; 1000]), GROUP_FILES);
+    }
+
+    /// 1970 年からの秒。
+    fn at_second(seconds: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
+    impl Device {
+        fn write_at(&self, path: &str, text: &str, time: SystemTime) {
+            self.write(path, text);
+            self.set_time(path, time);
+        }
+
+        fn set_time(&self, path: &str, time: SystemTime) {
+            fs::File::options().write(true).open(self.at(path)).unwrap().set_modified(time).unwrap();
+        }
+
+        fn time(&self, path: &str) -> SystemTime {
+            fs::metadata(self.at(path)).unwrap().modified().unwrap()
+        }
+
+        /// 一覧に並ぶ順のパス。
+        fn listed(&self) -> Vec<String> {
+            let notes = crate::store::list_notes(&self.places.folder).into_iter();
+            let shown = |path: PathBuf| path.strip_prefix(&self.places.folder).unwrap().to_owned();
+            notes.map(|(path, _)| shown(path).to_str().unwrap().to_owned()).collect()
+        }
+    }
+
+    #[test]
+    fn a_downloaded_file_keeps_its_time_of_change() {
+        let (server, a, b) = (FakeServer::default(), Device::new(), Device::new());
+        // ミリ秒までを送る
+        let times = [3_000, 1_000, 2_000].map(|n| at_second(1_600_000_000 + n) + Duration::from_millis(123));
+        for (path, time) in ["b.md", "daily/a.md", "c.png"].into_iter().zip(times) {
+            a.write_at(path, path, time);
+        }
+        a.write_at("d.md", "d", at_second(1_600_002_500));
+        a.sync_all(&server);
+        b.sync_all(&server);
+        assert_eq!(["b.md", "daily/a.md", "c.png"].map(|path| b.time(path)), times);
+        assert_eq!(b.listed(), ["b.md", "d.md", "daily/a.md"]);
+
+        // ある物を書き換えるときも、控えを残すときも
+        a.write_at("daily/a.md", "edited", at_second(1_600_009_000));
+        a.write_at("d.md", "from a", at_second(1_600_008_000));
+        b.write("d.md", "from b");
+        a.sync_all(&server);
+        assert_eq!(b.sync_all(&server).conflicts.len(), 1);
+        assert_eq!(
+            (b.time("daily/a.md"), b.time("d.md")),
+            (at_second(1_600_009_000), at_second(1_600_008_000))
+        );
+        // 日時が変わっただけでは、送らない
+        let seq = last_seq(&server);
+        b.sync_all(&server);
+        assert_eq!(last_seq(&server), seq);
+    }
+
+    /// 日時がないか、未来なら、書いた時刻のままにする。
+    #[test]
+    fn a_strange_time_of_change_becomes_now() {
+        let server = FakeServer::default();
+        let now = SystemTime::now();
+        let tomorrow = (now + Duration::from_secs(86_400)).duration_since(SystemTime::UNIX_EPOCH).unwrap();
+        for (path, modified) in [
+            ("old.md", 1_600_000_000_000),
+            ("future.md", tomorrow.as_millis() as u64),
+            ("far.md", (1 << 53) - 1),
+        ] {
+            let (hash, body) = (hash(path.as_bytes()), path.into());
+            let upload = Upload { path: path.into(), base: 0, hash, modified: Some(modified), body };
+            Remote::new(server.clone()).put(vec![upload]).remove(0).unwrap();
+        }
+        let is_now = |device: &Device, path: &str| {
+            let time = device.time(path);
+            time > now - Duration::from_secs(5) && time <= SystemTime::now()
+        };
+        let device = Device::new();
+        device.sync_all(&server);
+        assert_eq!(["old.md", "future.md", "far.md"].map(|path| is_now(&device, path)), [false, true, true]);
+        // サーバーの行に、日時がないとき
+        let device = Device::new();
+        let edit = |text: String| text.replace("\"modified\"", "\"other\"");
+        assert_eq!(device.run(Edited { server, edit }, None).stopped, None);
+        assert_eq!(["old.md", "future.md", "far.md"].map(|path| is_now(&device, path)), [true, true, true]);
+    }
+
+    /// 1970 年より前の日時は送らず、サーバーが受け取った時刻になる。
+    #[test]
+    fn a_time_before_1970_is_not_sent() {
+        let device = Device::new();
+        device.write_at("a.md", "a", SystemTime::UNIX_EPOCH - Duration::from_secs(1_000));
+        let server = FakeServer::default();
+        device.sync_all(&server);
+        assert!(server.rows()[0].modified.unwrap() > 1_767_225_600_000);
+    }
+
+    /// 受け取ったファイルは、書いたばかりでも古い日時を持つ。それでも、その後の変更を見落とさない。
+    #[test]
+    fn a_change_to_a_file_with_an_old_time_is_seen() {
+        let old = at_second(1_600_000_000);
+        let (server, a, b) = (FakeServer::default(), Device::new(), Device::new());
+        a.write_at("a.md", "one", old);
+        a.sync_all(&server);
+        b.sync_all(&server);
+        assert_eq!(b.time("a.md"), old);
+        // すぐに、同じ長さの文章に変える。ほかの端末の、同じ日時で同じ長さのものも受け取る
+        for (from, to, text) in [(&b, &a, "two"), (&a, &b, "six"), (&b, &a, "ten")] {
+            from.write("a.md", text);
+            from.sync_all(&server);
+            assert_eq!(server.body("a.md"), Some(text.into()));
+            to.sync_all(&server);
+            assert_eq!(to.read("a.md").as_deref(), Some(text));
+        }
+        // 日時を元に戻す道具で変えても、分かる。Windows には、中身のほかに変わったことを知る方法がない
+        #[cfg(unix)]
+        for text in ["red", "sun"] {
+            a.write_at("a.md", text, old);
+            a.sync_all(&server);
+            b.sync_all(&server);
+            assert_eq!((server.body("a.md"), b.read("a.md").as_deref()), (Some(text.into()), Some(text)));
+            assert_eq!(b.time("a.md"), old);
+            b.sync_all(&server);
+        }
+    }
+
+    /// 答えの中身を書き換えるサーバー。
+    struct Edited<F> {
+        server: FakeServer,
+        edit: F,
+    }
+
+    impl<F: Fn(String) -> String + Send> Transport for Edited<F> {
+        fn send(&self, requests: &[Request]) -> Vec<Result<Response, Offline>> {
+            let edit = |request: &Request, reply: Response| match request.target.starts_with("/v1/changes") {
+                true => {
+                    let body = (self.edit)(String::from_utf8(reply.body).unwrap()).into_bytes();
+                    Response { body, ..reply }
+                }
+                false => reply,
+            };
+            let answers = self.server.send(requests).into_iter().zip(requests);
+            answers.map(|(answer, request)| answer.map(|reply| edit(request, reply))).collect()
+        }
     }
 
     /// 種から決まる、でたらめな数。
