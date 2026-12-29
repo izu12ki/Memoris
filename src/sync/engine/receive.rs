@@ -230,9 +230,12 @@ impl<T: Transport> Round<'_, T> {
             Ok(Some(path)) => {
                 self.report.written.push(self.places.folder.join(&path));
                 self.remember(&file.key, path, &file.row, None);
+                if let Some(local) = self.scan.files.get_mut(&file.key).filter(|_| copy.is_none()) {
+                    local.hash.clone_from(&file.row.hash);
+                }
                 // 前の名前が、ほかの端末の変更で戻った
-                if let Some(to) = self.moves.get(&file.key) {
-                    self.reused.insert(file.key.clone(), (to.to_owned(), file.row.hash.clone()));
+                if self.moves.get(&file.key).is_some() {
+                    self.reused.insert(file.key.clone(), file.row.hash.clone());
                 }
             }
             Ok(None) => self.undoubt(&file.key, |doubt| doubt.change = None),

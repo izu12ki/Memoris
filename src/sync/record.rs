@@ -43,6 +43,17 @@ pub struct Record {
     pub unknown: BTreeMap<String, Unknown>,
     /// 済んだか分からないこと。鍵は、パスの `key`。済んだと分かれば消す。
     pub doubts: BTreeMap<String, Doubt>,
+    /// 移した前の名前に送った印。鍵は、前の名前の `key`。前の版の記録にはない。
+    pub marks: BTreeMap<String, Mark>,
+}
+
+/// 1 つの名前に送った、移した印（`moved_text`）。印の `hash` だけでは、終わった後に、印だと分からない。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Mark {
+    /// 印で置き換えた文章の `hash`。送り直すときに、同じ印を作る。
+    pub replaced: String,
+    /// 送ったか、送ろうとした印の `hash`。
+    pub sent: BTreeSet<String>,
 }
 
 /// 1 つのファイルの、始めたが、済んだか分からないこと。始める前に保存する。
@@ -138,7 +149,16 @@ impl Record {
             waiting: Vec::new(),
             unknown: BTreeMap::new(),
             doubts: BTreeMap::new(),
+            marks: BTreeMap::new(),
         }
+    }
+
+    /// 印を付けた名前が、別の文章になったか、なくなったもの。
+    pub fn drop_old_marks(&mut self) {
+        let files = &self.files;
+        self.marks.retain(|key, mark| {
+            files.get(key).is_some_and(|entry| entry.hash == mark.replaced || mark.sent.contains(&entry.hash))
+        });
     }
 
     /// 読めないか、壊れているか、知らない版なら None。サーバーとフォルダが今のものかは、呼ぶ側で確かめる。
@@ -176,6 +196,7 @@ impl Record {
             waiting,
             unknown,
             doubts: read_doubts(value.get("doubts")?)?,
+            marks: value.get("marks").map_or(Some(BTreeMap::new()), read_marks)?,
         })
     }
 
@@ -209,6 +230,7 @@ impl Record {
             "waiting": (Value::Array(self.waiting.iter().map(row).collect())),
             "unknown": (Value::Array(self.unknown.values().map(|row| row.value.clone()).collect())),
             "doubts": (Value::Array(self.doubts.iter().map(write_doubt).collect())),
+            "marks": (Value::Array(self.marks.iter().map(write_mark).collect())),
         });
         fs::create_dir_all(file.parent().unwrap_or(Path::new("")))?;
         replace_own(file, value.to_string().as_bytes())
@@ -273,6 +295,24 @@ fn write_doubt((key, doubt): (&String, &Doubt)) -> Value {
         "edited": (doubt.is_edited),
         "change": change,
     })
+}
+
+fn write_mark((key, mark): (&String, &Mark)) -> Value {
+    json!({
+        "key": (key.as_str()),
+        "replaced": (mark.replaced.as_str()),
+        "sent": (Value::Array(mark.sent.iter().map(|hash| json!(hash.as_str())).collect())),
+    })
+}
+
+fn read_marks(value: &Value) -> Option<BTreeMap<String, Mark>> {
+    let hash = |value: &Value| value.as_str().filter(|hash| is_hash(hash)).map(str::to_owned);
+    let mark = |value: &Value| {
+        let sent = value.get("sent")?.as_array()?.iter().map(hash).collect::<Option<_>>()?;
+        let mark = Mark { replaced: hash(value.get("replaced")?)?, sent };
+        Some((value.get("key")?.as_str()?.to_owned(), mark))
+    };
+    value.as_array()?.iter().map(mark).collect()
 }
 
 fn write_sending(hash: Option<&String>, sending: &Sending) -> Value {
@@ -405,6 +445,7 @@ mod tests {
             waiting: vec![row("C:a.md", false), row("img/が.webp", true)],
             unknown: [("b.txt".into(), unknown("B.txt", "text"))].into(),
             doubts: doubts().into_iter().map(|(key, doubt)| (key.into(), doubt)).collect(),
+            marks: [("old.md".into(), Mark { replaced: HASH.into(), sent: ["e".repeat(64)].into() })].into(),
         }
     }
 

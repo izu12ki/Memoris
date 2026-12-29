@@ -557,3 +557,137 @@ fn a_mark_does_not_count_as_an_arrived_note() {
     let files: Vec<_> = files.iter().map(|(path, text)| (&**path, &**text)).collect();
     settled(&server, [&a, &b], &files);
 }
+
+/// 移した先の名前に、サーバーでは別のメモの文章がある間は、前の名前を消さない。
+#[test]
+fn an_old_name_waits_while_another_text_has_the_new_one() {
+    const LONG: &str = "AAAA とても長くなった文章。空きがなければ入らない";
+    for was_retitled in [true, false] {
+        let (server, a, b) = pair(&[("a.md", "AAAA"), ("b.md", "BBBB"), ("other.md", "other")]);
+        if was_retitled {
+            a.retitle("b.md", "c.md", "BBBB!");
+        } else {
+            a.delete("b.md");
+        }
+        a.retitle("a.md", "b.md", LONG);
+        server.leave_room(Some(10));
+        for _ in 0..2 {
+            let report = a.sync(&server);
+            b.sync_all(&server);
+            assert_eq!(server.body("a.md"), Some("AAAA".into()), "{was_retitled}");
+            assert_eq!((report.stopped, report.work_left), (Some(Stopped::Full), true));
+            assert_eq!(b.read("a.md"), Some("AAAA".into()));
+        }
+        server.leave_room(None);
+        let mut files = vec![("b.md", LONG), ("other.md", "other")];
+        files.extend(was_retitled.then_some(("c.md", "BBBB!")));
+        settled(&server, [&a, &b], &files);
+    }
+}
+
+/// 題名と中身を入れ替えた 2 つのメモが、互いを待ち続けない。
+#[test]
+fn swapped_titles_do_not_wait_for_each_other() {
+    let (server, a, b) = pair(&[("a.md", "AAAA"), ("b.md", "BBBB")]);
+    a.retitle("a.md", "x.md", "AAAA1");
+    a.retitle("b.md", "a.md", "BBBB1");
+    a.retitle("x.md", "b.md", "AAAA2");
+    settled(&server, [&a, &b], &[("a.md", "BBBB1"), ("b.md", "AAAA2")]);
+}
+
+/// 空いた `OLD` に別のメモを書いて送った後、終えられなかった回があっても、そのメモを初めのメモの行き先へ導かない。
+#[test]
+fn a_reused_name_is_right_after_an_unfinished_round() {
+    // 印で切れるか、2 つ目のメモの答えが届かないか、記録を保存する前に終わるか
+    for (path, how) in [("x.md", Cut::Never), (OLD, Cut::AnswerLost)] {
+        for kill in [false, true] {
+            let (server, a, b) = pair(&[(OLD, FIRST), ("x.md", "x"), ("other.md", "other")]);
+            a.retitle(OLD, NEW, TEXT);
+            a.write(OLD, "2 つ目");
+            a.retitle("x.md", "y.md", "y");
+            cut(&server, &a, Method::Put, path, how, kill);
+            let case = format!("{path} {how:?} {kill}");
+            assert_eq!(server.body(OLD), Some("2 つ目".into()), "{case}");
+            b.sync_all(&server);
+            a.retitle(OLD, "会議.md", "2 つ目 会議");
+            a.sync_all(&server);
+            let renamed = b.sync_watching(&server);
+            assert!(!renamed.contains(&(b.at(OLD), b.at(NEW))), "{case} {renamed:?}");
+            if path != OLD {
+                assert!(renamed.contains(&(b.at(OLD), b.at("会議.md"))), "{case} {renamed:?}");
+            }
+            let files = [(NEW, TEXT), ("会議.md", "2 つ目 会議"), ("y.md", "y"), ("other.md", "other")];
+            settled(&server, [&a, &b], &files);
+        }
+    }
+}
+
+/// 使い直した名前のメモを送る間に、初めのメモの題名がもう 1 度変わり、行の行き先が変わっても、同じ。
+#[test]
+fn a_reused_name_is_right_after_the_first_note_is_retitled_again() {
+    let list = "買い物リスト.md";
+    let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+    a.retitle(OLD, NEW, TEXT);
+    a.write(OLD, "2 つ目");
+    let (folder, moves) = (a.places.folder.clone(), a.places.moves.clone());
+    let act = move || {
+        fs::rename(folder.join(NEW), folder.join(list)).unwrap();
+        Moves::add(&moves, &[(key(NEW), key(list))]).unwrap();
+    };
+    // 要求の中の名前は、英数字のところだけがそのまま
+    a.run(just_before(&server, Method::Put, "%201.md", act), None);
+    assert_eq!(a.read(list), Some(TEXT.into()));
+    b.sync_all(&server);
+    assert_eq!(b.read(OLD), Some("2 つ目".into()));
+    a.retitle(OLD, "会議.md", "2 つ目 会議");
+    a.sync_all(&server);
+    let mut renamed = b.sync_watching(&server);
+    renamed.sort();
+    let mut expected = [(b.at(OLD), b.at("会議.md")), (b.at(NEW), b.at(list))];
+    expected.sort();
+    assert_eq!(renamed, expected);
+    settled(&server, [&a, &b], &[(list, TEXT), ("会議.md", "2 つ目 会議"), ("other.md", "other")]);
+}
+
+/// `OLD` を 2 つのメモが順に使う間、受け取っていなかった端末は、初めのメモを 2 つ目の行き先へ導かない。
+#[test]
+fn a_reused_untitled_name_is_not_followed_to_another_note() {
+    // 2 つ目の印がまだ消えていなくても、同じ
+    for is_finished in [true, false] {
+        let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+        a.retitle(OLD, NEW, TEXT);
+        a.sync_all(&server);
+        a.write(OLD, "2 つ目");
+        a.sync_all(&server);
+        a.retitle(OLD, "会議.md", "2 つ目 会議");
+        if is_finished {
+            a.sync_all(&server);
+        } else {
+            cut(&server, &a, Method::Delete, OLD, Cut::Never, true);
+        }
+        assert_eq!(b.sync_watching(&server), []);
+        has_no_mark(&b);
+        assert_eq!(b.removed().into_values().collect::<Vec<_>>(), [FIRST]);
+        settled(&server, [&a, &b], &[(NEW, TEXT), ("会議.md", "2 つ目 会議"), ("other.md", "other")]);
+    }
+}
+
+/// 番号の付いた名前からでも、受け取っていない間に 2 度変わった題名を、1 度で追う。
+#[test]
+fn an_untitled_note_is_followed_through_two_titles() {
+    for is_finished in [true, false] {
+        let (server, a, b) = pair(&[(OLD, FIRST), ("other.md", "other")]);
+        a.retitle(OLD, NEW, TEXT);
+        if is_finished {
+            a.sync_all(&server);
+        } else {
+            // 印を付けたところで終わり、続きより先に、もう 1 度変える
+            cut(&server, &a, Method::Delete, OLD, Cut::Never, true);
+        }
+        a.retitle(NEW, "買い物リスト.md", "# 買い物リスト");
+        a.sync_all(&server);
+        assert_eq!(b.sync_watching(&server), [(b.at(OLD), b.at("買い物リスト.md"))], "{is_finished}");
+        assert_eq!(b.removed(), map(&[]));
+        settled(&server, [&a, &b], &[("買い物リスト.md", "# 買い物リスト"), ("other.md", "other")]);
+    }
+}
