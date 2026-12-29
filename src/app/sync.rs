@@ -907,7 +907,10 @@ impl State {
 
     /// 同期が作った控えを、知らせるまで覚えておく。
     pub(super) fn take_copies(&mut self, copies: Vec<PathBuf>) {
-        let (copies, gone): (Vec<_>, Vec<_>) = copies.into_iter().partition(|copy| copy.is_file());
+        let (copies, mut gone): (Vec<_>, Vec<_>) = copies.into_iter().partition(|copy| copy.is_file());
+        // メモのフォルダごとなければ、戻るのを待つ。待つ間は同期できないので、増えない
+        let away = self.config.folder.as_ref().filter(|folder| !folder.is_dir());
+        gone.retain(|copy| away.is_none_or(|folder| !copy.starts_with(folder)));
         if !gone.is_empty() {
             forget_copies(&self.config_dir, &gone);
         }
@@ -930,7 +933,9 @@ impl State {
     /// 前の起動で知らせられなかった控え。
     pub(super) fn take_unseen_copies(&mut self) {
         if self.config.sync_url.is_some() {
-            self.take_copies(unseen_copies(&self.config_dir));
+            let mut copies = unseen_copies(&self.config_dir);
+            copies.retain(|copy| !self.syncing.copies.contains(copy));
+            self.take_copies(copies);
         }
     }
 
@@ -993,6 +998,8 @@ impl State {
         }
         self.prune_list();
         self.take_copies(report.conflicts);
+        // なくなっていたメモのフォルダが、戻ったのかもしれない
+        self.take_unseen_copies();
 
         // ほかのメモは、開くときにはファイルがあるので、覚えておかなくてよい
         let open = self.doc.as_ref().map(|doc| (place(&doc.path), doc.path.exists()));

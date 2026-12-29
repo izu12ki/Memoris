@@ -4509,6 +4509,221 @@ fn composing_in_any_field_keeps_the_open_note() {
     }
 }
 
+type Act = fn(&mut Ui);
+/// 変換できる、本体の窓の欄と、そこに移る操作。
+const FIELDS: [(&str, Act); 7] = [
+    ("editor", |ui| {
+        let r = ui.rect("editor");
+        ui.click_at(r[0] + 20.0, r[1] + 13.0);
+    }),
+    ("cell", |ui| ui.click("cell-0-1-1")),
+    ("search", |ui| ui.shift_command('f')),
+    ("find", |ui| ui.command('f')),
+    ("replacement", |ui| {
+        ui.rt.update(|s, _| {
+            s.start_within();
+            s.within.query = rune::TextEdit::new("上");
+            s.start_replacing();
+        });
+        ui.poll();
+    }),
+    ("switcher", |ui| ui.command('o')),
+    ("emoji", |ui| ui.rt.update(|s, tx| s.toggle_emoji(tx))),
+];
+
+impl Ui {
+    /// 今フォーカスのある欄の変換を取りやめれば、同期が動くか。隠れた欄に変換が残っていれば、動かない。
+    fn syncs_after_composing(&mut self, cloud: &Cloud) -> bool {
+        self.rt.ime(Ime::Preedit(String::new(), None, vec![]));
+        self.poll();
+        self.finish_round();
+        let before = cloud.rounds();
+        self.sync_now();
+        cloud.rounds() > before
+    }
+}
+
+/// 変換したまま欄が隠れても、同期は止まらない。
+#[test]
+fn a_field_that_goes_away_while_composing_does_not_stop_sync() {
+    let ways: [(&str, Act); 16] = [
+        ("search", |ui| ui.shift_command('f')),
+        ("find", |ui| ui.command('f')),
+        ("switcher", |ui| ui.command('o')),
+        ("close popup", |ui| ui.rt.update(|s, _| s.close_popup())),
+        ("sidebar", |ui| ui.rt.update(|s, _| s.toggle_sidebar())),
+        ("end search", |ui| ui.rt.update(|s, _| s.end_search())),
+        ("end find", |ui| ui.rt.update(|s, _| s.end_within())),
+        ("hide replacement", |ui| {
+            if ui.has("toggle-replace") {
+                ui.click("toggle-replace");
+            }
+        }),
+        ("new", |ui| ui.command('n')),
+        ("escape", |ui| ui.key(Key::Escape)),
+        ("delete lines", |ui| ui.rt.update(|s, _| s.delete_lines())),
+        ("delete row", |ui| ui.menu("row-grip-0-1", "table-row-delete")),
+        ("replaced outside", |ui| {
+            fs::write(ui.note(), "表がない").unwrap();
+            ui.rt.state.check_disk();
+        }),
+        ("settings", |ui| ui.rt.update(|s, tx| s.open_settings(tx))),
+        ("blur", |ui| ui.focus(false)),
+        ("cannot quit", |ui| {
+            // 保存できず、終了してよいか尋ねる
+            ui.rt.update(|s, _| s.edit.insert("x"));
+            fs::write(ui.note(), b"\xff").unwrap();
+            ui.rt.request_quit(rune::QuitReason::User);
+            ui.rt.frame(0.0);
+            assert!(ui.has("quit-question"));
+            ui.click("go-back");
+        }),
+    ];
+    let stuck_ways = |field: &'static str, open: Act| {
+        let mut stuck = vec![];
+        for (way, act) in ways {
+            // 一覧が出ている間は、下のものを押せない
+            if matches!(field, "switcher" | "emoji") && way == "delete row" {
+                continue;
+            }
+            let cloud = Cloud::new();
+            let mut ui = Ui::synced(TABLE, &cloud);
+            open(&mut ui);
+            ui.poll();
+            ui.composing("へん");
+            let before = cloud.rounds();
+            ui.rt.update(|s, _| s.sync_now());
+            ui.poll();
+            assert_eq!(cloud.rounds(), before, "{field}: 変換している");
+            act(&mut ui);
+            ui.poll();
+            if !ui.syncs_after_composing(&cloud) {
+                stuck.push((field, way));
+            }
+        }
+        stuck
+    };
+    thread::scope(|scope| {
+        let all = FIELDS.map(|(field, open)| scope.spawn(move || stuck_ways(field, open)));
+        let stuck: Vec<_> = all.into_iter().flat_map(|one| one.join().unwrap()).collect();
+        assert_eq!(stuck, []);
+    });
+}
+
+/// 設定の窓を、書体の名前を変換したまま閉じても、同期は止まらない。
+#[test]
+fn closing_the_settings_while_composing_does_not_stop_sync() {
+    type Close = fn(&mut Ui);
+    let ways: [(&str, Close); 5] = [
+        ("button", |ui| _ = ui.rt.request_close_window("settings")),
+        ("key", |ui| {
+            in_settings(ui, &mut |rt| {
+                rt.key(KeyEvent { key: Key::Command('w'), mods: Mods { cmd: true, ..Mods::default() } });
+            });
+        }),
+        ("tab", |ui| in_settings(ui, &mut |rt| press(rt, "tab-editor"))),
+        ("back", |ui| in_settings(ui, &mut |rt| press(rt, "font-back"))),
+        ("escape", |ui| {
+            // 1 度目は変換を取りやめるだけで、窓も一覧も閉じない
+            in_settings(ui, &mut |rt| rt.ime(Ime::Preedit(String::new(), None, vec![])));
+            in_settings(ui, &mut |rt| rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() }));
+        }),
+    ];
+    for (way, close) in ways {
+        let cloud = Cloud::new();
+        let mut ui = Ui::synced("a", &cloud);
+        ui.rt.update(|s, tx| s.open_settings(tx));
+        ui.poll();
+        in_settings(&mut ui, &mut |rt| press(rt, "tab-appearance"));
+        in_settings(&mut ui, &mut |rt| press(rt, "text-font"));
+        in_settings(&mut ui, &mut |rt| rt.ime(Ime::Preedit("へん".into(), Some((6, 6)), vec![])));
+        ui.rt.update(|s, _| s.sync_now());
+        ui.poll();
+        assert_eq!(cloud.rounds(), 1, "{way}: 変換している");
+        close(&mut ui);
+        ui.poll();
+        ui.poll();
+        let mut is_open = false;
+        ui.rt.with_window("settings", |_: &mut Runtime<State>| is_open = true);
+        assert_eq!(is_open, matches!(way, "tab" | "back" | "escape"), "{way}");
+        ui.finish_round();
+        ui.sync_now();
+        assert!(cloud.rounds() > 1, "{way}");
+    }
+}
+
+fn in_settings(ui: &mut Ui, act: &mut dyn FnMut(&mut Runtime<State>)) {
+    ui.rt.with_window("settings", |rt: &mut Runtime<State>| {
+        rt.frame(0.0);
+        act(rt);
+        rt.frame(0.0);
+    });
+    ui.poll();
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let found = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key));
+    let r = found.unwrap_or_else(|| panic!("{key} がない")).rect;
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+}
+
+/// 知らせる前に終わり、次の起動でメモのフォルダがなくても、戻ったときに知らせる。
+#[test]
+fn a_copy_is_reported_when_the_missing_folder_is_back() {
+    for restarts in [false, true] {
+        let cloud = Cloud::new();
+        let mut ui = Ui::synced("元", &cloud);
+        cloud.put("t.md", "ほか");
+        ui.typed("+手元");
+        ui.rt.request_quit(rune::QuitReason::User);
+        wait_for("終了", || {
+            ui.rt.frame(0.0);
+            ui.rt.quit_cleanup_status() == rune::QuitCleanupStatus::Completed
+        });
+        let (notes, away) = (ui.notes(), ui.dir.path().join("away"));
+        fs::rename(&notes, &away).unwrap();
+        let mut ui = ui.restart_with(&cloud);
+        ui.wait(2.1);
+        ui.finish_round();
+        assert!(!matches!(ui.rt.state.notice, Some(Notice::Conflict(_))));
+        assert!(!notes.exists());
+        fs::rename(&away, &notes).unwrap();
+        if restarts {
+            ui = ui.restart_with(&cloud);
+        } else {
+            ui.sync_now();
+        }
+        ui.poll();
+        if matches!(ui.rt.state.notice, Some(Notice::FolderMissing(_))) {
+            ui.click("notice-close");
+            ui.poll();
+        }
+        let Some(Notice::Conflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
+        let copy = copy.clone();
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "元+手元");
+        assert!(ui.rt.state.recent.entries().contains(&copy));
+        assert!(!ui.dir.path().join("cfg/copies.txt").exists(), "1 度だけ知らせる");
+    }
+}
+
+/// なくなった控えを、いつまでも覚えていない。
+#[test]
+fn copies_that_are_gone_are_forgotten() {
+    let cloud = Cloud::new();
+    let ui = Ui::synced("a", &cloud);
+    let list = ui.dir.path().join("cfg/copies.txt");
+    let gone =
+        [ui.notes().join("gone.md"), ui.notes().join("sub/gone.md"), ui.dir.path().join("old/gone.md")];
+    let text: String = gone.iter().map(|copy| format!("{}\n", copy.display())).collect();
+    fs::write(&list, text).unwrap();
+    let mut ui = ui.restart_with(&cloud);
+    ui.poll();
+    assert_eq!((list.exists(), &ui.rt.state.notice), (false, &None));
+}
+
 /// つなげなかった後も、途中でやめた送信を、裏でやり直す。
 #[test]
 fn text_is_sent_after_a_failed_connection_in_the_background() {

@@ -58,6 +58,10 @@ impl FontPage {
         self.query.is_composing()
     }
 
+    pub(super) fn finish_typing(&mut self) {
+        self.query.finish_composition();
+    }
+
     fn look(&mut self) {
         let query = self.query.text.to_lowercase();
         let words: Vec<&str> = query.split_whitespace().collect();
