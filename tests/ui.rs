@@ -632,6 +632,58 @@ fn a_title_changed_elsewhere_does_not_rename() {
     assert_eq!(ui.read("題.md"), "# 外の題\n卵");
 }
 
+/// 題名を直している間に、外で本文だけが変わっても、離れたら名前を合わせる。
+#[test]
+fn a_reload_while_editing_the_title_still_renames() {
+    for (title, want) in [("買い物", "買い物"), ("", "無題 1")] {
+        // 設定が足されると、入れ替わった後のキャレットは、もう題名の行にない。
+        for (above, leaves) in [("", true), ("---\ntags: abcdefgh\n---\n", false)] {
+            let mut ui = Ui::named("題.md", "# 題\n卵");
+            ui.retitle(title);
+            ui.wait(1.0);
+            assert_eq!(ui.read("題.md"), format!("# {title}\n卵"));
+            fs::write(ui.notes().join("題.md"), format!("{above}# {title}\n外")).unwrap();
+            ui.rt.state.check_disk();
+            assert_eq!(ui.text(), format!("{above}# {title}\n外"));
+            if leaves {
+                ui.wait(1.0);
+                assert_eq!(ui.files_there(), ["題.md"], "題名の行にいる間は変えない");
+                ui.leave_title();
+            }
+            ui.wait(1.0);
+            let name = format!("{want}.md");
+            assert_eq!(ui.files_there(), [name.as_str()], "{title:?} {above:?}");
+            assert_eq!(ui.read(&name), format!("{above}# {want}\n外"));
+        }
+    }
+}
+
+/// 競合で入れ替わった内容の題名が、もう保存してあった題名なら、離れたときに名前を合わせる。
+#[test]
+fn a_conflict_with_the_saved_title_still_renames() {
+    for leaves_first in [false, true] {
+        let mut ui = Ui::named("題.md", "# 題\n卵");
+        ui.retitle("買い物");
+        ui.wait(1.0);
+        // 題名の行にキャレットを残したまま、本文を足す。
+        let (caret, end) = (ui.rt.state.edit.focus, ui.text().len());
+        ui.rt.state.edit.set_caret(end);
+        ui.rt.state.edit.insert("と牛乳");
+        ui.rt.state.edit.set_caret(caret);
+        fs::write(ui.notes().join("題.md"), "# 買い物\n外").unwrap();
+        if !leaves_first {
+            ui.command('s');
+            assert!(matches!(ui.rt.state.notice, Some(Notice::Conflict(_))));
+        }
+        ui.leave_title();
+        ui.wait(1.0);
+        let Some(Notice::Conflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
+        assert_eq!(fs::read_to_string(copy).unwrap(), "# 買い物\n卵と牛乳");
+        assert_eq!(ui.open_file(), ui.notes().join("買い物.md"));
+        assert_eq!((ui.read("買い物.md"), ui.files_there().len()), ("# 買い物\n外".into(), 2));
+    }
+}
+
 #[test]
 fn lists_and_history_follow_the_new_name() {
     let mut ui = Ui::with("a");
