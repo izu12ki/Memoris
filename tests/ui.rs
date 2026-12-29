@@ -26,6 +26,9 @@ impl Ui {
     }
     /// `notes/t.md` を最後に開いていた状態。
     fn with(text: &str) -> Ui {
+        Ui::start(Ui::files(text), "ja-JP")
+    }
+    fn files(text: &str) -> TempDir {
         let dir = tempfile::tempdir().unwrap();
         let notes = dir.path().join("notes");
         fs::create_dir_all(dir.path().join("cfg")).unwrap();
@@ -33,7 +36,7 @@ impl Ui {
         fs::write(notes.join("t.md"), text).unwrap();
         Config::set_folder(&dir.path().join("cfg/config.toml"), &notes).unwrap();
         fs::write(dir.path().join("cfg/recent.txt"), format!("{}\n", notes.join("t.md").display())).unwrap();
-        Ui::start(dir, "ja-JP")
+        dir
     }
     fn start(dir: TempDir, language: &str) -> Ui {
         Ui::sized(dir, language, (900.0, 640.0))
@@ -3547,9 +3550,9 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 impl Ui {
     /// つないである状態で起動したところ。まだ 1 度も同期していない。
     fn connected(text: &str, cloud: &Cloud) -> Ui {
-        let ui = Ui::with(text);
-        Config::set_sync_url(&ui.cfg(), Some(URL)).unwrap();
-        ui.restart_with(cloud)
+        let dir = Ui::files(text);
+        Config::set_sync_url(&dir.path().join("cfg/config.toml"), Some(URL)).unwrap();
+        Ui::start_with(dir, cloud)
     }
     /// 起動の後の同期まで済んだところ。
     fn synced(text: &str, cloud: &Cloud) -> Ui {
@@ -3561,11 +3564,14 @@ impl Ui {
     }
     /// 同期を使っていないが、使い始めれば `cloud` につながる。
     fn unconnected(text: &str, cloud: &Cloud) -> Ui {
-        Ui::with(text).restart_with(cloud)
+        Ui::start_with(Ui::files(text), cloud)
     }
     fn restart_with(self, cloud: &Cloud) -> Ui {
         let Ui { rt, dir } = self;
         drop(rt);
+        Ui::start_with(dir, cloud)
+    }
+    fn start_with(dir: TempDir, cloud: &Cloud) -> Ui {
         let mut state = State::start(dir.path().join("cfg"), &["ja-JP".to_owned()]);
         state.syncing.outside = cloud.outside();
         Ui::run(dir, state, (900.0, 640.0))
