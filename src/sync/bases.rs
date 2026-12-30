@@ -7,7 +7,11 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
+
+/// `prune` が新しいとみなす幅。ファイルの日時は最大 2 秒切り捨てられることがあり、時計も少し戻る。
+/// 要らない中身は、後の同期まで残るだけ。時計が大きく飛んでも、控えが残るだけになる。
+const MARGIN: Duration = Duration::from_secs(10);
 
 /// 置き場所のフォルダ。中身は暗号化しないので、Linux と macOS では本人だけが読める。
 #[cfg_attr(not(test), expect(dead_code, reason = "保存と同期から使う"))]
@@ -46,9 +50,10 @@ impl Bases {
         (hex_lower(&sha256(&body)) == hash).then_some(body)
     }
 
-    /// `needed` になく、`started` より前に置いたものを消す。消せないものは残す。
+    /// `needed` になく、`started` より `MARGIN` を超えて前に置いたものを消す。消せないものは残す。
     /// `writing` を持たずに呼ぶ。
     pub(crate) fn prune(&self, needed: &BTreeSet<String>, started: SystemTime) {
+        let Some(limit) = started.checked_sub(MARGIN) else { return };
         let Ok(entries) = fs::read_dir(&self.0) else { return };
         for entry in entries.flatten() {
             let name = entry.file_name();
@@ -57,11 +62,12 @@ impl Bases {
             }
             // 日時を見てから消すまでの間に、`keep` が入らないようにする。画面が待っていれば、間で譲る
             let _writing = writing_after_others();
-            let old = entry
-                .metadata()
-                .is_ok_and(|file| file.is_file() && file.modified().is_ok_and(|time| time < started));
+            // 鍵の中で読み直す。Windows の `entry.metadata` は、一覧を作ったときのもの
+            let path = entry.path();
+            let old = fs::symlink_metadata(&path)
+                .is_ok_and(|file| file.is_file() && file.modified().is_ok_and(|time| time < limit));
             if old {
-                let _ = fs::remove_file(entry.path());
+                let _ = fs::remove_file(path);
             }
         }
     }
@@ -154,11 +160,15 @@ mod tests {
         age(&bases, "other");
         fs::create_dir(bases.0.join(hash(b"folder"))).unwrap();
         let started = SystemTime::now();
+        // 日時が切り捨てられたり、時計が少し戻ったりしたもの
+        bases.keep(b"just before").unwrap();
+        let file = fs::File::options().write(true).open(bases.0.join(hash(b"just before"))).unwrap();
+        file.set_modified(started - Duration::from_secs(1)).unwrap();
         bases.keep(b"new").unwrap();
         bases.keep(b"again").unwrap();
         bases.keep(b"").unwrap();
         bases.prune(&BTreeSet::from([hash(b"needed")]), started);
-        for body in [&b"needed"[..], b"new", b"again", b""] {
+        for body in [&b"needed"[..], b"just before", b"new", b"again", b""] {
             assert_eq!(bases.find(&hash(body)), Some(body.to_vec()), "{body:?}");
         }
         assert_eq!(bases.find(&hash(b"old")), None);
