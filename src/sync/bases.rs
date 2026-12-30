@@ -88,6 +88,7 @@ fn make_folder(folder: &Path) -> io::Result<()> {
     if let Some(parent) = folder.parent() {
         fs::create_dir_all(parent)?;
     }
+    #[cfg_attr(not(unix), expect(unused_mut, reason = "権限を絞るのは Unix だけ"))]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
