@@ -593,6 +593,13 @@ fn hash(body: &[u8]) -> String {
     hex_lower(&sha256(body))
 }
 
+/// `path` が、設定に `daily` と書いたフォルダのデイリーノートなら、その日付。`path` は、メモのフォルダから見たもの。
+pub(crate) fn daily_date(path: &str, daily: &str) -> Option<Date> {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let date = name.strip_suffix(".md")?.parse::<Date>().ok()?;
+    (name == format!("{date}.md") && key(folder) == key(&relative(daily))).then_some(date)
+}
+
 /// 設定に書いたフォルダを、`/` で区切った相対パスにする。
 fn relative(folder: &str) -> String {
     let parts = Path::new(folder).components().filter_map(|part| match part {

@@ -1246,6 +1246,11 @@ impl State {
 
     /// `path` の、同期での `key`。メモのフォルダの外なら None。
     fn key_of(&self, path: &Path) -> Option<String> {
+        self.path_in_folder(path).map(|path| sync::key(&path))
+    }
+
+    /// メモのフォルダから見た、`/` で区切った `path`。外なら None。
+    pub(super) fn path_in_folder(&self, path: &Path) -> Option<String> {
         let folder = self.config.folder.as_ref()?;
         let path = match path.strip_prefix(folder) {
             Ok(path) => path.to_owned(),
@@ -1255,7 +1260,7 @@ impl State {
             }
         };
         let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
-        Some(sync::key(&parts.join("/")))
+        Some(parts.join("/"))
     }
 
     /// 名前を変えたら覚える。同期が、新しいファイルと削除ではなく、移動として伝えるため。
@@ -1920,6 +1925,19 @@ mod tests {
             let account = Account { url: "https://example.com".into(), key: "a".repeat(64) };
             assert_eq!(worker.connect(&account, Some(&folder), None, &Cancel::default()), Ok(()));
             assert_eq!(worker.config_dir.join(BASES).exists(), is_kept, "{record:?}");
+        }
+    }
+
+    /// 同期と同じ決まりで、デイリーノートを見分ける。
+    #[test]
+    fn daily_notes_are_told_the_same_way_as_in_sync() {
+        let (_dir, notes, mut state) = opened(&["a.md"]);
+        for daily in ["daily", "./Daily/", "DAILY"] {
+            state.config.daily = daily.to_owned();
+            assert!(state.is_daily(&notes.join("daily/2026-12-28.md")), "{daily}");
+            for other in ["2026-12-28.md", "daily/a.md", "daily/2026-12-28.txt", "daily/x/2026-12-28.md"] {
+                assert!(!state.is_daily(&notes.join(other)), "{daily} {other}");
+            }
         }
     }
 
