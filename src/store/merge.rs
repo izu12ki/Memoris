@@ -113,8 +113,12 @@ fn combine(base: &[u8], first: &[u8], second: &[u8], guessed: bool) -> Option<Ve
     out.extend(&base[done..]);
 
     if guessed {
-        let known: HashSet<&str> = added[0].iter().copied().filter(|line| !is_blank(line)).collect();
-        if added[1].iter().any(|line| known.contains(line)) {
+        let [one, two] = added.map(|lines| {
+            // 改行コードが混ざっていると、行の終わりに `\r` が残る。それだけの違いは、同じ行とみなす。
+            let plain = lines.into_iter().map(|line| line.strip_suffix('\r').unwrap_or(line));
+            plain.filter(|line| !is_blank(line)).collect::<HashSet<_>>()
+        });
+        if !one.is_disjoint(&two) {
             return None;
         }
     }
@@ -163,10 +167,15 @@ fn shared_ends(a: &[&str], b: &[&str]) -> (usize, usize) {
 }
 
 /// `old` を `new` にする、いちばん少ない変更（Myers の方法）。前から順に並び、間には必ず同じ行がある。
-/// 違いが `MAX_EDITS` を超えたら None。
+/// 探しても、違いが `MAX_EDITS` を超えるなら None。
 fn diff(old: &[&str], new: &[&str]) -> Option<Vec<Change>> {
     let (head, tail) = shared_ends(old, new);
     let (old, new) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+    // 足しただけか、消しただけなら、探さなくても分かる。長い文章を貼り付けても、まとめられる。
+    if old.is_empty() || new.is_empty() {
+        let change = Change { old: head..head + old.len(), new: head..head + new.len() };
+        return Some(if old.len() == new.len() { Vec::new() } else { vec![change] });
+    }
     if old.len().abs_diff(new.len()) > MAX_EDITS {
         return None;
     }
@@ -255,6 +264,10 @@ mod tests {
             ("# d||", "# d||- A|", "# d||- B", Some("# d||- A|- B")), // 最後の改行だけが違う
             ("a||b|", "a|x|b|", "a|y|b|", Some("a|x|y|b|")), // 空行に書いた
             ("a|", "a|1|2|", "a|1|3|", Some("a|1|2|3|")),   // 足した行の先頭が同じ
+            ("a|", "a|1|3|", "a|2|3|", Some("a|1|2|3|")),   // 足した行の末尾が同じ
+            ("a|b|", "a|B|", "a|x|b|", Some("a|x|B|")),     // 直した行のすぐ上に足した
+            ("a| |b|", "a|x|b|", "a|y|b|", Some("a|x|y|b|")), // 空白だけの行に書いた
+            ("a|b|", "b|", "a|", Some("")),                 // 別々に消して、何も残らない
             ("a", "a|b", "a|c", Some("a|b|c")),
             ("", "a", "b", Some("a|b")),
         ] {
@@ -282,9 +295,52 @@ mod tests {
     }
 
     #[test]
+    fn a_guess_compares_lines_added_in_different_places() {
+        // 片方は空行に書き、もう片方はその下に足した
+        assert_eq!(merge_guessed(b"# d\n\n", b"# d\n- A\n", b"# d\n\n- A\n"), None);
+        // 改行コードが混ざっていても、同じ行と分かる
+        assert_eq!(merge_guessed(b"# d\n\n", b"# d\r\n\r\nA\r\nB\n", b"# d\n\nA\n"), None);
+        assert_eq!(merge_guessed(b"# d\n\n", b"# d\n\nA\n", b"# d\r\n\r\nA\r\nB\n"), None);
+        // 同じなのが空行だけなら、まとめる
+        let out = merge_guessed(b"# d\n\n", b"# d\n\nA\n\nB\n", b"# d\n\nC\n\nD\n");
+        assert_eq!(out.unwrap(), b"# d\n\nA\n\nB\nC\n\nD\n");
+    }
+
+    /// `word` に番号を付けた行を、`count` 行。
+    fn numbered(word: &str, count: usize) -> String {
+        (0..count).map(|n| format!("{word}{n}\n")).collect()
+    }
+
+    #[test]
+    fn too_many_edits_are_given_up() {
+        // 書き換えた行は、消した行と足した行の両方に数える
+        for (added, fits) in [(MAX_EDITS / 2, true), (MAX_EDITS / 2 + 1, false)] {
+            let old = numbered("a", MAX_EDITS / 2);
+            let new = numbered("b", added);
+            let out = merge(
+                format!("{old}x\ny\n").as_bytes(),
+                format!("{new}x\ny\n").as_bytes(),
+                format!("{old}x\nY\n").as_bytes(),
+            );
+            assert_eq!(out, fits.then(|| format!("{new}x\nY\n").into_bytes()));
+        }
+    }
+
+    #[test]
+    fn a_long_paste_is_merged() {
+        let paste = numbered("p", 1500);
+        let pasted = format!("a\n{paste}b\nc\n");
+        let out = merge(b"a\nb\nc\n", pasted.as_bytes(), b"a\nb\nC\n").unwrap();
+        assert_eq!(out, format!("a\n{paste}b\nC\n").into_bytes());
+        // 長く消したときも同じ
+        let out = merge(pasted.as_bytes(), b"a\nb\nc\n", format!("a\n{paste}b\nC\n").as_bytes());
+        assert_eq!(out.unwrap(), b"a\nb\nC\n");
+    }
+
+    #[test]
     fn a_rewritten_long_note_is_given_up() {
-        let text = |word: &str| (0..20_000).map(|n| format!("{word}{n}\n")).collect::<String>();
-        assert_eq!(merge(text("a").as_bytes(), text("b").as_bytes(), text("c").as_bytes()), None);
+        let [a, b, c] = ["a", "b", "c"].map(|word| numbered(word, 20_000));
+        assert_eq!(merge(a.as_bytes(), b.as_bytes(), c.as_bytes()), None);
     }
 
     #[test]
