@@ -268,6 +268,24 @@ fn path_in(parent: &str, name: &OsStr) -> (String, bool) {
     (path, usable)
 }
 
+/// `file` に書くと、`scan` が集めるメモの中身が変わるか。`size` は、今の中身の大きさ。
+/// リンクなら、先のファイルがフォルダの中にあり、どちらかの名前で集めるもの。
+pub(crate) fn is_synced_note(folder: &Path, file: &Path, size: u64) -> bool {
+    let is_collected = |root: &Path, file: &Path| {
+        let Ok(inside) = file.strip_prefix(root) else { return false };
+        let (path, usable) = inside.iter().fold((String::new(), true), |(parent, all_usable), name| {
+            let (path, usable) = path_in(&parent, name);
+            (path, all_usable && usable)
+        });
+        usable && Kind::of(&path) == Some(Kind::Note)
+    };
+    let (Ok(root), Ok(to)) = (fs::canonicalize(folder), fs::canonicalize(file)) else { return false };
+    let named = || Some(fs::canonicalize(file.parent()?).ok()?.join(file.file_name()?));
+    size <= MAX_NOTE_BYTES
+        && to.starts_with(&root)
+        && (is_collected(&root, &to) || named().is_some_and(|file| is_collected(&root, &file)))
+}
+
 /// 同じ `key` のファイルを、選ぶものが先頭になるよう並べる。記録と同じパス、なければバイト順で最初のもの。
 /// パスまで同じなら（濁点の書き方だけが違う）、NFC の名前のもの。
 fn put_chosen_first(same: &mut [Found], folder: &Path, recorded: Option<&str>) {
@@ -317,6 +335,59 @@ mod tests {
 
     fn paths(scan: &Scan) -> Vec<&str> {
         scan.files.values().map(|l| l.path.as_str()).collect()
+    }
+
+    /// `scan` が集めるメモと、同じ範囲になる。
+    #[test]
+    fn a_synced_note_is_one_that_is_collected() {
+        let dir = folder(&[
+            ("in/a.md", "a"),
+            ("in/sub/が b.MD", "b"),
+            ("in/t.txt", "t"),
+            ("in/p.png", "p"),
+            ("in/.hidden.md", "h"),
+            ("in/.git/g.md", "g"),
+            ("out/o.md", "o"),
+        ]);
+        let notes = dir.path().join("in");
+        fs::write(notes.join("large.md"), vec![b'a'; MAX_NOTE_BYTES as usize + 1]).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(notes.join("t.txt"), notes.join("to text.md")).unwrap();
+            symlink(dir.path().join("out/o.md"), notes.join("to outside.md")).unwrap();
+            symlink(dir.path().join("out"), notes.join("linked")).unwrap();
+        }
+        let scan = scan(&notes, &empty()).unwrap();
+        let is_synced =
+            |file: &Path| is_synced_note(&notes, file, fs::metadata(file).map_or(0, |meta| meta.len()));
+        let mut count = 0;
+        for name in [
+            "a.md",
+            "sub/が b.MD",
+            "t.txt",
+            "p.png",
+            ".hidden.md",
+            ".git/g.md",
+            "large.md",
+            "to text.md",
+            "to outside.md",
+            "linked/o.md",
+            "none.md",
+        ] {
+            let is_collected = scan.files.get(&key(name)).is_some_and(|local| local.kind == Kind::Note);
+            assert_eq!(is_synced(&notes.join(name)), is_collected, "{name}");
+            count += usize::from(is_collected);
+        }
+        assert_eq!(count, if cfg!(unix) { 3 } else { 2 });
+        assert!(!is_synced(&dir.path().join("out/o.md")));
+        // 書き方の違うパスや、外からのリンクでも、変わるのは同じメモ
+        assert!(is_synced(&notes.join("sub/../a.md")));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(notes.join("a.md"), dir.path().join("to a.txt")).unwrap();
+            assert!(is_synced(&dir.path().join("to a.txt")));
+        }
     }
 
     #[test]
