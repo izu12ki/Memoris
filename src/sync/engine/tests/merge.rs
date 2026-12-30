@@ -138,6 +138,7 @@ fn a_daily_note_edited_by_another_app_is_not_doubled() {
         a.edit(DAILY, &format!("{start}E\n"));
         a.sync_all(&server);
         b.write(DAILY, "# 2026-12-28\n\nA\nX\nC\n");
+        b.settle(DAILY);
         if !has_record {
             fs::remove_file(&b.places.record).unwrap();
         }
@@ -234,6 +235,7 @@ fn an_edit_during_the_merge_waits_for_the_next_round() {
     })));
     let report = b.sync(&server);
     gap::set(None);
+    b.settle("a.md");
     assert_eq!((report.stopped, report.work_left, report.conflicts), (None, true, vec![]));
     assert_eq!(b.read("a.md"), Some("a\nb\nC\nD\n".into()));
     assert!(b.record().doubts.is_empty());
@@ -493,6 +495,7 @@ fn an_edit_does_not_go_into_another_note_with_the_same_name() {
                 Bases::new(device.places.bases.clone()).keep(text("x1\nx2\n").as_bytes()).unwrap();
                 device.delete(NAME);
                 device.write(NAME, &text("other\n"));
+                device.settle(NAME);
             };
             let add = |device: &Device| device.edit(NAME, &text("x1\nx2\nmine\n"));
             if is_first {
@@ -554,7 +557,116 @@ fn a_daily_note_changed_elsewhere_is_merged() {
         let (server, a, b) = (FakeServer::default(), device(), device());
         a.write(DAILY, "# 2026-12-28\n\n予定");
         b.write(DAILY, text);
+        b.settle(DAILY);
         sync_quietly(&server, &[&a, &b, &a]);
         assert_all(&server, &[&a, &b], &[(DAILY, together)]);
     }
+}
+
+const ITEMS: &str = "# 2026-12-28\n\n- one\n- two\n- three\n- four\n";
+
+/// a が「- phone」を足して送り、b では、ほかのアプリが `path` を `written` まで書いた。
+fn half_written(path: &'static str, written: &str) -> (FakeServer, Device, Device) {
+    let (server, a, b) = pair(&[(path, ITEMS)]);
+    a.edit(path, &format!("{ITEMS}- phone\n"));
+    a.sync_all(&server);
+    Bases::new(b.places.bases.clone()).keep(ITEMS.as_bytes()).unwrap();
+    b.write(path, written);
+    (server, a, b)
+}
+
+/// 書いている途中のものとまとめると、残りの行を消したことになる。書き終わるまで、触らずに待つ。
+#[test]
+fn a_file_being_written_is_merged_after_it_is_finished() {
+    let to_two = "# 2026-12-28\n\n- one\n- two\n";
+    for (path, written) in [(DAILY, to_two), ("a.md", to_two), (DAILY, ""), ("a.md", "# 2026-12-28\n\n- o")] {
+        let (server, a, b) = half_written(path, written);
+        let seq = last_seq(&server);
+        for _ in 0..3 {
+            let asked = Arc::new(AtomicUsize::new(0));
+            let count = asked.clone();
+            let before = move |_: &Request| {
+                count.fetch_add(1, Ordering::Relaxed);
+                None
+            };
+            let report = b.run(Meddler { server: server.clone(), before }, None);
+            assert_eq!((report.stopped, report.work_left, report.conflicts), (None, true, vec![]));
+            assert_eq!((b.read(path).as_deref(), last_seq(&server)), (Some(written), seq), "触らない");
+            assert_eq!((b.record().doubts, b.files().len()), (BTreeMap::new(), 1));
+            // 次の回まで待つ。この回の中では、試し続けない
+            let asked = asked.load(Ordering::Relaxed);
+            assert!(asked <= 4, "{asked}");
+        }
+        b.write(path, &format!("{ITEMS}- more\n"));
+        b.settle(path);
+        sync_quietly(&server, &[&b, &a, &b]);
+        assert_all(&server, &[&a, &b], &[(path, &format!("{ITEMS}- phone\n- more\n"))]);
+    }
+}
+
+/// 長く変わっていなくても、空か、行の途中で切れていれば、控えに残す。
+#[test]
+fn a_settled_file_that_is_empty_or_cut_in_a_line_is_kept_as_a_copy() {
+    let in_last = &ITEMS[..ITEMS.len() - 2];
+    for path in [DAILY, "a.md"] {
+        for written in ["", "\n", "\u{feff}", "# 2026-12-28\n\n- one\n- t", in_last] {
+            let (server, a, b) = half_written(path, written);
+            b.settle(path);
+            let [copy] = &b.sync_all(&server).conflicts[..] else { panic!("{written:?}") };
+            assert_eq!(fs::read_to_string(copy).unwrap(), written);
+            a.sync_all(&server);
+            assert_eq!((a.files(), a.read(path)), (b.files(), Some(format!("{ITEMS}- phone\n"))));
+        }
+    }
+}
+
+/// 終わりの行がまるごとないだけなら、消したのと同じ。片方だけが変わったときも、そのまま送っている。
+#[test]
+fn whole_lines_missing_at_the_end_are_deleted() {
+    for path in [DAILY, "a.md"] {
+        let (server, a, b) = half_written(path, "# 2026-12-28\n\n- one\n- two\n");
+        b.settle(path);
+        sync_quietly(&server, &[&b, &a]);
+        assert_all(&server, &[&a, &b], &[(path, "# 2026-12-28\n\n- one\n- two\n- phone\n")]);
+    }
+    // 終わりに改行がなくても同じ
+    let (server, a, b) = pair(&[("a.md", "- one\n- two\n- three")]);
+    a.edit("a.md", "- zero\n- one\n- two\n- three");
+    b.edit("a.md", "- one\n- two");
+    sync_quietly(&server, &[&a, &b, &a]);
+    assert_all(&server, &[&a, &b], &[("a.md", "- zero\n- one\n- two")]);
+}
+
+/// 画面が保存したものは、丸ごと置き換えてある。変わったばかりでも、行の途中で終わっていても、その回でまとめる。
+#[test]
+fn a_note_the_screen_has_just_saved_is_merged_at_once() {
+    let text = "# 2026-12-28\n\n- one\n- two\n- three\n- fo";
+    for is_saved in [true, false] {
+        let (server, a, b) = pair(&[("a.md", ITEMS)]);
+        a.edit("a.md", &ITEMS.replace("one", "1"));
+        a.sync_all(&server);
+        Bases::new(b.places.bases.clone()).keep(ITEMS.as_bytes()).unwrap();
+        b.write("a.md", text);
+        // まとめたものの日時は、手元の時計が進んでいても、未来にしない
+        date(&b.at("a.md"), SystemTime::now() + Duration::from_secs(30));
+        let is_ours = |body: &[u8]| is_saved && body == text.as_bytes();
+        let hooks = Hooks { is_saved: &is_ours, ..hooks(&|| false) };
+        let remote = Remote::new(server.clone());
+        let report = sync(&b.places, &remote, &mut Refused::default(), "競合", "daily", None, NOW, &hooks);
+        assert_eq!((report.stopped, report.work_left, report.conflicts), (None, !is_saved, vec![]));
+        if is_saved {
+            a.sync_all(&server);
+            assert_all(&server, &[&a, &b], &[("a.md", &text.replace("one", "1"))]);
+            assert!(fs::metadata(b.at("a.md")).unwrap().modified().unwrap() <= SystemTime::now());
+        }
+    }
+}
+
+/// ずっと先の日時のファイルは、書き終わったと分かる時が来ない。待ち続けず、控えに残す。
+#[test]
+fn a_file_dated_far_in_the_future_does_not_wait() {
+    let (server, _a, b) = half_written("a.md", &ITEMS.replace("one", "1"));
+    date(&b.at("a.md"), SystemTime::now() + Duration::from_secs(3600));
+    assert_eq!(b.sync_all(&server).conflicts, [b.at(COPY)]);
+    assert_eq!(b.read(COPY), Some(ITEMS.replace("one", "1")));
 }

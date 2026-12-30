@@ -1,7 +1,6 @@
 //! 1 つのメモの読み書き。開いただけでは書き込まず、外での変更を上書きしない。
-use super::merge::{is_cut, is_same_note, merge};
+use super::merge::{Base, Doubtful, merge_note};
 use super::search::Stamp;
-use crate::sync::MAX_NOTE_BYTES;
 use jiff::civil::DateTime;
 use std::ffi::OsStr;
 use std::fs;
@@ -13,7 +12,8 @@ use std::time::{Duration, SystemTime};
 
 /// ファイルが前に見たときのままかを確かめてから、書き終えるまで持つ。
 /// 同期は別のスレッドで同じファイルを置き換えるので、間に入ると、どちらかの内容が消える。
-/// 画面が待たされるので、持ったままディスクに届くのを待ったり、大きいファイルを読んだりしない。
+/// 画面が待たされるので、同期は、持ったままディスクに届くのを待ったり、大きいファイルを読んだりしない。
+/// 画面の保存は、確かめてから書き終えるまでを 1 つにするため、持ったまま 1 度だけディスクに届くのを待つ。
 static WRITES: Mutex<()> = Mutex::new(());
 /// `writing` で待っている数。
 static WAITING: AtomicUsize = AtomicUsize::new(0);
@@ -191,15 +191,13 @@ impl Document {
         }
         match theirs {
             Some(theirs) if self.disk.as_ref() != Some(&theirs) => {
-                let is_settled = || {
-                    let meta = fs::metadata(&self.path);
-                    meta.is_ok_and(|meta| Stamp::settled(&meta, options.time).is_some())
-                };
+                let meta = fs::metadata(&self.path);
+                let is_settled = meta.is_ok_and(|meta| Stamp::settled(&meta, options.time).is_some());
+                // まだ書いている途中かもしれない。まとめられるかは、書き終わった中身で決める。比べるのにも時間がかかる
+                if options.may_wait && !is_settled {
+                    return Ok(SaveOutcome::Deferred);
+                }
                 if std::str::from_utf8(&theirs).is_err() {
-                    // 書いている途中で、文字の間で切れているだけかもしれない
-                    if options.may_wait && !is_settled() {
-                        return Ok(SaveOutcome::Deferred);
-                    }
                     if options.is_leaving {
                         let copy = self.keep_copy(&ours, now)?;
                         self.kept = Some(ours);
@@ -211,19 +209,16 @@ impl Document {
                     ));
                 }
                 // 書いている途中のものとまとめて置き換えると、残りが、もう名前のないファイルに書かれて消える
-                let is_cut = !self.has_failed && self.disk.as_ref().is_some_and(|disk| is_cut(disk, &theirs));
-                let merged = self.merged(&theirs, &ours, options.is_daily);
-                if is_cut || merged.is_some() {
-                    let is_settled = is_settled();
-                    if !is_settled && options.may_wait {
-                        return Ok(SaveOutcome::Deferred);
-                    }
-                    if let Some(text) = merged.filter(|_| is_settled && !is_cut)
-                        && (text == theirs || self.put_at_once(&text, || replacing(&theirs)))
-                    {
-                        self.adopt(text);
-                        return Ok(SaveOutcome::Merged);
-                    }
+                // 前の保存に失敗していれば、書けなかった行を、外で消したことになる
+                let base = self.disk.as_ref().filter(|_| is_settled && !self.has_failed);
+                let merged = base.and_then(|base| {
+                    merge_note(Base::Known(base), &theirs, &ours, options.is_daily, Doubtful::First)
+                });
+                if let Some(text) = merged
+                    && (text == theirs || self.put_at_once(&text, || replacing(&theirs)))
+                {
+                    self.adopt(text);
+                    return Ok(SaveOutcome::Merged);
                 }
                 let copy = self.keep_copy(&ours, now)?;
                 self.adopt(theirs);
@@ -259,16 +254,6 @@ impl Document {
         Ok(copy)
     }
 
-    /// 外で変わった `theirs` と、手元の `ours` の、両方の変更が入った中身。控えに回すなら None。
-    fn merged(&self, theirs: &[u8], ours: &[u8], is_daily: bool) -> Option<Vec<u8>> {
-        // 書きかけの中身とまとめると、書けなかった行を、外で消したことになる
-        let base = self.disk.as_ref().filter(|_| !self.has_failed)?;
-        if !is_daily && !(is_same_note(base, theirs) && is_same_note(base, ours)) {
-            return None;
-        }
-        merge(base, theirs, ours).filter(|text| text.len() as u64 <= MAX_NOTE_BYTES)
-    }
-
     /// ファイルを `text` に置き換える。直前に `replacing` を呼ぶ。外の変更はほかに残っていないかもしれないので、
     /// 途中で終わるとなくなる書き方しかできなければ、何も変えずに false。
     fn put_at_once(&self, text: &[u8], replacing: impl FnOnce()) -> bool {
@@ -288,6 +273,11 @@ impl Document {
             (now, seen) if now == *seen => DiskState::Same,
             _ => DiskState::Changed,
         })
+    }
+
+    /// 最後に見たディスクの中身。
+    pub(crate) fn on_disk(&self) -> Option<&[u8]> {
+        self.disk.as_deref()
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -858,6 +848,24 @@ mod tests {
             assert_eq!(fs::read_to_string(&path).unwrap(), format!("{written}{rest}- 手元\n"));
             assert_eq!(names(dir.path()), ["t.md"]);
         }
+    }
+
+    /// まとめられないように見えても、変わったばかりなら待つ。書き終われば、まとめられることもある。
+    #[test]
+    fn a_change_that_cannot_be_merged_yet_waits_too() {
+        let (dir, path, mut doc) = changed_on_both_sides("a\nb\nc\n", "a\nx", "a\nb\nC\n");
+        fs::write(&path, "a\nx").unwrap();
+        assert_eq!(save_with(&mut doc, false, true), SaveOutcome::Deferred);
+        assert_eq!((names(dir.path()), doc.is_dirty()), (vec!["t.md".into()], true));
+        // 待てないなら、すぐ控えに残す
+        assert!(matches!(save_with(&mut doc, false, false), SaveOutcome::Conflict { .. }));
+        let (dir, path, mut doc) = changed_on_both_sides("a\nb\nc\n", "a\nx", "a\nb\nC\n");
+        fs::write(&path, "a\nx\nb\nc\n").unwrap();
+        assert_eq!(save_with(&mut doc, false, true), SaveOutcome::Deferred);
+        age(&path);
+        assert_eq!(save_with(&mut doc, false, true), SaveOutcome::Merged);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a\nx\nb\nC\n");
+        assert_eq!(names(dir.path()), ["t.md"]);
     }
 
     /// 待てないときは、手元の内容を控えに残し、ほかのアプリに最後まで書かせる。

@@ -66,12 +66,18 @@ impl Device {
         fs::write(self.at(path), text).unwrap();
     }
 
-    /// 画面が保存したのと同じ。今の中身を取っておいてから書く。
+    /// 画面が保存したのと同じ。今の中身を取っておいてから書く。その後で、しばらくたったことにする。
     fn edit(&self, path: &str, text: &str) {
         if let Ok(before) = fs::read(self.at(path)) {
             Bases::new(self.places.bases.clone()).keep(&before).unwrap();
         }
         self.write(path, text);
+        self.settle(path);
+    }
+
+    /// ほかのアプリが書いてから、しばらくたったことにする。変わったばかりのファイルは、まとめるのを待つため。
+    fn settle(&self, path: &str) {
+        date(&self.at(path), SystemTime::now() - Duration::from_secs(60));
     }
 
     /// 取っておいた、書き換える前の中身。
@@ -195,7 +201,14 @@ fn bases_folder(folder: &Path) -> PathBuf {
 
 /// 画面に伝えることは、捨てる。
 fn hooks(stop: &dyn Fn() -> bool) -> Hooks<'_> {
-    Hooks { stop, removing: &|_| {}, renamed: &|_, _| {}, copied: &|_| {}, written: &|_| {} }
+    Hooks {
+        stop,
+        removing: &|_| {},
+        renamed: &|_, _| {},
+        copied: &|_| {},
+        written: &|_| {},
+        is_saved: &|_| false,
+    }
 }
 
 fn tree(folder: &Path) -> BTreeMap<String, String> {
@@ -398,7 +411,10 @@ fn last_seq(server: &FakeServer) -> u64 {
 }
 
 fn make_old(file: &Path, secs: u64) {
-    let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000 + secs);
+    date(file, SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000 + secs));
+}
+
+fn date(file: &Path, time: SystemTime) {
     fs::File::options().write(true).open(file).unwrap().set_modified(time).unwrap();
 }
 

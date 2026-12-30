@@ -172,6 +172,7 @@ pub struct Syncing {
     fates: Fates,
     arrived: Arrived,
     moved: Moved,
+    last_saved: Saved,
     /// 今の回か、つなぐことを始める前の様子。
     before: Phase,
     /// 使う人に渡すよう頼まれた鍵。ほかのことが済んでから用意する。
@@ -258,6 +259,11 @@ impl Syncing {
         self.is_busy() || !self.based.contains(path)
     }
 
+    /// 画面が、`body` をファイルに書き終えた。
+    pub(super) fn has_written(&self, body: &[u8]) {
+        *self.last_saved.lock() = Some(body.to_owned());
+    }
+
     /// `path` の中身を取っておいた。
     pub(super) fn has_base(&mut self, path: &Path) {
         self.based.insert(path.to_owned());
@@ -297,13 +303,15 @@ impl Syncing {
             Job::Connect { .. } => Doing::Connect,
             Job::Forget => Doing::Forget,
         });
-        let link = self.link.get_or_insert_with(|| {
-            Link::new(config_dir, &self.outside, &self.fates, &self.arrived, &self.moved, &self.waker)
-        });
+        let new_link = || {
+            let (fates, arrived, moved) = (&self.fates, &self.arrived, &self.moved);
+            Link::new(config_dir, &self.outside, fates, arrived, moved, &self.last_saved, &self.waker)
+        };
+        let link = self.link.get_or_insert_with(new_link);
         let order = Order { turn: self.turn, cancel: link.cancel.clone(), job };
         let Err(order) = link.send(order) else { return };
         // スレッドが終わってしまっていた
-        let link = Link::new(config_dir, &self.outside, &self.fates, &self.arrived, &self.moved, &self.waker);
+        let link = new_link();
         let sent = link.send(Order { cancel: link.cancel.clone(), ..*order });
         debug_assert!(sent.is_ok(), "始めたばかりのスレッドは、頼みを待っている");
         self.link = Some(link);
@@ -535,6 +543,21 @@ impl Arrived {
     }
 }
 
+/// 画面が最後に保存した中身。丸ごと置き換えているので、同期は、書いている途中かを疑わずに、すぐまとめられる。
+/// 1 つしか覚えない。ほかのメモは、変わったばかりなら少し待つだけ。
+#[derive(Clone, Default)]
+struct Saved(Arc<Mutex<Option<Vec<u8>>>>);
+
+impl Saved {
+    fn lock(&self) -> MutexGuard<'_, Option<Vec<u8>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is(&self, body: &[u8]) -> bool {
+        self.lock().as_deref() == Some(body)
+    }
+}
+
 /// 同期で名前が変わったファイルの、前と今のパス。変わった順。一覧と戻る・進むを、開いていないメモにも付いていかせる。
 #[derive(Clone, Default)]
 struct Moved(Arc<Mutex<Vec<(PathBuf, PathBuf)>>>);
@@ -655,6 +678,7 @@ impl Link {
         fates: &Fates,
         arrived: &Arrived,
         moved: &Moved,
+        saved: &Saved,
         waker: &Option<Waker>,
     ) -> Link {
         let mut worker = Worker {
@@ -664,6 +688,7 @@ impl Link {
             fates: fates.clone(),
             arrived: arrived.clone(),
             moved: moved.clone(),
+            saved: saved.clone(),
             waker: waker.clone(),
             refused: Refused::default(),
         };
@@ -769,6 +794,7 @@ struct Worker {
     fates: Fates,
     arrived: Arrived,
     moved: Moved,
+    saved: Saved,
     waker: Option<Waker>,
     refused: Refused,
 }
@@ -857,6 +883,7 @@ impl Worker {
                 self.arrived.lock().extend_from_slice(files);
                 Alarm(self.waker.clone()).ring();
             },
+            is_saved: &|body| self.saved.is(body),
         };
         if round.is_asked {
             self.refused = Refused::default();
@@ -1918,6 +1945,7 @@ mod tests {
                 fates: Fates::default(),
                 arrived: Arrived::default(),
                 moved: Moved::default(),
+                saved: Saved::default(),
                 waker: None,
                 refused: Refused::default(),
             };
@@ -1926,6 +1954,102 @@ mod tests {
             assert_eq!(worker.connect(&account, Some(&folder), None, &Cancel::default()), Ok(()));
             assert_eq!(worker.config_dir.join(BASES).exists(), is_kept, "{record:?}");
         }
+    }
+
+    /// しばらく前に変わったことにする。
+    fn age(file: &Path) {
+        let time = SystemTime::now() - Duration::from_secs(60);
+        fs::File::options().write(true).open(file).unwrap().set_modified(time).unwrap();
+    }
+
+    /// 同期に、書き終わっていると伝えるのは、画面がファイルに書いたものだけ。
+    #[test]
+    fn only_a_text_the_screen_has_written_counts_as_saved() {
+        let (_dir, notes, mut state) = opened(&["a.md"]);
+        let (note, saved) = (notes.join("a.md"), state.syncing.last_saved.clone());
+        let is_written = || saved.is(&fs::read(&note).unwrap());
+        let edit = |state: &mut State, text: &str| {
+            state.edit = rune::TextEdit::new(text);
+            state.save()
+        };
+        assert!(edit(&mut state, "# a\n1\n2\n3\n"));
+        assert!(!is_written(), "同期がオフなら覚えない");
+        state.config.sync_url = Some("https://example.com".to_owned());
+        assert!(edit(&mut state, "# a\n1\n2\n3\n4\n"));
+        assert!(is_written());
+        // ほかのアプリが書いたもの。手元の変更がもう入っていれば、読むだけ
+        fs::write(&note, "# a\n1\nB\n3\nD\n").unwrap();
+        age(&note);
+        assert!(!is_written());
+        assert!(edit(&mut state, "# a\n1\n2\n3\nD\n"));
+        assert_eq!(state.edit.text, "# a\n1\nB\n3\nD\n");
+        assert!(!is_written());
+        // まとめて書いた
+        fs::write(&note, "# a\nA\nB\n3\nD\n").unwrap();
+        age(&note);
+        assert!(edit(&mut state, "# a\n1\nB\n3\nD\nE\n"));
+        assert_eq!(fs::read_to_string(&note).unwrap(), "# a\nA\nB\n3\nD\nE\n");
+        assert!(is_written());
+    }
+
+    /// 打っている間に、同期が、保存したばかりの中身とほかの端末の変更をまとめて書いた。打った文字も、次の保存で入る。
+    #[test]
+    fn a_merge_that_lands_under_unsaved_typing_is_combined_with_it() {
+        const TEXT: &str = "# a\n1\n2\n3\n4\n";
+        let (_dir, notes, mut state) = opened(&["a.md"]);
+        let note = notes.join("a.md");
+        state.config.sync_url = Some("https://example.com".to_owned());
+        state.edit = rune::TextEdit::new(TEXT);
+        assert!(state.save());
+        let server = sync::fake::FakeServer::default();
+        let other = server.clone();
+        let transport = move |_: &Account, _: &Cancel| -> Box<dyn Transport> { Box::new(server.clone()) };
+        let mut worker = Worker {
+            outside: Outside { transport: Arc::new(transport), keys: Arc::new(NoKeys), ..Outside::default() },
+            config_dir: state.config_dir.clone(),
+            key: Some("a".repeat(64)),
+            fates: state.syncing.fates.clone(),
+            arrived: state.syncing.arrived.clone(),
+            moved: state.syncing.moved.clone(),
+            saved: state.syncing.last_saved.clone(),
+            waker: None,
+            refused: Refused::default(),
+        };
+        let mut sync = || {
+            let round = Round {
+                url: "https://example.com".into(),
+                folder: notes.clone(),
+                conflict_label: "競合",
+                daily: "daily".into(),
+                answer: None,
+                is_asked: false,
+            };
+            let Ok(Reply::Synced(_, report)) = worker.sync(round, &Cancel::default()) else { panic!() };
+            assert_eq!((report.stopped, report.work_left, report.conflicts), (None, false, vec![]));
+        };
+        sync();
+        // 画面が答えを受け取ったのと同じ。次の保存で、また取っておく
+        state.syncing.based.clear();
+        let body = TEXT.replace('1', "一").into_bytes();
+        let base = other.rows().last().unwrap().seq;
+        let hash = rune_sha::hex_lower(&rune_sha::sha256(&body));
+        let upload = sync::Upload { path: "a.md".into(), base, hash, modified: None, body };
+        Remote::new(other).put(vec![upload]).remove(0).unwrap();
+
+        state.edit = rune::TextEdit::new(TEXT.replace('3', "三"));
+        assert!(state.save());
+        // まだ保存していない
+        state.edit = rune::TextEdit::new(TEXT.replace('3', "三") + "5\n");
+        sync();
+        assert_eq!(fs::read_to_string(&note).unwrap(), "# a\n一\n2\n三\n4\n");
+        age(&note);
+        state.check_disk();
+        state.flush();
+        let all = "# a\n一\n2\n三\n4\n5\n";
+        assert_eq!((&*state.edit.text, &*fs::read_to_string(&note).unwrap()), (all, all));
+        assert_eq!((fs::read_dir(&notes).unwrap().count(), &state.notice), (1, &None));
+        sync();
+        assert_eq!(fs::read_to_string(&note).unwrap(), all);
     }
 
     /// 同期と同じ決まりで、デイリーノートを見分ける。

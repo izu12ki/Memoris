@@ -5,7 +5,7 @@ use super::{
     Base, Halted, Incoming, Outgoing, Refused, Round, Skip, between, group_len, hash, max_bytes, stopped,
 };
 use crate::store::{
-    Replacement, Stamp, conflict_path, daily_start, is_same_note, merge, merge_guessed, wait_for_disk,
+    self, Doubtful, Replacement, Stamp, conflict_path, daily_start, merge_note, wait_for_disk,
     writing_after_others,
 };
 use crate::sync::files::{
@@ -13,15 +13,16 @@ use crate::sync::files::{
 };
 use crate::sync::moves::is_moved_text;
 use crate::sync::scan::is_gone;
-use crate::sync::{
-    Changes, Entry, Failure, Kind, Local, MAX_NOTE_BYTES, Merging, Record, Row, Transport, Unknown, key,
-};
+use crate::sync::{Changes, Entry, Failure, Kind, Local, Merging, Record, Row, Transport, Unknown, key};
 use jiff::ToSpan as _;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+
+/// これより先の未来の日時のファイルは、書き終わったかが分かるまで待たない。ずっと分からないことがある。
+const FUTURE: Duration = Duration::from_secs(60);
 
 /// 1 つのファイルを書けなかった理由。
 pub(super) enum Failed {
@@ -49,6 +50,15 @@ pub(super) struct Seen {
     pub(super) body: Vec<u8>,
     /// 同じなら中身も同じとみなせるときだけある。
     pub(super) stamp: Option<Stamp>,
+}
+
+/// 手元の内容と、サーバーの内容をまとめた結果。
+enum Tried {
+    Merged(Vec<u8>),
+    /// まとめられない。控えに回す。
+    Apart,
+    /// 手元のファイルが変わったばかり。何もせず、次の回に試す。
+    TooEarly,
 }
 
 impl<T: Transport> Round<'_, T> {
@@ -288,7 +298,14 @@ impl<T: Transport> Round<'_, T> {
             self.work_left = true;
             return Ok(None);
         };
-        let merged = file.base.as_ref().and_then(|base| self.merge(base, &local.path, body, &seen.body));
+        let merged = match self.merge(file, local, body, &seen)? {
+            Tried::Merged(text) => Some(text),
+            Tried::Apart => None,
+            Tried::TooEarly => {
+                self.work_left = true;
+                return Ok(None);
+            }
+        };
         // 手元の変更が、すべてサーバーの中身に入っていれば、受け取るだけでよい
         let has_ours = merged.as_deref() == Some(body);
         if let Some(text) = merged.filter(|_| !has_ours)
@@ -332,24 +349,29 @@ impl<T: Transport> Round<'_, T> {
         }
     }
 
-    /// `path` の、サーバーの `body` と `ours` の、両方の変更が入った中身。控えに回すなら None。
-    /// 消して作り直したメモや、空いた名前に書いたメモは、元の中身とは別のもの。デイリーノートの名前は、使い直さない。
-    fn merge(&self, base: &Base, path: &str, body: &[u8], ours: &[u8]) -> Option<Vec<u8>> {
-        if is_moved_text(ours) {
-            return None;
-        }
-        let text = match base {
-            Base::Known(hash) => {
-                let base = self.bases.find(hash)?;
-                let is_same = |other| is_same_note(&base, other);
-                if self.daily_date(path).is_none() && !(is_same(body) && is_same(ours)) {
-                    return None;
-                }
-                merge(&base, body, ours)
-            }
-            Base::Daily(date) => merge_guessed(daily_start(*date).as_bytes(), body, ours),
-        }?;
-        (text.len() as u64 <= MAX_NOTE_BYTES).then_some(text)
+    /// サーバーの `body` と、手元の `seen` をまとめる。
+    /// 消して作り直したメモや、空いた名前に書いたメモは、元の中身とは別のものなので、まとめない。
+    fn merge(&self, file: &Incoming, local: &Local, body: &[u8], seen: &Seen) -> io::Result<Tried> {
+        let base = file.base.as_ref().filter(|_| !is_moved_text(&seen.body));
+        let (text, is_guessed) = match base {
+            Some(Base::Known(hash)) => (self.bases.find(hash), false),
+            Some(Base::Daily(date)) => (Some(daily_start(*date).into_bytes()), true),
+            None => (None, false),
+        };
+        let Some(text) = text else { return Ok(Tried::Apart) };
+        let doubtful = if (self.hooks.is_saved)(&seen.body) {
+            Doubtful::Neither
+        } else if seen.stamp.is_some() {
+            Doubtful::Second
+        } else {
+            // ほかのアプリが、まだ書いている途中かもしれない。まとめると、残りの行を消したことになる
+            let is_far = fs::metadata(&seen.target)?.modified()? > SystemTime::now() + FUTURE;
+            return Ok(if is_far { Tried::Apart } else { Tried::TooEarly });
+        };
+        let base = if is_guessed { store::Base::Guessed(&text) } else { store::Base::Known(&text) };
+        let is_daily = self.daily_date(&local.path).is_some();
+        let merged = merge_note(base, body, &seen.body, is_daily, doubtful);
+        Ok(merged.map_or(Tried::Apart, Tried::Merged))
     }
 
     /// まとめた `text` に置き換えて、`write_over` と同じものを返し、送るものを `to_send` に入れる。
@@ -364,8 +386,8 @@ impl<T: Transport> Round<'_, T> {
         text: &[u8],
         to_send: &mut Option<Outgoing>,
     ) -> Result<Option<Option<String>>, Failed> {
-        // 後で書いたほうの日時にする
-        let time = fs::metadata(&seen.target)?.modified()?.max(modified(&file.row));
+        // 後で書いたほうの日時にする。手元の時計が進んでいたことがあっても、未来にはしない
+        let time = fs::metadata(&seen.target)?.modified()?.max(modified(&file.row)).min(SystemTime::now());
         let Some(new) = Replacement::prepare(&seen.target, text)?.dated(time).at_once() else {
             return Ok(None);
         };
