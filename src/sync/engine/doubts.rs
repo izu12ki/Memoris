@@ -32,6 +32,19 @@ impl<T: Transport> Round<'_, T> {
     pub(super) fn resolve(&mut self, key: &str, local: Option<&Local>) -> bool {
         let Some(old) = self.record.doubts.get(key) else { return false };
         let (old, mut doubt) = (old.clone(), old.clone());
+        if let Some(merging) = doubt.merging.take() {
+            if local.is_some_and(|local| local.hash == merging.hash) {
+                // まとめたものを書き終えていた。手元は、その行の上で変えたもの
+                if self.waiting.get(key).is_some_and(|row| row.seq <= merging.row.seq) {
+                    self.waiting.remove(key);
+                }
+                doubt.answer(merging.row.seq, self.received_at);
+                self.record.files.insert(key.to_owned(), merging.row);
+            } else {
+                // 様子が同じなら、まだ書いていない。違えば、人がどの中身の上に書いたかは分からない
+                doubt.is_edited |= local.and_then(stamp_now) != merging.before;
+            }
+        }
         if let Some(change) = doubt.change.take() {
             match local.filter(|local| change.hash.as_ref() == Some(&local.hash)) {
                 // 書き終えていた。手元は、その行のまま

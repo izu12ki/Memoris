@@ -842,6 +842,7 @@ impl Worker {
             record: self.record_file(),
             removed: self.config_dir.join("removed"),
             moves: self.config_dir.join(MOVES_FILE),
+            bases: self.config_dir.join(BASES),
             windows: cfg!(windows),
         };
         let hooks = Hooks {
@@ -898,14 +899,14 @@ impl Worker {
             // 戻せなければ、これ以上できることはない
             over.inspect_err(|_| drop(Config::set_sync_url(&file, old_url)))
         });
-        let is_other_folder = written.map_err(|e| {
+        let is_base_stale = written.map_err(|e| {
             let _ = match old_key {
                 Some(old) => keys.save(dir, &old),
                 None => keys.forget(dir),
             };
             NotConnected::Settings(e.to_string())
         })?;
-        if is_other_folder {
+        if is_base_stale {
             let _ = self.bases().clear();
         }
         self.key = Some(account.key.clone());
@@ -1835,6 +1836,71 @@ mod tests {
             end(&mut state);
         }
         assert!(save_keeps(&mut state));
+    }
+
+    /// 鍵を持たずに、保管するだけ。
+    struct NoKeys;
+
+    impl Keys for NoKeys {
+        fn load(&self, _: &Path) -> io::Result<Option<String>> {
+            Ok(None)
+        }
+        fn load_or_make(&self, _: &Path) -> io::Result<String> {
+            Ok(String::new())
+        }
+        fn save(&self, _: &Path, _: &str) -> io::Result<()> {
+            Ok(())
+        }
+        fn forget(&self, _: &Path) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// 記録がないか、壊れていれば、取っておいた中身を元にするものはない。同じフォルダの記録があれば残す。
+    #[test]
+    fn connecting_without_a_record_removes_the_bases() {
+        for (record, is_kept) in [(None, false), (Some("{"), false), (Some(""), true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (folder, config_dir) = (dir.path().join("notes"), dir.path().join("config"));
+            fs::create_dir_all(&folder).unwrap();
+            fs::create_dir_all(&config_dir).unwrap();
+            let file = config_dir.join("sync.json");
+            match record {
+                Some("") => sync::Record::new("id".into(), &folder).save(&file).unwrap(),
+                Some(text) => fs::write(&file, text).unwrap(),
+                None => {}
+            }
+            let server = sync::fake::FakeServer::default();
+            let transport = move |_: &Account, _: &Cancel| -> Box<dyn Transport> { Box::new(server.clone()) };
+            let outside =
+                Outside { transport: Arc::new(transport), keys: Arc::new(NoKeys), ..Outside::default() };
+            let mut worker = Worker {
+                outside,
+                config_dir,
+                key: None,
+                fates: Fates::default(),
+                arrived: Arrived::default(),
+                moved: Moved::default(),
+                waker: None,
+                refused: Refused::default(),
+            };
+            worker.bases().keep(b"a").unwrap();
+            let account = Account { url: "https://example.com".into(), key: "a".repeat(64) };
+            assert_eq!(worker.connect(&account, Some(&folder), None, &Cancel::default()), Ok(()));
+            assert_eq!(worker.config_dir.join(BASES).exists(), is_kept, "{record:?}");
+        }
+    }
+
+    /// 同期をやめている途中でスレッドが終わっても、取っておいた中身を残さない。
+    #[test]
+    fn bases_are_removed_even_if_the_thread_dies_while_stopping() {
+        let (_dir, _, mut state) = opened(&["a.md"]);
+        state.config.sync_url = Some("https://example.com".to_owned());
+        assert!(save_keeps(&mut state));
+        state.config.sync_url = None;
+        state.syncing.doing = Some(Doing::Forget);
+        state.thread_died();
+        assert!(!state.config_dir.join(BASES).exists());
     }
 
     /// 前の名前に届いた別のメモを開いたら、そのメモを出す。

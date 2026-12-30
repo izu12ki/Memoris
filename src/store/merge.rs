@@ -9,14 +9,12 @@ const MAX_EDITS: usize = 1000;
 
 /// `base` を別々に書き換えた 2 つを、行ごとにまとめる。まとめられなければ None。
 /// `first` は先に届いていたほう。同じ場所に足した行は上に置き、改行コードと BOM もこちらに合わせる。
-#[cfg_attr(not(test), expect(dead_code, reason = "同期と保存から使う"))]
 pub(crate) fn merge(base: &[u8], first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
     combine(base, first, second, false)
 }
 
 /// `base` が、推し量った元の中身のとき。両方が同じ行を足していれば、前に同期した文章が
 /// 両方に入っているとみて、None にする。まとめると、同じ文章が 2 回入る。
-#[cfg_attr(not(test), expect(dead_code, reason = "今日のノートの同期から使う"))]
 pub(crate) fn merge_guessed(base: &[u8], first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
     combine(base, first, second, true)
 }

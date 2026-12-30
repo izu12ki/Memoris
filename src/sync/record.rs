@@ -68,6 +68,8 @@ pub struct Doubt {
     pub is_edited: bool,
     /// 同期が、手元のファイルを変えようとした。
     pub change: Option<Change>,
+    /// 同期が、手元とサーバーの変更をまとめて書こうとした。ある間は、`is_edited` は false で、`change` は None。
+    pub merging: Option<Merging>,
 }
 
 /// 答えの届いていない要求。
@@ -108,7 +110,6 @@ impl Doubt {
     /// サーバーの行は `seq` で、手元と同じ。その上にまだ届くことがある要求だけを、覚えておく。
     pub fn answer(&mut self, seq: u64, now: SystemTime) {
         *self = self.split_late(seq);
-        (self.is_edited, self.change) = (false, None);
         self.sent.values_mut().chain(&mut self.deletion).for_each(|sending| sending.is_answered = true);
         self.expire(now);
     }
@@ -138,6 +139,17 @@ pub struct Change {
     pub hash: Option<String>,
     /// 変える前のファイル。今も同じなら、まだ変えていない。ファイルがなければ None。
     pub before: Option<Stamp>,
+}
+
+/// まとめたものを手元に書く前の様子。書き終えていれば、手元は `row` の上で変えたものになる。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Merging {
+    /// まとめた中身の `hash`。
+    pub hash: String,
+    /// 書く前のファイル。今も同じなら、まだ書いていない。
+    pub before: Option<Stamp>,
+    /// まとめたサーバーの行。`stamp` は None。
+    pub row: Entry,
 }
 
 impl Record {
@@ -205,14 +217,6 @@ impl Record {
     /// フォルダのパスが UTF-8 でなければ、別のフォルダと取り違えないよう、書かずに Err。
     pub fn save(&self, file: &Path) -> io::Result<()> {
         let folder = self.folder.to_str().ok_or(ErrorKind::InvalidData)?;
-        let entry = |entry: &Entry| {
-            json!({
-                "path": (entry.path.as_str()),
-                "seq": (entry.seq),
-                "hash": (entry.hash.as_str()),
-                "stamp": (entry.stamp.as_ref().map_or(Value::Null, write_stamp)),
-            })
-        };
         let row = |row: &Row| {
             json!({
                 "path": (row.path.as_str()),
@@ -228,7 +232,7 @@ impl Record {
             "server": (self.server.as_str()),
             "folder": folder,
             "since": (self.since),
-            "files": (Value::Array(self.files.values().map(entry).collect())),
+            "files": (Value::Array(self.files.values().map(write_entry).collect())),
             "waiting": (Value::Array(self.waiting.iter().map(row).collect())),
             "unknown": (Value::Array(self.unknown.values().map(|row| row.value.clone()).collect())),
             "doubts": (Value::Array(self.doubts.iter().map(write_doubt).collect())),
@@ -241,9 +245,12 @@ impl Record {
 
 /// 別のフォルダにつなぎ直すとき、`file` の記録を、`folder` の初めての同期のものにする。
 /// 前のフォルダから送った要求は、まだ届くことがあるので、その印だけは残す。同じフォルダの記録には触らない。
-/// 前のフォルダの記録があったら true。
+/// 取っておいた元の中身が、今の記録のものでなくなったら true。別のフォルダのものだったか、記録を読めないとき。
 pub fn start_over(file: &Path, folder: &Path, now: SystemTime) -> io::Result<bool> {
-    let Some(old) = Record::load(file).filter(|record| record.folder != folder) else { return Ok(false) };
+    let Some(old) = Record::load(file) else { return Ok(true) };
+    if old.folder == folder {
+        return Ok(false);
+    }
     let mut doubts = old.doubts;
     doubts.retain(|_, doubt| {
         // 手元の中身と、変えかけたファイルのことは、前のフォルダの話
@@ -260,6 +267,15 @@ pub fn start_over(file: &Path, folder: &Path, now: SystemTime) -> io::Result<boo
     });
     Record { doubts, ..Record::new(old.server, folder) }.save(file)?;
     Ok(true)
+}
+
+fn write_entry(entry: &Entry) -> Value {
+    json!({
+        "path": (entry.path.as_str()),
+        "seq": (entry.seq),
+        "hash": (entry.hash.as_str()),
+        "stamp": (entry.stamp.as_ref().map_or(Value::Null, write_stamp)),
+    })
 }
 
 fn read_entry(value: &Value) -> Option<Entry> {
@@ -292,12 +308,20 @@ fn write_doubt((key, doubt): (&String, &Doubt)) -> Value {
         let before = change.before.as_ref().map_or(Value::Null, write_stamp);
         json!({ "hash": (change.hash.as_ref().map_or(Value::Null, hash)), "before": before })
     });
+    let merging = doubt.merging.as_ref().map_or(Value::Null, |merging| {
+        let before = merging.before.as_ref().map_or(Value::Null, write_stamp);
+        json!({ "hash": (merging.hash.as_str()), "before": before, "row": (write_entry(&merging.row)) })
+    });
+    // 0.12.0 は `merging` を読まない。まとめたものを、書き換えていない手元とみなして上書きしないよう、
+    // 人が変えたものと伝えて、控えを残させる
+    let is_edited = doubt.is_edited || doubt.merging.is_some();
     json!({
         "key": (key.as_str()),
         "sent": (Value::Array(doubt.sent.iter().map(|(hash, one)| write_sending(Some(hash), one)).collect())),
         "deletion": (doubt.deletion.as_ref().map_or(Value::Null, |one| write_sending(None, one))),
-        "edited": (doubt.is_edited),
+        "edited": is_edited,
         "change": change,
+        "merging": merging,
     })
 }
 
@@ -348,13 +372,20 @@ fn read_doubts(value: &Value) -> Option<BTreeMap<String, Doubt>> {
         let before = maybe(value.get("before")?, read_stamp)?;
         Some(Change { hash: maybe(value.get("hash")?, hash)?, before })
     };
+    let merging = |value: &Value| {
+        let before = maybe(value.get("before")?, read_stamp)?;
+        Some(Merging { hash: hash(value.get("hash")?)?, before, row: read_entry(value.get("row")?)? })
+    };
     let sent = |value: &Value| Some((hash(value.get("hash")?)?, read_sending(value)?));
     let doubt = |value: &Value| {
+        // 前の版の記録にはない
+        let merging = value.get("merging").map_or(Some(None), |value| maybe(value, merging))?;
         let doubt = Doubt {
             sent: value.get("sent")?.as_array()?.iter().map(sent).collect::<Option<_>>()?,
             deletion: maybe(value.get("deletion")?, read_sending)?,
-            is_edited: value.get("edited")?.as_bool()?,
+            is_edited: value.get("edited")?.as_bool()? && merging.is_none(),
             change: maybe(value.get("change")?, change)?,
+            merging,
         };
         Some((value.get("key")?.as_str()?.to_owned(), doubt))
     };
@@ -455,7 +486,7 @@ mod tests {
         }
     }
 
-    fn doubts() -> [(&'static str, Doubt); 5] {
+    fn doubts() -> [(&'static str, Doubt); 6] {
         let sending = |is_answered| Sending {
             at: SystemTime::UNIX_EPOCH + LATE,
             base: 9,
@@ -464,7 +495,10 @@ mod tests {
         };
         let before = Some(stamp(SystemTime::UNIX_EPOCH));
         let hash = Some(HASH.to_owned());
+        let row = Entry { path: "Merging.md".into(), seq: 8, hash: "d".repeat(64), stamp: None };
+        let merging = Some(Merging { hash: HASH.into(), before: before.clone(), row });
         [
+            ("merging.md", Doubt { merging, ..Doubt::default() }),
             (
                 "doubt.md",
                 Doubt {
@@ -548,6 +582,28 @@ mod tests {
             doubt.sent.values_mut().chain(&mut doubt.deletion).for_each(|one| one.is_reused = false);
         }
         assert_eq!(Record::load(&file), Some(old));
+    }
+
+    /// 0.12.0 は `merging` を読まない。`edited` に従って、控えを残させる。
+    #[test]
+    fn a_merge_looks_like_an_edit_to_older_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sync.json");
+        let (key, doubt) = doubts().into_iter().find(|(_, doubt)| doubt.merging.is_some()).unwrap();
+        let one = Record { doubts: [(key.into(), doubt)].into(), ..record() };
+        one.save(&file).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        let value = rune_json::parse_owned(&text).unwrap();
+        let written = &value.get("doubts").unwrap().as_array().unwrap()[0];
+        assert_eq!(written.get("edited").unwrap().as_bool(), Some(true));
+        assert!(written.get("change").unwrap().is_null());
+        assert_eq!(Record::load(&file), Some(one.clone()));
+        // 前の版の記録には `merging` がない
+        let start = text.find(r#","merging":{"#).unwrap();
+        let end = start + text[start..].find("}}").unwrap() + "}}".len();
+        fs::write(&file, format!("{}{}", &text[..start], &text[end..])).unwrap();
+        let edited = Doubt { is_edited: true, ..Doubt::default() };
+        assert_eq!(Record::load(&file), Some(Record { doubts: [(key.into(), edited)].into(), ..one }));
     }
 
     /// 種類を増やした新しい版の代わりに、この版が知っている種類の行を、知らないものとして保存しておく。
@@ -635,6 +691,8 @@ mod tests {
             with(r#""deletion":null"#, r#""x":null"#),
             with(&"f".repeat(64), "h"),
             with(r#""before":null"#, r#""x":null"#),
+            with(r#""merging":{"#, r#""merging":1,"x":{"#),
+            with(r#""row":{"#, r#""row":null,"x":{"#),
             // 1 秒を超えるナノ秒と、表せない時刻
             with("123456700", "1000000000"),
             with("1800000000,123456700", "18446744073709551615,999999999"),
@@ -665,8 +723,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("sync.json");
         let now = SystemTime::now();
-        start_over(&file, Path::new("/new"), now).unwrap();
+        // 記録がないか、壊れていれば、取っておいた中身はどの記録のものでもない
+        assert!(start_over(&file, Path::new("/new"), now).unwrap());
         assert!(!file.exists(), "記録がなければ、作らない");
+        fs::write(&file, "{").unwrap();
+        assert!(start_over(&file, Path::new("/new"), now).unwrap());
 
         let sending = |minutes: u64, is_answered| Sending {
             at: now - Duration::from_secs(minutes * 60),
@@ -681,14 +742,15 @@ mod tests {
             deletion: Some(sending(5, false)),
             is_edited: true,
             change: Some(Change { hash: None, before: None }),
+            merging: None,
         };
         let old = Doubt { sent: [sent('d', sending(40, false))].into(), is_edited: true, ..Doubt::default() };
         let before = Record { doubts: [("a.md".into(), doubt), ("b.md".into(), old)].into(), ..record() };
         before.save(&file).unwrap();
-        start_over(&file, &before.folder, now).unwrap();
+        assert!(!start_over(&file, &before.folder, now).unwrap());
         assert_eq!(Record::load(&file), Some(before.clone()), "同じフォルダなら、何もしない");
 
-        start_over(&file, Path::new("/new"), now).unwrap();
+        assert!(start_over(&file, Path::new("/new"), now).unwrap());
         // 新しいフォルダの中身とは関係がないので、後で届いても、手元の文章を残す側にする
         let kept = Doubt {
             sent: [sent('a', sending(30, true)), sent('c', sending(1, true))].into(),

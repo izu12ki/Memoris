@@ -1,15 +1,22 @@
 //! サーバーの変更を受け取り、端末のファイルを書き、外し、名前を変える。
 use super::plan::Plan;
 use super::send::Answers;
-use super::{Halted, Incoming, Outgoing, Refused, Round, Skip, between, group_len, hash, max_bytes, stopped};
-use crate::store::{Replacement, Stamp, conflict_path, wait_for_disk, writing_after_others};
+use super::{
+    Base, Halted, Incoming, Outgoing, Refused, Round, Skip, between, group_len, hash, max_bytes, stopped,
+};
+use crate::store::{
+    Replacement, Stamp, conflict_path, daily_start, merge, merge_guessed, wait_for_disk, writing_after_others,
+};
 use crate::sync::files::{
     file_name, join, keys_in, name_on_disk, names_in, parent, removed_path, write_durably,
 };
 use crate::sync::moves::is_moved_text;
 use crate::sync::scan::is_gone;
-use crate::sync::{Changes, Entry, Failure, Kind, Local, Record, Row, Transport, Unknown, key};
+use crate::sync::{
+    Changes, Entry, Failure, Kind, Local, MAX_NOTE_BYTES, Merging, Record, Row, Transport, Unknown, key,
+};
 use jiff::ToSpan as _;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
@@ -52,6 +59,8 @@ impl<T: Transport> Round<'_, T> {
             self.waiting.clear();
             self.is_dirty = true;
             *self.full = Refused::default();
+            // 消せずに残っても、どの行の元にもならない
+            let _ = self.bases.clear();
         }
         self.full.follow(self.remote.usage());
         // 覚えられないなら、何かを動かす前にやめる
@@ -61,8 +70,11 @@ impl<T: Transport> Round<'_, T> {
     /// サーバーの変更を `waiting` に入れる。前から待っているものより新しい行が来たら true。
     pub(super) fn receive(&mut self) -> Result<bool, Halted> {
         self.received_at = SystemTime::now();
+        let stale = std::mem::take(&mut self.stale);
         let Changes { rows, unknown, next: since } =
             self.remote.changes(self.record.since).map_err(|e| Some(stopped(e)))?;
+        let seqs = rows.iter().map(|row| row.seq).chain(unknown.iter().map(|row| row.seq));
+        self.trust_refusals(stale, seqs.collect());
         let mut is_new = false;
         for row in rows {
             is_new |= !self.sent.contains(&row.seq) && self.wait_for(row);
@@ -76,6 +88,21 @@ impl<T: Transport> Round<'_, T> {
             self.is_dirty = true;
         }
         Ok(is_new)
+    }
+
+    /// 断られた要求が 1 度も届いていないと分かれば、`doubts` から除く。同じものをまとめ直せる。
+    /// 答えは断られても、その前に通信がやり直されて、1 度は届いていたのかもしれない。そのときの行は、断られたときの行に
+    /// 置き換わったので、受け取った変更の `seq` が 1 つ抜ける。抜けがなければ、届いていない。
+    fn trust_refusals(&mut self, stale: BTreeMap<String, (String, u64)>, seqs: BTreeSet<u64>) {
+        let mut until = self.record.since + 1;
+        while seqs.contains(&until) || self.sent.contains(&until) {
+            until += 1;
+        }
+        for (key, (hash, seq)) in stale {
+            if (self.record.since + 1..=until).contains(&seq) {
+                self.undoubt(&key, |doubt| doubt.sent.retain(|sent, _| *sent != hash));
+            }
+        }
     }
 
     /// 自分の要求でできた行を、後で受け取らないようにする。
@@ -217,32 +244,34 @@ impl<T: Transport> Round<'_, T> {
     }
 
     /// 受け取った中身を 1 つ書く。手元が調べたときと違えば、書かずに次の回を待つ。
-    /// 控えを作ったら、送るものとして返す。
+    /// 控えを作るか、まとめたら、送るものとして返す。
     fn take(&mut self, file: &Incoming, body: &[u8]) -> Result<Option<Outgoing>, Halted> {
         let local = self.scan.files.get(&file.key).cloned();
         self.check_root()?;
-        let mut copy = None;
+        let mut to_send = None;
         let written = match &local {
-            Some(local) => self.write_over(local, file, body, &mut copy),
+            Some(local) => self.write_over(local, file, body, &mut to_send),
             None => self.write_new_file(&file.row, body),
         };
         match written {
             Ok(Some(path)) => {
                 self.report.written.push(self.places.folder.join(&path));
                 self.remember(&file.key, path, &file.row, None);
-                if let Some(local) = self.scan.files.get_mut(&file.key).filter(|_| copy.is_none()) {
-                    local.hash.clone_from(&file.row.hash);
+                match (&to_send, self.scan.files.get_mut(&file.key)) {
+                    (Some(merged), Some(local)) if merged.key == file.key => local.clone_from(&merged.local),
+                    (None, Some(local)) => local.hash.clone_from(&file.row.hash),
+                    _ => {}
                 }
                 // 前の名前が、ほかの端末の変更で戻った
                 if self.moves.get(&file.key).is_some() {
                     self.reused.insert(file.key.clone(), file.row.hash.clone());
                 }
             }
-            Ok(None) => self.undoubt(&file.key, |doubt| doubt.change = None),
+            Ok(None) => self.undoubt(&file.key, |doubt| (doubt.change, doubt.merging) = (None, None)),
             Err(Failed::One(e)) => self.failed(&file.row.path, &e),
             Err(Failed::All(why)) => return Err(why),
         }
-        Ok(copy)
+        Ok(to_send)
     }
 
     /// 書いた後の、ディスクの上の名前を返す。書かなかったら None。
@@ -252,15 +281,24 @@ impl<T: Transport> Round<'_, T> {
         local: &Local,
         file: &Incoming,
         body: &[u8],
-        copy: &mut Option<Outgoing>,
+        to_send: &mut Option<Outgoing>,
     ) -> Result<Option<String>, Failed> {
         let Some(seen) = self.read_unchanged(local)? else {
             self.work_left = true;
             return Ok(None);
         };
+        let merged = file.base.as_ref().and_then(|base| self.merge(base, body, &seen.body));
+        // 手元の変更が、すべてサーバーの中身に入っていれば、受け取るだけでよい
+        let has_ours = merged.as_deref() == Some(body);
+        if let Some(text) = merged.filter(|_| !has_ours)
+            && let Some(written) = self.write_merged(local, file, &seen, body, &text, to_send)?
+        {
+            return Ok(written);
+        }
+        let copy = to_send;
         let new = Replacement::prepare(&seen.target, body)?.dated(modified(&file.row));
         // 印はファイルに書かないので、同じ文章があれば、人が書いたもの。ほかの端末はそれを見ずに上書きしている
-        if file.keeps_both || is_moved_text(&seen.body) {
+        if file.keeps_both && !has_ours || is_moved_text(&seen.body) {
             let (kept, path) = self.copy_path(local);
             write_durably(&kept, &seen.body)?;
             self.touch(&kept);
@@ -291,6 +329,70 @@ impl<T: Transport> Round<'_, T> {
                 Err(e)
             }
         }
+    }
+
+    /// サーバーの `body` と `ours` の、両方の変更が入った中身。控えに回すなら None。
+    fn merge(&self, base: &Base, body: &[u8], ours: &[u8]) -> Option<Vec<u8>> {
+        if is_moved_text(ours) {
+            return None;
+        }
+        let text = match base {
+            Base::Known(hash) => merge(&self.bases.find(hash)?, body, ours),
+            Base::Daily(date) => merge_guessed(daily_start(*date).as_bytes(), body, ours),
+        }?;
+        (text.len() as u64 <= MAX_NOTE_BYTES).then_some(text)
+    }
+
+    /// まとめた `text` に置き換えて、`write_over` と同じものを返し、送るものを `to_send` に入れる。
+    /// 手元の変更は、まだほかのどこにもない。途中で終わるとなくなる書き方しかできなければ、
+    /// 何も変えずに None を返し、控えに回す。
+    fn write_merged(
+        &mut self,
+        local: &Local,
+        file: &Incoming,
+        seen: &Seen,
+        body: &[u8],
+        text: &[u8],
+        to_send: &mut Option<Outgoing>,
+    ) -> Result<Option<Option<String>>, Failed> {
+        // 後で書いたほうの日時にする
+        let time = fs::metadata(&seen.target)?.modified()?.max(modified(&file.row));
+        let Some(new) = Replacement::prepare(&seen.target, text)?.dated(time).at_once() else {
+            return Ok(None);
+        };
+        // 送る前にサーバーがまた変わったら、これを元にまとめる。取っておけなければ、控えになるだけ
+        let _ = self.bases.keep(body);
+        let hash = hash(text);
+        let doubt = self.doubt(&file.key);
+        let before = doubt.change.take().and_then(|change| change.before);
+        let Row { path, seq, hash: row_hash, .. } = file.row.clone();
+        let row = Entry { path, seq, hash: row_hash, stamp: None };
+        doubt.merging = Some(Merging { hash: hash.clone(), before, row });
+        // 書いた後に終わっても、届いた中身と取り違えないよう、先に覚える
+        self.save().map_err(Failed::All)?;
+        let path = match self.put_over(local, seen, new, None, &file.row.path) {
+            Ok(Some(path)) => path,
+            Ok(None) => {
+                self.work_left = true;
+                return Ok(Some(None));
+            }
+            Err(Failed::One(e)) if e.kind() == ErrorKind::PermissionDenied => {
+                // 名前を変えられない。控えを作ってから、直接書く
+                self.undoubt(&file.key, |doubt| doubt.merging = None);
+                self.doubt_change(&file.key, Some(file.row.hash.clone()));
+                self.save().map_err(Failed::All)?;
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        };
+        self.merged.insert(file.key.clone(), local.hash.clone());
+        let at = if path == local.path { local.file.clone() } else { self.places.folder.join(&path) };
+        let size = text.len() as u64;
+        let local = Local { path: path.clone(), file: at, stamp: None, hash, size, kind: local.kind };
+        *to_send = Some(Outgoing { key: file.key.clone(), local, base: file.row.seq, text: None });
+        #[cfg(test)]
+        super::merges::add(&seen.body, body, text, matches!(file.base, Some(Base::Daily(_))));
+        Ok(Some(Some(path)))
     }
 
     /// 手元が `seen` のままで、作った控えの `kept` も残っていれば置き換えて、ディスクの上の名前を返す。

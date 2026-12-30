@@ -2,13 +2,14 @@
 mod doubts;
 mod full;
 mod many_gone;
+mod merge;
 mod moves;
 mod random;
 mod table;
 
 use super::super::fake::FakeServer;
 use super::super::files::join;
-use super::super::{Method, Moves, Offline, Request, Response, Upload};
+use super::super::{Bases, Method, Moves, Offline, Request, Response, Upload};
 use super::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,7 +37,14 @@ impl Device {
         let (folder, record, removed) = (at("notes"), at("config/sync.json"), at("config/removed"));
         fs::create_dir(at("config")).unwrap();
         Device {
-            places: Places { moves: moves_file(&folder), folder, record, removed, windows: false },
+            places: Places {
+                moves: moves_file(&folder),
+                bases: bases_folder(&folder),
+                folder,
+                record,
+                removed,
+                windows: false,
+            },
             dir,
             refused: RefCell::default(),
         }
@@ -52,9 +60,28 @@ impl Device {
         self.places.folder.join(path)
     }
 
+    /// ほかのアプリが書いたのと同じ。前の中身を取っておかない。
     fn write(&self, path: &str, text: &str) {
         fs::create_dir_all(self.at(path).parent().unwrap()).unwrap();
         fs::write(self.at(path), text).unwrap();
+    }
+
+    /// 画面が保存したのと同じ。今の中身を取っておいてから書く。
+    fn edit(&self, path: &str, text: &str) {
+        if let Ok(before) = fs::read(self.at(path)) {
+            Bases::new(self.places.bases.clone()).keep(&before).unwrap();
+        }
+        self.write(path, text);
+    }
+
+    /// 取っておいた、書き換える前の中身。
+    fn bases(&self) -> BTreeSet<String> {
+        tree(&self.places.bases).into_values().collect()
+    }
+
+    /// 取っておいた中身を、ずっと前に置いたことにする。`prune` は、新しいものを残すため。
+    fn age_bases(&self) {
+        files_in(&self.places.bases).values().for_each(|file| make_old(file, 0));
     }
 
     fn delete(&self, path: &str) {
@@ -159,6 +186,11 @@ impl Device {
 /// メモのフォルダが `folder` の端末の、`renames.txt`。
 fn moves_file(folder: &Path) -> PathBuf {
     folder.with_file_name("config").join("renames.txt")
+}
+
+/// メモのフォルダが `folder` の端末の、書き換える前の中身の置き場所。
+fn bases_folder(folder: &Path) -> PathBuf {
+    folder.with_file_name("config").join("bases")
 }
 
 /// 画面に伝えることは、捨てる。

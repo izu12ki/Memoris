@@ -59,12 +59,20 @@ struct Person {
     left: BTreeMap<(usize, String), String>,
     /// `key` ごとの、その名前で始まったメモの数。
     begun: BTreeMap<String, usize>,
+    /// 今の名前の `key` ごとの、題名を続けて直して通った名前の `key`。`renames.txt` には、初めと終わりだけが残る。
+    passed: BTreeMap<String, BTreeSet<String>>,
     /// 前の行がまだあって、`renames.txt` に書けなかった題名の、前の名前の `key`。
     unsaid: BTreeSet<String>,
     /// 次に送る文章が届いたところで、アプリが終わる。同じ回の中では、答えがなくても、受け取り直して済むため。
     ends_at_put: bool,
     /// 今の同期の間に、人がファイルを作った `key`。
     made: BTreeSet<String>,
+    /// 同期がまとめた数。
+    merged: usize,
+    /// 元の中身を推し量ってまとめ、直した行の前の形も入った目印。記録をなくした後に、消した行が戻るのと同じ。
+    came_back: BTreeSet<String>,
+    /// 人が前の文章に戻して、もう 1 度書いたことになる目印。2 台が別々の場所に戻せば、どちらも足した行として残る。
+    put_back_again: BTreeSet<String>,
     steps: Vec<String>,
 }
 
@@ -98,8 +106,12 @@ impl Person {
             left: BTreeMap::new(),
             begun: BTreeMap::new(),
             ends_at_put: false,
+            passed: BTreeMap::new(),
             unsaid: BTreeSet::new(),
             made: BTreeSet::new(),
+            merged: 0,
+            came_back: BTreeSet::new(),
+            put_back_again: BTreeSet::new(),
             steps: Vec::new(),
         }
     }
@@ -108,7 +120,9 @@ impl Person {
 
     /// 端末 `name` で、`file` の文章を `text` にする前に呼ぶ。消すなら `text` は空。
     fn replace(&mut self, name: usize, folder: &Path, file: &str, text: &str) {
+        // 同期が書いている途中の隠れたファイルは、まだ残ったことにならない
         let mut others = tree(folder);
+        others.retain(|path, _| !path.ends_with(".memoris-tmp"));
         let before = others.remove(file).unwrap_or_default();
         self.note_edit(name, file, &before, text);
         let typed = self.typed.insert((name, key(file)), text.to_owned());
@@ -195,8 +209,15 @@ impl Person {
                 |text: &str| marks(text).next().and_then(|mark| mark[1..mark.len() - 1].parse().ok());
             let is_later = number_of(&now) > number_of(text) as Option<usize>;
             let is_unsaid = self.unsaid.contains(&key(old)) && is_later;
-            let is_limit =
-                is_unsaid || is_used_again(new) || is_used_again(last) || !is_numbered && is_used_again(old);
+            // 続けて直した途中の名前も、行き先だった。そこで競合して別のメモに替わり、それをまた直すと、
+            // 初めのメモは、替わったほうへ付いていく。まとめなくても起きる
+            let mut passed = self.passed.get(&key(last)).into_iter().flatten();
+            let is_passed_again = passed.any(|name| *name != key(old) && is_used_again(name));
+            let is_limit = is_passed_again
+                || is_unsaid
+                || is_used_again(new)
+                || is_used_again(last)
+                || !is_numbered && is_used_again(old);
             // 目印のない、開いただけのデイリーノートは、どのメモか分からない
             let is_known = marks(text).next().is_some() && key(old) != key(new);
             assert!(
@@ -281,8 +302,10 @@ impl Person {
         let texts = self.history.get(&key(path)).into_iter().flatten().rev();
         let texts: Vec<String> = texts.filter(|text| **text != now).take(2).cloned().collect();
         let Some(text) = texts.get(self.dice.roll(texts.len().max(1))) else { return };
+        self.put_back_again.extend(marks(text).filter(|mark| !now.contains(mark)).map(str::to_owned));
         self.replace(name, folder, old.map_or(path, |old| old), text);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
+        self.keep_base(folder, &file);
         fs::write(file, text).unwrap();
         self.steps.push(format!("  端末 {name}: 前の文章に戻す {path} {now:?} → {text:?}"));
     }
@@ -415,6 +438,46 @@ impl Person {
         true
     }
 
+    /// 人が `file` に書く直前に呼ぶ。半分は画面が保存するのと同じで、前の中身を取っておく。
+    /// 半分は、ほかのアプリが書くのと同じで、何もしない。
+    fn keep_base(&mut self, folder: &Path, file: &Path) {
+        if self.seed >= MERGES
+            && self.dice.one_in(2)
+            && let Ok(before) = fs::read(file)
+        {
+            Bases::new(bases_folder(folder)).keep(&before).unwrap();
+            self.steps.push(format!("    取っておく {:?}", String::from_utf8_lossy(&before)));
+        }
+    }
+
+    /// 前の文章に続けて書くときの区切り。半分は、新しい行にする。
+    fn joint(&mut self, before: &str) -> &'static str {
+        let is_line = !before.is_empty() && self.seed >= MERGES && self.dice.one_in(2);
+        if is_line { "\n" } else { "" }
+    }
+
+    /// `path` のメモの、別々の行を直すか、行を足す。どの行を直すかは `at` で決まる。
+    fn edit_line(&mut self, name: usize, folder: &Path, path: &str, at: usize) {
+        let before = fs::read_to_string(folder.join(path)).unwrap_or_default();
+        self.written += 1;
+        let mark = format!("<{}>", self.written);
+        // 今日のノートは、開いてから書く
+        let is_new_daily = before.is_empty() && key(path).starts_with("daily/");
+        let shown = if is_new_daily { "# 2026-12-28\n\n" } else { &before };
+        let mut lines: Vec<&str> = shown.lines().collect();
+        match self.dice.roll(4) {
+            0 if at < lines.len() => drop(lines.remove(at)),
+            1 if at < lines.len() => lines[at] = &mark,
+            _ => lines.insert(at.min(lines.len()), &mark),
+        }
+        let text = if lines.is_empty() { mark.clone() } else { lines.join("\n") };
+        self.replace(name, folder, path, &text);
+        let file = folder.join(path);
+        self.keep_base(folder, &file);
+        fs::write(file, &text).unwrap();
+        self.steps.push(format!("  端末 {name}: 行を直す {path} {before:?} → {text:?}"));
+    }
+
     /// `path` に、新しいメモを書く。
     fn write_new(&mut self, name: usize, folder: &Path, path: &str) {
         self.written += 1;
@@ -427,9 +490,12 @@ impl Person {
     /// `path` のメモを書き足す。
     fn write_more(&mut self, name: usize, folder: &Path, path: &str) {
         self.written += 1;
-        let text = format!("{}<{}>", fs::read_to_string(folder.join(path)).unwrap(), self.written);
+        let before = fs::read_to_string(folder.join(path)).unwrap();
+        let text = format!("{before}{}<{}>", self.joint(&before), self.written);
         self.replace(name, folder, path, &text);
-        fs::write(folder.join(path), &text).unwrap();
+        let file = folder.join(path);
+        self.keep_base(folder, &file);
+        fs::write(file, &text).unwrap();
         self.steps.push(format!("  端末 {name}: 書き足す {path} {text:?}"));
     }
 
@@ -437,7 +503,7 @@ impl Person {
     fn retitle_to(&mut self, name: usize, folder: &Path, old: &str, new: &str) {
         self.written += 1;
         let before = fs::read_to_string(folder.join(old)).unwrap();
-        let text = format!("{before}<{}>", self.written);
+        let text = format!("{before}{}<{}>", self.joint(&before), self.written);
         self.replace(name, folder, new, &text);
         // 文章は新しい名前にも残るので、前の名前を消しても、なくしたことにはならない
         fs::write(folder.join(new), &text).unwrap();
@@ -447,8 +513,12 @@ impl Person {
             self.unsaid.insert(key(old));
         }
         Moves::add(&moves_file(folder), &[(key(old), key(new))]).unwrap();
+        self.keep_base(folder, &folder.join(new));
         fs::write(folder.join(new), &text).unwrap();
         self.edits.insert((before, text.clone()));
+        let mut passed = self.passed.get(&key(old)).cloned().unwrap_or_default();
+        passed.insert(key(old));
+        self.passed.entry(key(new)).or_default().extend(passed);
         // 空いた名前に書くのは、別のメモ
         self.left.remove(&(name, key(old)));
         self.steps.push(format!("  端末 {name}: 題名を変える {old} → {new} {text:?}"));
@@ -517,10 +587,11 @@ impl Person {
                 let mark = format!("<{}>", self.written);
                 let before = old.map(read).unwrap_or_default();
                 let kept = if self.dice.one_in(3) { before.as_str() } else { "" };
-                let text = format!("{kept}{mark}");
+                let text = format!("{kept}{}{mark}", self.joint(kept));
                 self.replace(name, folder, old.map_or(path, |old| old), &text);
                 let file = old.map_or(new, |old| folder.join(old));
                 fs::create_dir_all(file.parent().unwrap()).unwrap();
+                self.keep_base(folder, &file);
                 let mut opened = fs::File::create(&file).unwrap();
                 opened.write_all(text.as_bytes()).unwrap();
                 // 半分は、ずっと前に書いたことにして、次は読まずに済むようにする
@@ -544,6 +615,12 @@ fn shown(folder: &Path) -> Vec<String> {
 /// 文章の中の目印。
 fn marks(text: &str) -> impl Iterator<Item = &str> {
     text.split_inclusive('>').filter_map(|part| part.find('<').map(|at| &part[at..]))
+}
+
+/// 文章の中に 2 回以上ある目印。
+fn marks_twice(text: &str) -> impl Iterator<Item = &str> {
+    let mut seen = BTreeSet::new();
+    marks(text).filter(move |mark| !seen.insert(*mark))
 }
 
 /// 要求が届かなかったり、答えだけがなくなったり、途中でフォルダが変わったり、アプリが終わったりする。
@@ -600,6 +677,9 @@ const TITLES: u64 = 4_000_000;
 /// ここからの種では、直した文章が届いたところで終わり、その後に題名を直すこともある。
 const EDITS: u64 = 5_000_000;
 
+/// ここからの種では、書く人の半分は画面から書き、同期が 2 台の変更をまとめる。行を分けて書くこともある。
+const MERGES: u64 = 6_000_000;
+
 /// 移した印の文の始まり。
 const MARK: &str = "Memoris moved this note";
 
@@ -609,7 +689,8 @@ fn known_to(device: &Device) -> BTreeSet<String> {
 }
 
 /// 種 `seed` の手順を行い、すべての端末が同じになり、書いた文章が残っていることを確かめる。
-fn agree(seed: u64) {
+/// 同期がまとめた数を返す。
+fn agree(seed: u64) -> usize {
     let person = Arc::new(Mutex::new(Person::new(seed)));
     let (server, devices) = (FakeServer::default(), [Device::new(), Device::new(), Device::new()]);
     // 要求の途中で終わらせると、鍵は、壊れた印が付いたままになる
@@ -689,6 +770,16 @@ fn agree(seed: u64) {
             }
             let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
             gap::set(None);
+            for merges::Merge { ours, theirs, text, is_guessed } in merges::take() {
+                // まとめたものは、どちらの続きでもある
+                let mut person = person_now();
+                person.merged += 1;
+                person.steps.push(format!("  端末 {name}: まとめた {ours:?} {theirs:?} → {text:?}"));
+                if is_guessed {
+                    person.came_back.extend(marks_twice(&text).map(str::to_owned));
+                }
+                person.edits.extend([(ours, text.clone()), (theirs, text)]);
+            }
             person_now().part_same_names(name, &device.places.folder);
             for (path, text) in device.files().into_iter().chain(device.removed()) {
                 assert!(!text.contains(MARK), "印をファイルに書いた {path}");
@@ -819,6 +910,48 @@ fn agree(seed: u64) {
             // 消すと答えて送った後に、つながらなくなるか終わって、もう一度尋ねることがある
             sync_one(name, 2, usize::MAX, false);
             sync_one(name, 0, usize::MAX, false);
+            continue;
+        }
+        // 2 台が、同じメモか今日のノートの、別々の行を直す
+        if seed >= MERGES && roll(4) == 0 {
+            let other = (name + 1) % devices.len();
+            let path = ["行.md", "daily/2026-12-28.md"][roll(2)];
+            make_room();
+            sync_one(name, 0, usize::MAX, false);
+            sync_one(other, 0, usize::MAX, false);
+            for name in [name, other] {
+                let folder = &devices[name].places.folder;
+                fs::create_dir_all(folder.join(path).parent().unwrap()).unwrap();
+                for _ in 0..=roll(2) {
+                    let at = roll(6);
+                    let there = names(folder).into_iter().find(|found| key(found) == key(path));
+                    let path = there.as_deref().unwrap_or(path);
+                    person_now().edit_line(name, folder, path, at);
+                }
+            }
+            sync_one(other, [0, 0, 4][roll(3)], usize::MAX, false);
+            match roll(8) {
+                0 | 1 => sync_one(name, 0, roll(30), roll(2) == 0),
+                // まとめて書いた直後に終わり、次に始めるまでに、どちらの端末でも書き足す
+                2..=4 => {
+                    merges::end_after_next(true);
+                    sync_one(name, 0, usize::MAX, false);
+                    merges::end_after_next(false);
+                    for name in [name, other] {
+                        let folder = &devices[name].places.folder;
+                        let there = names(folder).into_iter().find(|found| key(found) == key(path));
+                        if let Some(path) = there.filter(|_| roll(2) == 0) {
+                            let at = roll(6);
+                            person_now().edit_line(name, folder, &path, at);
+                        }
+                    }
+                    if roll(2) == 0 {
+                        sync_one(other, 0, usize::MAX, false);
+                    }
+                    sync_one(name, 0, usize::MAX, false)
+                }
+                _ => sync_one(name, [0, 4][roll(2)], usize::MAX, false),
+            };
             continue;
         }
         // 「無題 n」を続けて使うか、空いた名前へ題名を直す間、もう 1 台は、あまり同期しない。どの行き先も 1 度しか使わない
@@ -1011,6 +1144,17 @@ fn agree(seed: u64) {
         !live.values().any(|(_, text)| text.contains(*mark)) && !person.may_be_lost(mark) && !is_put_away
     };
     assert_eq!(person.alive.keys().find(is_lost), None, "書いた文章がなくなった");
+    for (path, (_, text)) in &live {
+        let is_excused = |mark: &str| person.came_back.contains(mark) || person.put_back_again.contains(mark);
+        let twice = marks_twice(text).find(|mark| !is_excused(mark));
+        assert_eq!(twice, None, "同じ文章が 2 回入った {path} {text:?}");
+        // 前の形が戻ったのなら、直した行とは違う
+        let mut lines = BTreeSet::new();
+        let is_put_back = |line: &str| marks(line).all(|mark| person.put_back_again.contains(mark));
+        let is_new = |line: &str| is_put_back(line) || lines.insert(line.to_owned());
+        assert!(text.lines().all(is_new), "同じ行が 2 回入った {path} {text:?}");
+    }
+    person.merged
 }
 
 /// 乱数のテストの言い訳が、広すぎない。
@@ -1033,14 +1177,22 @@ fn one_place_cleared_on_two_devices_is_no_excuse() {
     assert_eq!((lost("a.md"), lost("b.md")), (false, true));
 }
 
-fn agree_on_all(seeds: impl Iterator<Item = u64> + Clone + Send) {
+/// 同期がまとめた数の合計を返す。
+fn agree_on_all(seeds: impl Iterator<Item = u64> + Clone + Send) -> usize {
+    let merged = AtomicUsize::new(0);
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get() as u64);
     std::thread::scope(|scope| {
         for first in 0..threads {
             let seeds = seeds.clone().skip(first as usize).step_by(threads as usize);
-            scope.spawn(move || seeds.for_each(agree));
+            let merged = &merged;
+            scope.spawn(move || {
+                for seed in seeds {
+                    merged.fetch_add(agree(seed), Ordering::Relaxed);
+                }
+            });
         }
     });
+    merged.into_inner()
 }
 
 #[test]
@@ -1052,7 +1204,7 @@ fn three_devices_always_agree() {
     // Windows は、小さなファイルを何十万回も読み書きするのが遅い。間違いを見つけた種はすべて残し、
     // ほかは種類ごとに数を減らす。減らした種も、Linux と macOS では確かめる
     let some = |all: u64| if cfg!(windows) { all / 4 } else { all };
-    agree_on_all(
+    let merged = agree_on_all(
         (0..some(70))
             .chain([99, 607, 1277, 112, 369, 760, 2439, 6267, 343])
             .chain(GAPS..GAPS + some(30))
@@ -1065,8 +1217,12 @@ fn three_devices_always_agree() {
             .chain([TITLES + 93])
             // 終えられなかった回の後に、使い直した名前の題名を直す
             .chain([TITLES + 100])
-            .chain(EDITS..EDITS + some(20)),
+            .chain(EDITS..EDITS + some(20))
+            .chain(MERGES..MERGES + some(60)),
     );
+    // まとめていなければ、確かめたことにならない
+    println!("まとめた数: {merged}");
+    assert!(merged >= some(60) as usize, "{merged}");
 }
 
 /// 種を増やして、手元で確かめる。`MEMORIS_SYNC_SEEDS=1000..6000`。
@@ -1075,5 +1231,6 @@ fn three_devices_always_agree() {
 fn three_devices_agree_on_more_seeds() {
     let range = std::env::var("MEMORIS_SYNC_SEEDS").unwrap_or("1000..6000".into());
     let (from, to) = range.split_once("..").unwrap();
-    agree_on_all(from.parse().unwrap()..to.parse().unwrap());
+    let merged = agree_on_all(from.parse().unwrap()..to.parse().unwrap());
+    println!("まとめた数: {merged}");
 }

@@ -10,11 +10,11 @@ use super::files::{clean_removed, flush, is_inside};
 use super::remote::is_safe;
 use super::scan::is_same_folder;
 use super::{
-    CurlProblem, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Moves, Record, Remote, Row, Scan,
-    Transport, Usage, has_usable_name, key, scan,
+    Bases, CurlProblem, Entry, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Moves, Record, Remote,
+    Row, Scan, Transport, Usage, has_usable_name, key, scan,
 };
 use crate::store::writing_after_others;
-use jiff::civil::DateTime;
+use jiff::civil::{Date, DateTime};
 use rune_sha::{hex_lower, sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -37,6 +37,8 @@ pub struct Places {
     pub removed: PathBuf,
     /// `renames.txt`。名前を変えたメモを、画面の側が書き足す。
     pub moves: PathBuf,
+    /// 書き換える前の中身を取っておくフォルダ。画面の側も書く。
+    pub bases: PathBuf,
     /// Windows の名前の決まりを使うか。`cfg!(windows)` を渡す。
     pub windows: bool,
 }
@@ -166,6 +168,8 @@ pub fn sync<T: Transport>(
     if [&places.record, &places.removed].into_iter().any(|at| is_inside(at, &places.folder)) {
         return Report { stopped: Some(Stopped::SettingsInside), ..Report::default() };
     }
+    // 調べ始めるより前。この後に取っておいた中身は、片付けない
+    let started = SystemTime::now();
     let known = Record::load(&places.record);
     if known.as_ref().is_some_and(|record| record.folder != places.folder) {
         return Report { stopped: Some(Stopped::FolderChanged), ..Report::default() };
@@ -180,6 +184,10 @@ pub fn sync<T: Transport>(
     if finished.is_ok() && saved.is_ok() {
         // 終えていない回では、行がまだ要るかが分からない。消せなくても、次の回にまた試す
         let _ = Moves::prune(&places.moves, &round.record);
+    }
+    if saved.is_ok() {
+        // 途中で止まった回でも、何が要るかは記録で分かる
+        round.bases.prune(&round.needed_bases(), started);
     }
     if finished.is_ok() {
         clean_removed(&places.removed, now);
@@ -209,8 +217,18 @@ pub fn sync<T: Transport>(
 struct Incoming {
     key: String,
     row: Row,
-    /// 手元の内容を控えに残す。
+    /// 手元の内容も残す。`base` でまとめられなければ、控えにする。
     keeps_both: bool,
+    /// まとめるための、元の中身。
+    base: Option<Base>,
+}
+
+/// 2 台が書き換える前の中身。
+enum Base {
+    /// この `hash` の中身。取っておいたものがあれば使う。
+    Known(String),
+    /// 一度も同期していない、この日のデイリーノート。作ったときの中身とみなす。
+    Daily(Date),
 }
 
 /// 送る 1 つのファイル。
@@ -229,6 +247,8 @@ struct Round<'a, T: Transport> {
     places: &'a Places,
     remote: &'a Remote<T>,
     full: &'a mut Refused,
+    /// 書き換える前の中身。
+    bases: Bases,
     conflict_label: &'a str,
     /// デイリーノートのフォルダ。区切りは `/`。
     daily: String,
@@ -243,6 +263,9 @@ struct Round<'a, T: Transport> {
     received_at: SystemTime,
     /// 自分の要求でできた行の `seq` のうち、`since` より後のもの。
     sent: BTreeSet<u64>,
+    /// サーバーが先に変わっていて断られた `key` ごとの、送った `hash` と、そのときのサーバーの行の `seq`。
+    /// 次に変更を受け取ったとき、送ったものが 1 度も届いていないかを確かめる。
+    stale: BTreeMap<String, (String, u64)>,
     /// 記録を、保存した後に変えた。
     is_dirty: bool,
     scan: Scan,
@@ -252,6 +275,8 @@ struct Round<'a, T: Transport> {
     reused: BTreeMap<String, String>,
     /// 移した印だと分かった中身の `hash`。
     marked: BTreeSet<String>,
+    /// まとめて書き換えたメモの `key` ごとの、書き換える前の手元の `hash`。
+    merged: BTreeMap<String, String>,
     /// 印を断られた `key`。
     unmarked: BTreeSet<String>,
     /// サーバーでのフォルダの名前から、ディスクの上のパスと、その名前。
@@ -285,6 +310,7 @@ impl<'a, T: Transport> Round<'a, T> {
             places,
             remote,
             full,
+            bases: Bases::new(places.bases.clone()),
             conflict_label,
             daily: relative(daily),
             now,
@@ -294,11 +320,13 @@ impl<'a, T: Transport> Round<'a, T> {
             record,
             received_at: SystemTime::now(),
             sent: BTreeSet::new(),
+            stale: BTreeMap::new(),
             is_dirty: false,
             scan: Scan::default(),
             moves: Moves::default(),
             reused: BTreeMap::new(),
             marked: BTreeSet::new(),
+            merged: BTreeMap::new(),
             unmarked: BTreeSet::new(),
             folders: BTreeMap::new(),
             there: BTreeMap::new(),
@@ -359,6 +387,20 @@ impl<T: Transport> Round<'_, T> {
     /// 最後に同じにしたときの中身。
     fn known_hash(&self, key: &str) -> Option<&String> {
         self.record.files.get(key).map(|entry| &entry.hash)
+    }
+
+    /// 次の回にも要る、書き換える前の中身の `hash`。送り終えていないメモと、答えの届いていない要求のもの。
+    fn needed_bases(&self) -> BTreeSet<String> {
+        let is_edited = |(key, entry): &(&String, &Entry)| {
+            // 調べられていないものは、変わっているかもしれない
+            self.scan.files.get(*key).is_none_or(|local| local.hash != entry.hash)
+        };
+        let edited = self.record.files.iter().filter(is_edited).map(|(_, entry)| &entry.hash);
+        let doubts = self.record.doubts.values();
+        let doubts = doubts.flat_map(|doubt| {
+            doubt.sent.keys().chain(doubt.merging.as_ref().map(|merging| &merging.row.hash))
+        });
+        edited.chain(doubts).cloned().collect()
     }
 
     fn check_stop(&self) -> Result<(), Halted> {
@@ -428,6 +470,7 @@ impl<T: Transport> Round<'_, T> {
             self.scan.left_over.iter().for_each(|file| drop(fs::remove_file(file)));
         }
         self.folders.clear();
+        self.merged.clear();
         self.unfinished = None;
         self.work_left = false;
         let refused = |path: &&String| !is_safe(path) || path.contains(char::REPLACEMENT_CHARACTER);
@@ -494,6 +537,43 @@ mod gap {
         let Some(mut act) = ACT.take() else { return };
         act();
         ACT.replace(Some(act));
+    }
+}
+
+/// テストで、まとめた中身を覚える。
+#[cfg(test)]
+mod merges {
+    use std::cell::{Cell, RefCell};
+
+    pub struct Merge {
+        pub ours: String,
+        pub theirs: String,
+        pub text: String,
+        /// 元の中身を推し量った。
+        pub is_guessed: bool,
+    }
+
+    thread_local! {
+        static DONE: RefCell<Vec<Merge>> = RefCell::default();
+        static ENDS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// 次にまとめて書いた直後、記録を保存する前に、アプリを終わらせる。
+    pub fn end_after_next(ends: bool) {
+        ENDS.set(ends);
+    }
+
+    pub fn add(ours: &[u8], theirs: &[u8], text: &[u8], is_guessed: bool) {
+        let [ours, theirs, text] =
+            [ours, theirs, text].map(|text| String::from_utf8_lossy(text).into_owned());
+        DONE.with_borrow_mut(|done| done.push(Merge { ours, theirs, text, is_guessed }));
+        if ENDS.take() {
+            std::panic::resume_unwind(Box::new("まとめて書いた直後に終わる"));
+        }
+    }
+
+    pub fn take() -> Vec<Merge> {
+        DONE.take()
     }
 }
 

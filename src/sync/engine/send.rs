@@ -71,15 +71,25 @@ impl<T: Transport> Round<'_, T> {
         if self.is_on_its_way(key) {
             return false;
         }
-        kept.get(hash).is_none_or(|names| names.iter().any(|name| self.live_hash(name) == Some(hash)))
+        let is_there = |name: &String| self.live_hash(name) == Some(hash) || self.is_merged_there(name, hash);
+        kept.get(hash).is_none_or(|names| names.iter().any(is_there))
+    }
+
+    /// `name` の手元の `hash` の中身は、ほかの端末の変更とまとめて、もうサーバーに届いたか。
+    fn is_merged_there(&self, name: &str, hash: &String) -> bool {
+        let now = self.scan.files.get(name).map(|local| &local.hash);
+        self.merged.get(name) == Some(hash) && now.is_some() && self.live_hash(name) == now
     }
 
     /// 名前の入れ替えのように、互いに待ち合うものの輪を 1 つ、送る順の番号で返す。なければ空。
     /// 続けて送ったときに、合計がいちばん大きくなるところから始める。それが入れば残りも入り、
     /// 入らなければ、どれも変えずに済む。輪がいくつもあれば、その大きさがいちばん小さいもの。
     fn circle(&self, waiting: &[Outgoing]) -> Vec<usize> {
+        // まとめたものは、まとめる前の中身も運ぶ
+        let merged =
+            waiting.iter().enumerate().filter_map(|(at, file)| Some((self.merged.get(&file.key)?, at)));
         let by_hash: BTreeMap<_, _> =
-            waiting.iter().enumerate().map(|(at, file)| (&file.local.hash, at)).collect();
+            merged.chain(waiting.iter().enumerate().map(|(at, file)| (&file.local.hash, at))).collect();
         // 上書きする前の中身を、新しい名前で送るもの。もう送ってみたものは、入っていない
         let next = |at: usize| by_hash.get(self.live_hash(&waiting[at].key)?).copied();
         let growth = |at: usize| {
@@ -236,6 +246,12 @@ impl<T: Transport> Round<'_, T> {
                     }
                     Ok(_) => answers.stop(Stopped::Server(200)),
                     Err(failure) => {
+                        if let Failure::Stale(row) = &failure
+                            && before.is_none()
+                            && file.text.is_none()
+                        {
+                            self.stale.insert(key.clone(), (hash.clone(), row.seq));
+                        }
                         if failure.is_refusal() {
                             self.undoubt(key, |doubt| {
                                 doubt.sent.remove(&hash);
