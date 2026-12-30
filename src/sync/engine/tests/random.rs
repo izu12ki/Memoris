@@ -785,16 +785,15 @@ fn agree(seed: u64) -> usize {
             }
             let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
             gap::set(None);
-            for merges::Merge { path, base, ours, theirs, text, is_guessed } in merges::take() {
+            for merges::Merge { path, ours, theirs, text, is_guessed } in merges::take() {
                 // まとめたものは、どちらの続きでもある
                 let mut person = person_now();
                 person.merged += 1;
                 person.steps.push(format!("  端末 {name}: まとめた {path} {ours:?} {theirs:?} → {text:?}"));
-                // デイリーノートの名前は、別のメモに使わない。元に目印がなければ、同じメモに書き足したのか、
-                // 別のメモを始めたのかは、この試験にも分からない
-                let is_unknown = key(&path) == "daily/2026-12-28.md" || marks(&base).next().is_none();
+                // デイリーノートの名前は、別のメモに使わない
+                let is_daily = key(&path) == "daily/2026-12-28.md";
                 assert!(
-                    is_unknown || Person::are_linked(&person.grown, &ours, &theirs),
+                    is_daily || Person::are_linked(&person.grown, &ours, &theirs),
                     "別々に始まったメモをまとめた {path} {ours:?} {theirs:?} → {text:?}"
                 );
                 if is_guessed {
