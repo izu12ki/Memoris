@@ -7355,3 +7355,141 @@ fn many_dated_notes_are_listed_and_renamed_at_once() {
     let renames = fs::read_to_string(ui.dir.path().join("cfg/renames.txt")).unwrap();
     assert_eq!(renames.lines().count(), COUNT);
 }
+
+/// 取っておいた元の中身。置き場所がなければ None。
+fn bases(ui: &Ui) -> Option<Vec<String>> {
+    let files = fs::read_dir(ui.dir.path().join("cfg/bases")).ok()?;
+    let mut texts: Vec<_> = files.map(|e| fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+    texts.sort();
+    Some(texts)
+}
+
+/// 打って、自動保存されるまで待つ。
+fn type_and_save(ui: &mut Ui, text: &str) {
+    ui.typed(text);
+    ui.wait(0.4);
+    assert_eq!(ui.on_disk(), ui.text());
+}
+
+/// 自動保存のたびには取らない。同期の後と、起動の後の、初めの 1 回だけ。
+#[test]
+fn the_text_before_the_first_edit_is_kept() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a\n", &cloud);
+    assert_eq!(bases(&ui), None, "書き換えるまでは、何も置かない");
+    for letter in ["b", "c", "d"] {
+        type_and_save(&mut ui, letter);
+    }
+    assert_eq!(bases(&ui).unwrap(), ["a\n"]);
+    ui.sync_now();
+    for letter in ["e", "f"] {
+        type_and_save(&mut ui, letter);
+    }
+    assert_eq!(bases(&ui).unwrap(), ["a\n", "a\nbcd"]);
+
+    // 送り終える前に終了しても、サーバーと合わせた中身は残っている
+    cloud.road().status = Some(0);
+    let mut ui = ui.restart_with(&cloud);
+    for letter in ["g", "h"] {
+        type_and_save(&mut ui, letter);
+    }
+    assert_eq!(bases(&ui).unwrap(), ["a\n", "a\nbcd", "a\nbcdef"]);
+}
+
+/// どの保存の中身を送ったのかは、画面には分からない。
+#[test]
+fn every_save_during_a_sync_keeps_the_text_before_it() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    type_and_save(&mut ui, "b");
+    cloud.shut(Some(Method::Put));
+    ui.rt.update(|s, _| s.sync_now());
+    ui.poll();
+    wait_for("要求", || cloud.road().is_waiting);
+    type_and_save(&mut ui, "c");
+    type_and_save(&mut ui, "d");
+    assert_eq!(bases(&ui).unwrap(), ["a", "ab", "abc"]);
+    cloud.open();
+    ui.finish_round();
+    // 途中の保存で取っていても、終わった後の初めの保存では、また取る
+    type_and_save(&mut ui, "e");
+    type_and_save(&mut ui, "f");
+    assert_eq!(bases(&ui).unwrap(), ["a", "ab", "abc", "abcd"]);
+}
+
+/// 同期の途中でつなぎ直しても、前の回が送った中身が残っている。
+#[test]
+fn a_save_while_connecting_again_keeps_the_text_before_it() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    type_and_save(&mut ui, "b");
+    cloud.shut(Some(Method::Put));
+    cloud.road().is_deaf = true;
+    ui.rt.update(|s, _| s.sync_now());
+    ui.poll();
+    wait_for("要求", || cloud.road().is_waiting);
+    ui.rt.update(|s, _| s.connect(account('b')));
+    type_and_save(&mut ui, "c");
+    cloud.open();
+    ui.finish_round();
+    assert_eq!(bases(&ui).unwrap(), ["a", "ab"], "同じフォルダにつなぎ直しても、消さない");
+    type_and_save(&mut ui, "d");
+    assert_eq!(bases(&ui).unwrap(), ["a", "ab", "abc"]);
+}
+
+#[test]
+fn nothing_is_kept_without_sync() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::unconnected("a", &cloud);
+    type_and_save(&mut ui, "b");
+    type_and_save(&mut ui, "c");
+    assert_eq!(bases(&ui), None);
+}
+
+/// 取っておけなくても、まとめられずに控えになるだけ。
+#[test]
+fn a_note_is_saved_even_if_its_base_cannot_be() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    let blocker = ui.dir.path().join("cfg/bases");
+    fs::write(&blocker, "x").unwrap();
+    type_and_save(&mut ui, "b");
+    type_and_save(&mut ui, "c");
+    assert_eq!((ui.on_disk().as_str(), &ui.rt.state.notice), ("abc", &None));
+    assert_eq!(fs::read_to_string(&blocker).unwrap(), "x");
+    // 取れなかったことは覚えておき、置けるようになれば取る
+    fs::remove_file(&blocker).unwrap();
+    type_and_save(&mut ui, "d");
+    assert_eq!(bases(&ui).unwrap(), ["abc"]);
+}
+
+#[test]
+fn stopping_sync_removes_the_bases() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    type_and_save(&mut ui, "b");
+    assert_eq!(bases(&ui).unwrap(), ["a"]);
+    ui.rt.update(|s, _| s.disconnect());
+    type_and_save(&mut ui, "c");
+    ui.finish_round();
+    type_and_save(&mut ui, "d");
+    assert_eq!(bases(&ui), None);
+}
+
+/// 前のフォルダのメモの中身は、もう使わない。
+#[test]
+fn connecting_another_folder_removes_the_bases() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    type_and_save(&mut ui, "b");
+    assert_eq!(bases(&ui).unwrap(), ["a"]);
+    let other = ui.dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    ui.rt.update(|s, _| s.use_folder(&other));
+    ui.poll();
+    ui.finish_round();
+    assert_eq!(ui.phase(), &Phase::Stopped(Stopped::FolderChanged));
+    ui.rt.update(|s, _| s.connect(account('a')));
+    ui.finish_round();
+    assert_eq!((ui.phase(), bases(&ui)), (&Phase::Ready, None));
+}

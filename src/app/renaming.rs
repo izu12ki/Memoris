@@ -270,4 +270,32 @@ mod tests {
             assert_eq!(seen.last(), Some(&(COUNT, COUNT)));
         });
     }
+
+    /// 中身を取っておいたメモの名前を別のメモが使っても、取ったとはみなさない。
+    #[test]
+    fn another_note_at_a_kept_name_is_kept_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (notes, cfg) = (dir.path().join("notes"), dir.path().join("cfg"));
+        fs::create_dir(&notes).unwrap();
+        let [first, dated] = ["買い物.md", "2026-12-22 100000.md"].map(|name| notes.join(name));
+        fs::write(&first, "# 買い物\n").unwrap();
+        fs::write(&dated, "# 買い物\n別").unwrap();
+        let mut state = State::start(cfg.clone(), &[]);
+        state.config.folder = Some(notes.clone());
+        state.config.sync_url = Some("https://example.com".to_owned());
+        let bases = || fs::read_dir(cfg.join("bases")).map_or(0, Iterator::count);
+
+        state.open_path(&first);
+        state.edit = rune::TextEdit::new("# 晩ごはん\n");
+        state.flush();
+        assert_eq!((bases(), first.exists()), (1, false));
+        state.open_path(&dated);
+        state.dated.found = store::dated_notes(&notes);
+        state.rename_dated();
+        assert_eq!(state.doc.as_ref().unwrap().path, first);
+        assert_eq!(bases(), 1, "名前を変えただけ");
+        state.edit = rune::TextEdit::new("# 買い物\n別の");
+        state.flush();
+        assert_eq!(bases(), 2);
+    }
 }
