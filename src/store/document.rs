@@ -226,13 +226,7 @@ impl Document {
     }
 
     fn encode(&self) -> Vec<u8> {
-        let mut out = if self.bom { BOM.to_vec() } else { Vec::new() };
-        if self.crlf {
-            out.extend(self.text.replace("\r\n", "\n").replace('\n', "\r\n").into_bytes());
-        } else {
-            out.extend_from_slice(self.text.as_bytes());
-        }
-        out
+        encode(&self.text, self.crlf, self.bom)
     }
 }
 
@@ -251,6 +245,17 @@ pub(super) fn decode(bytes: &[u8]) -> Option<(String, bool, bool)> {
     let pairs = raw.matches("\r\n").count();
     let crlf = pairs > 0 && pairs == raw.matches('\n').count() && pairs == raw.matches('\r').count();
     Some((if crlf { raw.replace("\r\n", "\n") } else { raw.to_owned() }, crlf, bom))
+}
+
+/// `decode` の逆。本文を、ファイルの中身に直す。
+pub(super) fn encode(text: &str, crlf: bool, bom: bool) -> Vec<u8> {
+    let mut out = if bom { BOM.to_vec() } else { Vec::new() };
+    if crlf {
+        out.extend(text.replace("\r\n", "\n").replace('\n', "\r\n").into_bytes());
+    } else {
+        out.extend_from_slice(text.as_bytes());
+    }
+    out
 }
 
 /// リンクをたどった先。先のファイルが消えていても、あるべき場所を返す。

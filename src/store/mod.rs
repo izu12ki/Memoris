@@ -4,6 +4,7 @@ mod config;
 mod digest;
 mod document;
 mod images;
+mod merge;
 mod names;
 mod notes;
 mod search;
@@ -21,6 +22,8 @@ pub use images::{
     IMAGE_EXTENSIONS, ImageIndex, copy_image, find_image, image_size, index_images, is_image, nearest_image,
     save_image,
 };
+#[expect(unused_imports, reason = "同期と保存から使う")]
+pub(crate) use merge::{follow, merge, merge_guessed};
 pub use names::{DatedNote, Heading, dated_notes, heading, is_dated, is_named_after, path_for, stem_for};
 pub(crate) use names::{Listing, is_device, name_key, title_on_disk};
 pub use notes::{HEADING, Pins, Recent, daily_note, name, named_note, new_note, title, untitled};
