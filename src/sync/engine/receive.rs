@@ -399,15 +399,7 @@ impl<T: Transport> Round<'_, T> {
         let local = Local { path: path.clone(), file: at, stamp: None, hash, size, kind: local.kind };
         *to_send = Some(Outgoing { key: file.key.clone(), local, base: file.row.seq, text: None });
         #[cfg(test)]
-        {
-            let base = match &file.base {
-                Some(Base::Known(hash)) => self.bases.find(hash),
-                _ => None,
-            };
-            let is_guessed = matches!(file.base, Some(Base::Daily(_)));
-            let base = base.unwrap_or_default();
-            super::merges::add(&path, &base, [&seen.body, body], text, is_guessed);
-        }
+        super::merges::add(&path, [&seen.body, body], text, matches!(file.base, Some(Base::Daily(_))));
         Ok(Some(Some(path)))
     }
 

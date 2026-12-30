@@ -543,8 +543,6 @@ mod merges {
 
     pub struct Merge {
         pub path: String,
-        /// 推し量ったなら空。
-        pub base: String,
         pub ours: String,
         pub theirs: String,
         pub text: String,
@@ -562,11 +560,11 @@ mod merges {
         ENDS.set(ends);
     }
 
-    pub fn add(path: &str, base: &[u8], sides: [&[u8]; 2], text: &[u8], is_guessed: bool) {
+    pub fn add(path: &str, sides: [&[u8]; 2], text: &[u8], is_guessed: bool) {
         let string = |text: &[u8]| String::from_utf8_lossy(text).into_owned();
         let [ours, theirs] = sides.map(string);
-        let (path, base, text) = (path.to_owned(), string(base), string(text));
-        DONE.with_borrow_mut(|done| done.push(Merge { path, base, ours, theirs, text, is_guessed }));
+        let (path, text) = (path.to_owned(), string(text));
+        DONE.with_borrow_mut(|done| done.push(Merge { path, ours, theirs, text, is_guessed }));
         if ENDS.take() {
             std::panic::resume_unwind(Box::new("まとめて書いた直後に終わる"));
         }

@@ -22,7 +22,8 @@ pub(crate) fn merge_guessed(base: &[u8], first: &[u8], second: &[u8]) -> Option<
 
 /// `other` は、`base` を書き換えた同じメモか。同じ名前を使い直した、別のメモかもしれないとき。
 /// 題名と空行を除いた元の行の、半分以上が残っていれば同じとみなす。題名は、別のメモでも `# 無題 1` のように
-/// 同じになるので数えない。数える行がなければ、書き足しただけとみなす。迷えば false で、控えが残る。
+/// 同じになるので数えない。数える行がなければ false。新しい `無題 1` は、題名だけのうちに同期され、
+/// その後で名前を使い直されることが多い。迷えば false で、控えが残る。
 pub(crate) fn is_same_note(base: &[u8], other: &[u8]) -> bool {
     let (Some((base, ..)), Some((other, ..))) = (decode(base), decode(other)) else { return false };
     let title = heading(&base).map(|found| base[..found.line.start].matches('\n').count());
@@ -31,7 +32,7 @@ pub(crate) fn is_same_note(base: &[u8], other: &[u8]) -> bool {
     let counted = |at: &usize| Some(*at) != title && !is_blank(base[*at]);
     let all = (0..base.len()).filter(counted).count();
     let changed = changes.into_iter().flat_map(|change| change.old).filter(counted).count();
-    changed * 2 <= all
+    all > 0 && changed * 2 <= all
 }
 
 /// `old` の位置 `at`（バイト）が、`new` のどこに当たるか。行が残っていれば、その行の同じ列。
@@ -314,8 +315,10 @@ mod tests {
             ("---|k: 1|---|# t|a|", "---|k: 1|---|# t|b|", true), // 題名の前にも行がある
             ("a|# t|b|", "X|# t|Y|", false), // 途中の見出しは題名ではないが、半分に足りない
             ("a|# t|", "X|# t|", true),
-            ("# t||", "b|", true), // 数える行がない
-            ("", "b|", true),
+            ("# t||", "# t||b|", false), // 題名だけでは、同じメモか分からない
+            ("# t|", "# t|", false),
+            ("", "b|", false),
+            (" |", " |b|", false),
         ] {
             let bytes = |text: &str| text.replace('|', "\n").into_bytes();
             assert_eq!(is_same_note(&bytes(base), &bytes(other)), expected, "{base} / {other}");

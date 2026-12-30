@@ -89,19 +89,19 @@ fn two_new_daily_notes_become_one() {
 
 #[test]
 fn three_devices_add_to_the_same_note() {
-    let (server, a, b) = pair(&[("a.md", "# a\n")]);
+    let (server, a, b) = pair(&[("a.md", "# a\n0\n")]);
     let c = device();
     let all = [&a, &b, &c];
     c.sync_all(&server);
     for (device, line) in all.into_iter().zip(["1", "2", "3"]) {
-        device.edit("a.md", &format!("# a\n{line}\n"));
+        device.edit("a.md", &format!("# a\n0\n{line}\n"));
     }
     sync_quietly(&server, &all);
     sync_quietly(&server, &all);
-    assert_all(&server, &all, &[("a.md", "# a\n1\n2\n3\n")]);
+    assert_all(&server, &all, &[("a.md", "# a\n0\n1\n2\n3\n")]);
     let seq = last_seq(&server);
     sync_quietly(&server, &all);
-    assert_all(&server, &all, &[("a.md", "# a\n1\n2\n3\n")]);
+    assert_all(&server, &all, &[("a.md", "# a\n0\n1\n2\n3\n")]);
     assert_eq!(last_seq(&server), seq);
 }
 
@@ -343,9 +343,9 @@ fn another_server_clears_the_bases() {
 #[test]
 fn too_large_to_merge_keeps_both() {
     let half = |letter: &str| letter.repeat(MAX_NOTE_BYTES as usize / 2);
-    let (server, a, b) = pair(&[("a.md", "# a\n")]);
-    a.edit("a.md", &format!("# a\n{}\n", half("a")));
-    b.edit("a.md", &format!("# a\n{}\n", half("b")));
+    let (server, a, b) = pair(&[("a.md", "# a\n0\n")]);
+    a.edit("a.md", &format!("# a\n0\n{}\n", half("a")));
+    b.edit("a.md", &format!("# a\n0\n{}\n", half("b")));
     a.sync_all(&server);
     assert_eq!(b.sync_all(&server).conflicts, [b.at(COPY)]);
     assert_eq!(b.read("a.md"), a.read("a.md"));
@@ -354,20 +354,20 @@ fn too_large_to_merge_keeps_both() {
 /// いっぱいで断られたら、まとめたものを手元に残し、空きができてから送る。
 #[test]
 fn a_merged_note_waits_for_room() {
-    let (server, a, b) = pair(&[("a.md", "# a\n")]);
-    a.edit("a.md", "# a\n1\n");
+    let (server, a, b) = pair(&[("a.md", "# a\n0\n")]);
+    a.edit("a.md", "# a\n0\n1\n");
     a.sync_all(&server);
-    b.edit("a.md", "# a\n2\n");
+    b.edit("a.md", "# a\n0\n2\n");
     server.leave_room(Some(0));
     for _ in 0..2 {
         let report = b.sync(&server);
         assert_eq!((report.stopped, report.conflicts), (Some(Stopped::Full), vec![]));
-        assert_eq!(b.files(), map(&[("a.md", "# a\n1\n2\n")]));
-        assert_eq!(server.body("a.md"), Some(b"# a\n1\n".to_vec()));
+        assert_eq!(b.files(), map(&[("a.md", "# a\n0\n1\n2\n")]));
+        assert_eq!(server.body("a.md"), Some(b"# a\n0\n1\n".to_vec()));
     }
     server.leave_room(None);
     sync_quietly(&server, &[&b, &a]);
-    assert_all(&server, &[&a, &b], &[("a.md", "# a\n1\n2\n")]);
+    assert_all(&server, &[&a, &b], &[("a.md", "# a\n0\n1\n2\n")]);
 }
 
 /// 途中で終わると中身がなくなる書き方しかできないなら、先に控えを作る。
@@ -512,6 +512,26 @@ fn an_edit_does_not_go_into_another_note_with_the_same_name() {
             let texts: BTreeSet<String> = a.files().into_values().collect();
             assert_eq!(texts, [text("other\n"), text("x1\nx2\nmine\n")].into(), "{head:?} {is_first}");
         }
+    }
+}
+
+/// 新しい `無題 1` は、題名だけか空のうちに同期されることが多い。その後で名前を使い直しても、混ぜない。
+#[test]
+fn an_edit_does_not_go_into_another_note_started_from_an_empty_one() {
+    const NAME: &str = "無題 1.md";
+    for start in ["# 無題 1\n\n", "# 無題 1", ""] {
+        let (server, a, b) = pair(&[(NAME, start)]);
+        Bases::new(b.places.bases.clone()).keep(start.as_bytes()).unwrap();
+        b.retitle(NAME, "買い物.md", "# 買い物\n\nmilk\n");
+        b.write(NAME, "# 無題 1\n\nsecret letter\n");
+        b.sync_all(&server);
+        a.edit(NAME, "# 無題 1\n\neggs\n");
+        assert_eq!(a.sync_all(&server).conflicts.len(), 1, "{start:?}");
+        b.sync_all(&server);
+        assert_eq!(a.files(), b.files());
+        let texts: BTreeSet<String> = a.files().into_values().collect();
+        let apart = ["# 買い物\n\nmilk\n", "# 無題 1\n\nsecret letter\n", "# 無題 1\n\neggs\n"];
+        assert_eq!(texts, apart.map(String::from).into(), "{start:?}");
     }
 }
 
