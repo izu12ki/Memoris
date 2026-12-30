@@ -66,12 +66,20 @@ impl State {
     fn is_named_by_title(&self, path: &Path, title: Option<&str>) -> bool {
         let (Some(folder), Some(title)) = (&self.config.folder, title) else { return false };
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else { return false };
-        let is_date = stem.parse::<Date>().is_ok_and(|date| date.to_string() == stem);
-        let is_daily = is_date && path.parent() == Some(folder.join(&self.config.daily).as_path());
         path.starts_with(folder)
             && path.extension().is_some_and(|extension| extension == "md")
-            && !is_daily
+            && !self.is_daily(path)
             && (store::is_named_after(stem, title) || store::is_dated(stem))
+    }
+
+    /// 日付で開くノートか。
+    pub(super) fn is_daily(&self, path: &Path) -> bool {
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else { return false };
+        let is_date = stem.parse::<Date>().is_ok_and(|date| date.to_string() == stem);
+        let folder = self.config.folder.as_ref().map(|folder| folder.join(&self.config.daily));
+        is_date
+            && path.extension().is_some_and(|extension| extension == "md")
+            && path.parent() == folder.as_deref()
     }
 
     /// キャレットが題名の行にあるか。題名の行がなければ None。
@@ -137,7 +145,8 @@ impl State {
         if !doc.has_file() {
             return self.name_unsaved(title);
         }
-        if !self.save() {
+        // 外の変更とまとまって題名が変わったら、前の題名の名前にしない。
+        if !self.save() || title_in(&self.edit.text).as_ref() != Some(&title) {
             return;
         }
         match self.move_file(&title) {

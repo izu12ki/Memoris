@@ -868,12 +868,33 @@ fn a_title_changed_elsewhere_does_not_rename() {
     assert_eq!(ui.read("題.md"), "# 外の題\n卵");
 }
 
+/// 手元で本文を、外で題名を直した。まとめた後も、どちらの題名にも合わせない。
+#[test]
+fn a_title_changed_by_a_merge_does_not_rename_the_file() {
+    type Leave = fn(&mut Ui);
+    let ways: [Leave; 3] = [|ui| ui.rt.window_focus(false), |ui| ui.command('n'), |ui| ui.command('s')];
+    for leave in ways {
+        // 番号の付いた名前も、題名だけの名前に直さない
+        for name in ["題.md", "題 2.md"] {
+            let mut ui = Ui::named(name, "# 題\n卵\n牛乳\n");
+            ui.typed("パン");
+            fs::write(ui.notes().join(name), "# 外の題\n卵\n牛乳\n").unwrap();
+            leave(&mut ui);
+            ui.command('n');
+            ui.wait(1.0);
+            assert_eq!((ui.files_there(), &ui.rt.state.notice), (vec![name.to_owned()], &None));
+            assert_eq!(ui.read(name), "# 外の題\n卵\n牛乳\nパン");
+        }
+    }
+}
+
 /// 題名を直している間に、外で本文だけが変わっても、離れたら名前を合わせる。
 #[test]
 fn a_reload_while_editing_the_title_still_renames() {
     for (title, want) in [("買い物", "買い物"), ("", "無題 1")] {
-        // 設定が足されると、入れ替わった後のキャレットは、もう題名の行にない。
-        for (above, leaves) in [("", true), ("---\ntags: abcdefgh\n---\n", false)] {
+        // 比べきれないほど足されると、入れ替わった後のキャレットは、もう題名の行にない。
+        let long = format!("---\n{}---\n", "tags: abcdefgh\n".repeat(2000));
+        for (above, leaves) in [("", true), ("---\ntags: abcdefgh\n---\n", true), (&*long, false)] {
             let mut ui = Ui::named("題.md", "# 題\n卵");
             ui.retitle(title);
             ui.wait(1.0);
@@ -1649,12 +1670,12 @@ fn modified_click_opens_only_safe_links() {
 #[test]
 fn outside_edit_reloads_a_clean_note() {
     let mut ui = Ui::with("一行目\n二行目\n");
-    fs::write(ui.note(), "外で直した").unwrap();
+    fs::write(ui.note(), "外で直した\n").unwrap();
     ui.rt.state.check_disk();
-    assert_eq!(ui.text(), "外で直した");
+    assert_eq!(ui.text(), "外で直した\n");
     assert!(ui.rt.state.notice.is_none());
     ui.typed("!");
-    assert_eq!(ui.text(), "外で直した!");
+    assert_eq!(ui.text(), "外で直した\n!");
 
     ui.wait(0.4);
     fs::write(ui.note(), "二度目").unwrap();
@@ -1691,6 +1712,71 @@ fn outside_edit_during_composition_waits() {
     assert_eq!(ui.text(), "外");
     let Some(Notice::Conflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
     assert_eq!(fs::read_to_string(copy).unwrap(), "元+変");
+}
+
+/// 書いている途中に別の行が変わったら、知らせずにまとめ、書いていた文字の前から続けられる。
+#[test]
+fn a_change_that_arrives_while_typing_is_merged() {
+    let mut ui = Ui::with("一\n二\n三");
+    ui.typed("四六");
+    ui.key(Key::Left);
+    fs::write(ui.note(), "足した\n一\n二\n三").unwrap();
+    ui.rt.state.check_disk();
+    ui.rt.frame(0.0);
+    assert_eq!(ui.text(), "足した\n一\n二\n三四六");
+    assert_eq!((ui.on_disk().as_str(), &ui.rt.state.notice), (ui.text(), &None));
+    assert_eq!(ui.caret(), ui.text().find('六').unwrap());
+    ui.typed("五");
+    ui.wait(0.4);
+    assert_eq!(ui.on_disk(), "足した\n一\n二\n三四五六");
+    assert_eq!(ui.files_there(), ["t.md"]);
+
+    // 監視が知らせる前に、自動保存が見つけたとき
+    ui.typed("!");
+    fs::write(ui.note(), "足した\n一\n二つ目\n三四五六").unwrap();
+    ui.wait(0.4);
+    assert_eq!(ui.on_disk(), "足した\n一\n二つ目\n三四五!六");
+    assert_eq!((ui.files_there(), &ui.rt.state.notice), (vec!["t.md".into()], &None));
+}
+
+/// ほとんど書き直していても、日付の名前なら同じノート。ほかの名前なら、別のメモかもしれない。
+#[test]
+fn only_a_daily_note_is_merged_when_little_is_left() {
+    for (name, merges) in [("daily/2026-12-28.md", true), ("2026-12-28.md", false), ("daily/a.md", false)] {
+        let mut ui = Ui::named(name, "# 2026-12-28\n\n朝\n");
+        ui.typed("昼");
+        fs::write(ui.notes().join(name), "# 2026-12-28\n\n早朝\n").unwrap();
+        ui.rt.state.check_disk();
+        assert_eq!(ui.rt.state.notice.is_none(), merges, "{name} {:?}", ui.rt.state.notice);
+        let want = if merges { "# 2026-12-28\n\n早朝\n昼" } else { "# 2026-12-28\n\n早朝\n" };
+        assert_eq!((ui.text(), &*ui.read(name)), (want, want), "{name}");
+    }
+}
+
+#[test]
+fn the_caret_follows_its_line_when_a_note_is_reloaded() {
+    let mut ui = Ui::with("一\n二\n三四");
+    ui.key(Key::Left);
+    fs::write(ui.note(), "足した\n一\n二\n三四").unwrap();
+    ui.rt.state.check_disk();
+    assert_eq!(ui.caret(), ui.text().find('四').unwrap());
+}
+
+/// 変換中は本文を入れ替えず、確定した後にまとめる。
+#[test]
+fn a_change_waits_for_the_input_method() {
+    let mut ui = Ui::with("一\n二\n三");
+    ui.typed("+");
+    ui.composing("へん");
+    fs::write(ui.note(), "一番\n二\n三").unwrap();
+    ui.rt.state.check_disk();
+    ui.wait(1.0);
+    assert!(ui.rt.state.edit.is_composing(), "変換を壊さない");
+    assert_eq!((ui.text(), ui.on_disk().as_str()), ("一\n二\n三+", "一番\n二\n三"));
+    ui.typed("変");
+    ui.wait(0.4);
+    assert_eq!((ui.text(), ui.on_disk().as_str()), ("一番\n二\n三+変", "一番\n二\n三+変"));
+    assert_eq!((ui.files_there(), &ui.rt.state.notice), (vec!["t.md".into()], &None));
 }
 
 #[test]
@@ -3343,6 +3429,42 @@ fn an_outside_change_keeps_the_cell() {
     ui.wait(0.1);
     ui.typed("6");
     assert!(ui.text().contains("| 56 |") || ui.text().contains("| 65 |"), "{}", ui.text());
+}
+
+/// 表の外の行が増えても減っても、書いていたセルの、書いていた場所に戻る。
+#[test]
+fn a_cell_being_edited_survives_a_merge() {
+    for above in ["上\n足した\n\n", ""] {
+        let mut ui = Ui::with(TABLE);
+        ui.click("cell-0-1-1");
+        ui.typed("35");
+        ui.key(Key::Left);
+        // まだ本文に戻していない文字もある
+        ui.rt.state.tables.edit.insert("4");
+        fs::write(ui.note(), TABLE.replace("上\n\n", above)).unwrap();
+        ui.rt.state.check_disk();
+        ui.rt.frame(0.0);
+        let want = |cell: &str| TABLE.replace("上\n\n", above).replace("| 2 |", &format!("| {cell} |"));
+        assert_eq!((ui.text(), &*ui.on_disk()), (&*want("2345"), &*want("2345")));
+        assert_eq!((ui.focused().as_deref(), ui.cell()), (Some("cell-editor"), Some((1, 1))));
+        ui.typed("!");
+        assert_eq!(ui.text(), want("234!5"));
+        assert_eq!((ui.files_there(), &ui.rt.state.notice), (vec!["t.md".into()], &None));
+    }
+}
+
+/// 書いている行より上に、表の行が増えたとき。打ったばかりで、まだ本文に戻していない文字も残る。
+#[test]
+fn the_cell_follows_its_row() {
+    let mut ui = Ui::with(TABLE);
+    ui.click("cell-0-1-1");
+    ui.rt.state.tables.edit.insert("3");
+    fs::write(ui.note(), TABLE.replace("| 1 |", "| 0 | 0 |\n| 1 |")).unwrap();
+    ui.rt.state.check_disk();
+    ui.rt.frame(0.0);
+    assert_eq!(ui.cell(), Some((2, 1)));
+    ui.typed("4");
+    assert!(ui.text().contains("| 1 | 234 |"), "{}", ui.text());
 }
 
 // ---- 画像 ----
@@ -7509,4 +7631,16 @@ fn connecting_another_folder_removes_the_bases() {
     ui.rt.update(|s, _| s.connect(account('a')));
     ui.finish_round();
     assert_eq!((ui.phase(), bases(&ui)), (&Phase::Ready, None));
+}
+
+/// まとめる前にディスクにあったものも、次に同期がまとめるときの元になる。
+#[test]
+fn the_text_before_a_merge_is_kept() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a\nb\n", &cloud);
+    ui.typed("c");
+    fs::write(ui.note(), "A\nb\n").unwrap();
+    ui.rt.state.check_disk();
+    assert_eq!((ui.on_disk().as_str(), &ui.rt.state.notice), ("A\nb\nc", &None));
+    assert_eq!(bases(&ui).unwrap(), ["A\nb\n"]);
 }

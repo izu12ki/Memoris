@@ -37,7 +37,6 @@ pub(crate) fn is_same_note(base: &[u8], other: &[u8]) -> bool {
 
 /// `old` の位置 `at`（バイト）が、`new` のどこに当たるか。行が残っていれば、その行の同じ列。
 /// 必ず文字の境目を返す。
-#[cfg_attr(not(test), expect(dead_code, reason = "まとめた後のカーソルに使う"))]
 pub(crate) fn follow(old: &str, new: &str, at: usize) -> usize {
     let at = at.min(old.len());
     let (old_lines, new_lines): (Vec<_>, Vec<_>) = (old.split('\n').collect(), new.split('\n').collect());

@@ -214,11 +214,15 @@ impl State {
         }
     }
 
-    /// 本文が入れ替わった後、同じセルに戻る。なくなっていれば、表の外に出る。
-    pub(super) fn reload_cell(&mut self) {
+    /// 本文が `old` から入れ替わった後、同じセルに戻る。なくなっていれば、表の外に出る。
+    pub(super) fn reload_cell(&mut self, old: &str) {
         let Some(cell) = self.tables.cell.take() else { return };
         let (caret, focused) = (self.tables.edit.focus, self.tables.edit.focused);
-        if self.enter_cell(cell, caret) {
+        // 上に行が増えると、表の始まりも、表の中の何行目かも変わる。
+        let row = markdown::cell_source(old, Cell { col: 0, ..cell }).map(|source| source.start);
+        let found =
+            row.and_then(|at| markdown::cell_at(&self.edit.text, store::follow(old, &self.edit.text, at)));
+        if found.is_some_and(|(found, _)| self.enter_cell(Cell { col: cell.col, ..found }, caret)) {
             self.tables.edit.focused = focused;
         } else {
             self.edit.focused = focused;
