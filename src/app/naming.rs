@@ -2,7 +2,7 @@
 use super::state::{Notice, State};
 use crate::markdown::{self, Edit};
 use crate::store::{self, DiskState, HEADING};
-use jiff::civil::Date;
+use crate::sync::daily_date;
 use std::path::{Path, PathBuf};
 use std::{fs, io, mem};
 
@@ -74,12 +74,8 @@ impl State {
 
     /// 日付で開くノートか。
     pub(super) fn is_daily(&self, path: &Path) -> bool {
-        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else { return false };
-        let is_date = stem.parse::<Date>().is_ok_and(|date| date.to_string() == stem);
-        let folder = self.config.folder.as_ref().map(|folder| folder.join(&self.config.daily));
-        is_date
-            && path.extension().is_some_and(|extension| extension == "md")
-            && path.parent() == folder.as_deref()
+        let path = self.path_in_folder(path);
+        path.is_some_and(|path| daily_date(&path, &self.config.daily).is_some())
     }
 
     /// キャレットが題名の行にあるか。題名の行がなければ None。

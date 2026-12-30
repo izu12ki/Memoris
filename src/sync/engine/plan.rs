@@ -247,8 +247,6 @@ impl<T: Transport> Round<'_, T> {
 
     /// デイリーノートのパスなら、その日付。
     pub(super) fn daily_date(&self, path: &str) -> Option<Date> {
-        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let date = name.strip_suffix(".md")?.parse::<Date>().ok()?;
-        (name == format!("{date}.md") && key(folder) == key(&self.daily)).then_some(date)
+        super::daily_date(path, &self.daily)
     }
 }
