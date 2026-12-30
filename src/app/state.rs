@@ -755,6 +755,8 @@ impl State {
                 self.is_back();
                 self.rewatch_name(shown.as_deref());
             }
+            // 今の内容を控えに残した知らせは、読んで閉じるまで出しておく。
+            Err(OpenError::NotUtf8) if matches!(self.notice, Some(Notice::Conflict(_))) => {}
             Err(OpenError::NotUtf8) => self.notice = Some(Notice::NotUtf8),
             Err(OpenError::Io(_)) => {}
         }
@@ -810,6 +812,7 @@ impl State {
         let options = MergeOptions {
             is_daily: self.doc.as_ref().is_some_and(|doc| self.is_daily(&doc.path)),
             may_wait: !self.hurries && !is_late,
+            is_leaving: self.hurries,
             time: SystemTime::now(),
         };
         let Some(doc) = &mut self.doc else { return false };
@@ -831,7 +834,7 @@ impl State {
         if has_file {
             self.note_has_file();
         }
-        if !matches!(saved, Ok(SaveOutcome::Deferred) | Err(_)) {
+        if !matches!(saved, Ok(SaveOutcome::Deferred)) {
             self.deferred = None;
         }
         match saved {
@@ -884,6 +887,10 @@ impl State {
     /// 保存で `doc.text` が外の変更の入ったものになったので、画面の本文も替える。
     fn show_disk_text(&mut self) {
         let text = self.doc.as_ref().map(|d| d.text.clone()).unwrap_or_default();
+        // 外の内容を出せず、手元のままにした。
+        if text == self.edit.text {
+            return;
+        }
         let shown = self.shown_title();
         self.replace_text(&text);
         self.rewatch_name(shown.as_deref());
@@ -978,6 +985,33 @@ pub(super) fn now() -> DateTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 終了してよいか尋ねられずに終わっても、`on_quit` の保存が、打った文字を 1 つの控えに残す。
+    #[test]
+    fn the_last_save_keeps_the_text_of_an_unreadable_note() {
+        let theirs = "一\n二\n三\n外\n".as_bytes();
+        // ちょうど 3 行目までなら、外では何も変わっていない
+        for end in (0..theirs.len()).filter(|end| *end != "一\n二\n三\n".len()) {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = State::start(dir.path().join("cfg"), &["ja".to_owned()]);
+            s.config.folder = Some(dir.path().to_owned());
+            let note = dir.path().join("t.md");
+            fs::write(&note, "一\n二\n三\n").unwrap();
+            s.open_path(&note);
+            s.edit.insert("手元");
+            fs::write(&note, &theirs[..end]).unwrap();
+            for _ in 0..2 {
+                s.without_waiting(State::flush);
+            }
+            let Some(Notice::Conflict(copy)) = &s.notice else { panic!("{end} {:?}", s.notice) };
+            assert_eq!(fs::read_to_string(copy).unwrap(), "一\n二\n三\n手元");
+            assert_eq!(fs::read(&note).unwrap(), &theirs[..end]);
+            assert_eq!(
+                fs::read_dir(dir.path()).unwrap().filter(|e| e.as_ref().unwrap().path().is_file()).count(),
+                2
+            );
+        }
+    }
 
     #[test]
     fn rows_do_not_move_on_return() {

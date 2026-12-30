@@ -94,6 +94,8 @@ pub struct Document {
     disk: Option<Vec<u8>>,
     /// 書くのに失敗し、書きかけの中身がディスクにあるかもしれない。
     has_failed: bool,
+    /// ファイルが UTF-8 でないので控えに残し、画面にもそのままある内容。ここから変わるまで、保存は要らない。
+    kept: Option<Vec<u8>>,
 }
 
 #[derive(Debug)]
@@ -108,6 +110,8 @@ pub(crate) struct MergeOptions {
     pub(crate) is_daily: bool,
     /// 外の変更が今あったばかりなら、何もせずに `Deferred` を返してよい。
     pub(crate) may_wait: bool,
+    /// メモを離れるところ。外のファイルが読めなくても、手元の内容を控えに残す。
+    pub(crate) is_leaving: bool,
     /// 今の時刻。ファイルの更新日時と比べる。
     pub(crate) time: SystemTime,
 }
@@ -121,6 +125,7 @@ pub enum SaveOutcome {
     /// 外の変更がまだ書いている途中かもしれないので、何もしなかった。`text` はまだ保存していない。
     Deferred,
     /// 外でも変わっていた。手元の内容は `copy` に残し、`text` は外の内容になった。
+    /// 外の内容が UTF-8 でなければ、`text` は手元のまま。
     Conflict {
         copy: PathBuf,
     },
@@ -151,6 +156,7 @@ impl Document {
             bom: false,
             disk: None,
             has_failed: false,
+            kept: None,
         }
     }
 
@@ -159,7 +165,8 @@ impl Document {
         if !self.is_dirty() {
             return Ok(SaveOutcome::Unchanged);
         }
-        let options = MergeOptions { is_daily: false, may_wait: false, time: SystemTime::now() };
+        let options =
+            MergeOptions { is_daily: false, may_wait: false, is_leaving: false, time: SystemTime::now() };
         self.save_while(&writing(), now, &options, &mut |_| {})
     }
 
@@ -177,12 +184,25 @@ impl Document {
         let ours = self.encode();
         let theirs = self.read_disk()?;
         if theirs.as_ref() == Some(&ours) {
-            (self.disk, self.has_failed) = (Some(ours), false);
+            (self.disk, self.has_failed, self.kept) = (Some(ours), false, None);
             return Ok(SaveOutcome::Unchanged);
         }
         match theirs {
             Some(theirs) if self.disk.as_ref() != Some(&theirs) => {
+                let is_settled = || {
+                    let meta = fs::metadata(&self.path);
+                    meta.is_ok_and(|meta| Stamp::settled(&meta, options.time).is_some())
+                };
                 if std::str::from_utf8(&theirs).is_err() {
+                    // 書いている途中で、文字の間で切れているだけかもしれない
+                    if options.may_wait && !is_settled() {
+                        return Ok(SaveOutcome::Deferred);
+                    }
+                    if options.is_leaving {
+                        let copy = self.keep_copy(&ours, now)?;
+                        self.kept = Some(ours);
+                        return Ok(SaveOutcome::Conflict { copy });
+                    }
                     return Err(io::Error::new(
                         ErrorKind::InvalidData,
                         "the file on disk is no longer UTF-8",
@@ -192,8 +212,7 @@ impl Document {
                 let is_cut = !self.has_failed && self.disk.as_ref().is_some_and(|disk| is_cut(disk, &theirs));
                 let merged = self.merged(&theirs, &ours, options.is_daily);
                 if is_cut || merged.is_some() {
-                    let is_settled = fs::metadata(&self.path)
-                        .is_ok_and(|meta| Stamp::settled(&meta, options.time).is_some());
+                    let is_settled = is_settled();
                     if !is_settled && options.may_wait {
                         return Ok(SaveOutcome::Deferred);
                     }
@@ -204,15 +223,7 @@ impl Document {
                         return Ok(SaveOutcome::Merged);
                     }
                 }
-                let (copy, mut file) = loop {
-                    let copy = conflict_path(&self.path, self.conflict_label, now);
-                    match fs::File::create_new(&copy) {
-                        // 同期が、同じ秒に控えを作った。
-                        Err(e) if e.kind() == ErrorKind::AlreadyExists && copy.exists() => {}
-                        file => break (copy, file?),
-                    }
-                };
-                file.write_all(&ours)?;
+                let copy = self.keep_copy(&ours, now)?;
                 self.adopt(theirs);
                 return Ok(SaveOutcome::Conflict { copy });
             }
@@ -223,8 +234,27 @@ impl Document {
         let written = replace(&link_target(&self.path), &ours);
         self.has_failed = written.is_err();
         written?;
-        self.disk = Some(ours);
+        (self.disk, self.kept) = (Some(ours), None);
         Ok(SaveOutcome::Saved)
+    }
+
+    /// 手元の内容を控えに残す。
+    fn keep_copy(&self, ours: &[u8], now: DateTime) -> io::Result<PathBuf> {
+        let (copy, mut file) = loop {
+            let copy = conflict_path(&self.path, self.conflict_label, now);
+            match fs::File::create_new(&copy) {
+                // 同期が、同じ秒に控えを作った。
+                Err(e) if e.kind() == ErrorKind::AlreadyExists && copy.exists() => {}
+                file => break (copy, file?),
+            }
+        };
+        if let Err(e) = file.write_all(ours) {
+            // 試し直すたびに、書きかけの控えを増やさない
+            drop(file);
+            let _ = fs::remove_file(&copy);
+            return Err(e);
+        }
+        Ok(copy)
     }
 
     /// 外で変わった `theirs` と、手元の `ours` の、両方の変更が入った中身。控えに回すなら None。
@@ -259,6 +289,9 @@ impl Document {
     }
 
     pub fn is_dirty(&self) -> bool {
+        if self.kept.as_ref().is_some_and(|kept| *kept == self.encode()) {
+            return false;
+        }
         match &self.disk {
             Some(disk) => self.encode() != *disk,
             None => self.text != self.starter && !self.encode().is_empty(),
@@ -277,7 +310,7 @@ impl Document {
 
     /// 外で消されたファイルを、次の `save` で作り直す。
     pub fn restore(&mut self) {
-        self.disk = None;
+        (self.disk, self.kept) = (None, None);
     }
 
     fn read_disk(&self) -> io::Result<Option<Vec<u8>>> {
@@ -293,7 +326,7 @@ impl Document {
         let Some((text, crlf, bom)) = decode(&bytes) else { return false };
         self.text = text;
         (self.crlf, self.bom, self.disk) = (crlf, bom, Some(bytes));
-        self.has_failed = false;
+        (self.has_failed, self.kept) = (false, None);
         true
     }
 
@@ -667,7 +700,7 @@ mod tests {
     }
 
     fn save_with(doc: &mut Document, is_daily: bool, may_wait: bool) -> SaveOutcome {
-        let options = MergeOptions { is_daily, may_wait, time: SystemTime::now() };
+        let options = MergeOptions { is_daily, may_wait, is_leaving: !may_wait, time: SystemTime::now() };
         doc.save_while(&writing(), now(), &options, &mut |_| {}).unwrap()
     }
 
@@ -757,7 +790,8 @@ mod tests {
     fn the_text_replaced_by_a_merge_is_handed_over_first() {
         let (_dir, path, mut doc) = changed_on_both_sides("a\nb\n", "A\nb\n", "a\nB\n");
         let mut handed = vec![];
-        let options = MergeOptions { is_daily: false, may_wait: true, time: SystemTime::now() };
+        let options =
+            MergeOptions { is_daily: false, may_wait: true, is_leaving: false, time: SystemTime::now() };
         let mut replacing = |body: &[u8]| {
             assert_eq!(fs::read(&path).unwrap(), body, "まだ置き換えていない");
             handed.push(body.to_owned());
@@ -770,7 +804,8 @@ mod tests {
     #[test]
     fn a_change_already_in_the_file_is_only_read() {
         let (_dir, path, mut doc) = changed_on_both_sides("a\nb\nc\nd\n", "A\nb\nC\nd\n", "a\nb\nC\nd\n");
-        let options = MergeOptions { is_daily: false, may_wait: true, time: SystemTime::now() };
+        let options =
+            MergeOptions { is_daily: false, may_wait: true, is_leaving: false, time: SystemTime::now() };
         let mut replacing = |_: &[u8]| panic!("置き換えない");
         assert_eq!(doc.save_while(&writing(), now(), &options, &mut replacing).unwrap(), SaveOutcome::Merged);
         assert_eq!((&*doc.text, fs::read_to_string(&path).unwrap()), ("A\nb\nC\nd\n", "A\nb\nC\nd\n".into()));
@@ -829,6 +864,74 @@ mod tests {
             assert_eq!(fs::read_to_string(&path).unwrap(), format!("{written}{rest}"));
             assert_eq!(fs::read_to_string(copy).unwrap(), format!("{base}- 手元\n"));
         }
+    }
+
+    /// 日本語のどのバイトで切れていても、書き終わるまで待ってまとめるか、手元の内容を 1 つだけ控えに残す。
+    #[test]
+    fn a_text_cut_inside_a_character_loses_nothing() {
+        let (base, theirs) = ("一\n二\n三\n", "一\n二つ\n三\n外\n");
+        for end in 0..theirs.len() {
+            let (written, rest) = theirs.as_bytes().split_at(end);
+            for is_leaving in [false, true] {
+                let (dir, path, mut doc, mut writer) = half_written(base, "");
+                writer.write_all(written).unwrap();
+                let saved = save_with(&mut doc, false, !is_leaving);
+                assert_eq!(fs::read(&path).unwrap(), written, "触らない");
+                if is_leaving {
+                    let SaveOutcome::Conflict { copy } = saved else { panic!("{end} {saved:?}") };
+                    assert_eq!(fs::read_to_string(copy).unwrap(), format!("{base}- 手元\n"));
+                    assert!(!doc.is_dirty());
+                    assert_eq!(save_with(&mut doc, false, false), SaveOutcome::Unchanged);
+                    assert_eq!(names(dir.path()).len(), 2, "控えは 1 つ");
+                } else {
+                    assert_eq!(saved, SaveOutcome::Deferred, "{end}");
+                    assert!(doc.is_dirty());
+                }
+                writer.write_all(rest).unwrap();
+                drop(writer);
+                age(&path);
+                if !is_leaving {
+                    assert_eq!(save_with(&mut doc, false, true), SaveOutcome::Merged);
+                    assert_eq!(names(dir.path()), ["t.md"]);
+                }
+                let mine = if is_leaving { "" } else { "- 手元\n" };
+                assert_eq!(fs::read_to_string(&path).unwrap(), format!("{theirs}{mine}"));
+            }
+        }
+    }
+
+    /// 本当に UTF-8 でなくなったら、離れるまでは控えを作らずに失敗し、画面の内容を持ち続ける。
+    #[test]
+    fn a_file_that_is_no_longer_utf8_is_copied_only_when_leaving() {
+        let (dir, path, mut doc) = changed_on_both_sides("a\n", "", "a\nb\n");
+        fs::write(&path, [0x93, 0xfa]).unwrap();
+        age(&path);
+        let options =
+            MergeOptions { is_daily: false, may_wait: true, is_leaving: false, time: SystemTime::now() };
+        for _ in 0..2 {
+            let failed = doc.save_while(&writing(), now(), &options, &mut |_| {}).unwrap_err();
+            assert_eq!(failed.kind(), ErrorKind::InvalidData);
+            assert!(doc.is_dirty() && doc.text == "a\nb\n");
+            assert_eq!(names(dir.path()), ["t.md"]);
+        }
+        let mut copies = 1;
+        for text in ["a\nb\n", "a\nb\nc\n"] {
+            // 同じ内容は 1 つだけ。打ち足したら、それも残す
+            doc.text = text.into();
+            let SaveOutcome::Conflict { copy } = save_with(&mut doc, false, false) else {
+                panic!("控えがない")
+            };
+            assert_eq!(fs::read_to_string(copy).unwrap(), text);
+            assert_eq!(save_with(&mut doc, false, false), SaveOutcome::Unchanged);
+            copies += 1;
+            assert_eq!(names(dir.path()).len(), copies);
+        }
+        assert_eq!(fs::read(&path).unwrap(), [0x93, 0xfa]);
+        // 控えがあっても、ファイルが消えていれば書き直す
+        fs::remove_file(&path).unwrap();
+        doc.restore();
+        assert_eq!(save_with(&mut doc, false, false), SaveOutcome::Saved);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a\nb\nc\n");
     }
 
     /// 長く止まっていても、終わりがまだないと分かれば、まとめない。足した行の途中で止まったものは、見分けられない。

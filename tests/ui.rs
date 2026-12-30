@@ -80,6 +80,11 @@ impl Ui {
     fn text(&self) -> &str {
         &self.rt.state.edit.text
     }
+    /// 開いているメモと同じ名前のフォルダを置き、保存も、外の内容を読むこともできなくする。
+    fn block_saving(&self) {
+        fs::remove_file(self.open_file()).unwrap();
+        fs::create_dir(self.open_file()).unwrap();
+    }
     /// ほかのアプリが、しばらく前に `text` にした。
     fn outside(&self, text: &str) {
         fs::write(self.open_file(), text).unwrap();
@@ -1838,6 +1843,115 @@ fn a_change_still_being_written_is_merged_when_it_is_done() {
         ui.wait(5.0);
         assert_eq!((ui.on_disk().as_str(), &ui.rt.state.notice), ("一\n", &None));
     }
+}
+
+type Leave = (&'static str, fn(&mut Ui));
+
+/// メモを離れるか、終了する。どれも、外のファイルの様子では止まらない。
+const LEAVES: [Leave; 5] = [
+    ("new", |ui| {
+        ui.command('n');
+        assert_eq!(ui.text(), "# 無題 1");
+    }),
+    ("open", |ui| {
+        let other = ui.notes().join("other.md");
+        fs::write(&other, "別").unwrap();
+        ui.rt.state.open_path(&other);
+        assert_eq!((ui.open_file(), ui.text()), (&*other, "別"));
+        fs::remove_file(other).unwrap();
+    }),
+    ("quit", |ui| assert_eq!(ui.rt.request_quit(rune::QuitReason::User), rune::QuitResponse::Quit)),
+    ("close", |ui| assert_eq!(ui.rt.request_close(), rune::CloseResponse::Close)),
+    ("logout", |ui| {
+        assert_eq!(ui.rt.request_quit(rune::QuitReason::SessionEnd), rune::QuitResponse::Quit);
+    }),
+];
+
+/// 日本語の文字の途中で切れていても、知らせずに待ち、離れても終了しても、打った文字を 1 つの控えに残す。
+#[test]
+fn a_note_cut_inside_a_character_can_be_left() {
+    let theirs = "一\n二\n三\n外\n".as_bytes();
+    // ちょうど 3 行目までなら、外では何も変わっていない
+    for end in (0..theirs.len()).filter(|end| *end != "一\n二\n三\n".len()) {
+        for (name, leave) in LEAVES {
+            let mut ui = Ui::with("一\n二\n三\n");
+            ui.typed("手元");
+            fs::write(ui.note(), &theirs[..end]).unwrap();
+            set_age(&ui.note(), false);
+            ui.wait(1.0);
+            let case = format!("{end} {name} {:?}", ui.rt.state.notice);
+            assert_eq!((ui.files_there().len(), &ui.rt.state.notice), (1, &None), "{case}");
+            assert_eq!(ui.text(), "一\n二\n三\n手元", "{case}");
+            leave(&mut ui);
+            assert_eq!(conflict_copy(&ui), "一\n二\n三\n手元", "{case}");
+            assert_eq!(fs::read(ui.note()).unwrap(), &theirs[..end], "{case}");
+            assert_eq!(ui.files_there().len(), 2, "{case} {:?}", ui.files_there());
+        }
+    }
+}
+
+/// 文字の途中で切れたファイルも、書き終わればまとめる。
+#[test]
+fn a_note_cut_inside_a_character_is_merged_when_it_is_done() {
+    let mut ui = Ui::with("一\n二\n三\n");
+    ui.typed("手元");
+    fs::write(ui.note(), &"一\n二\n三\n".as_bytes()[..5]).unwrap();
+    set_age(&ui.note(), false);
+    ui.wait(9.0);
+    assert_eq!((ui.text(), &ui.rt.state.notice), ("一\n二\n三\n手元", &None));
+    ui.outside("一\n二\n三\n外\n");
+    ui.wait(0.6);
+    assert_eq!((ui.on_disk().as_str(), ui.text()), ("一\n二\n三\n外\n手元", "一\n二\n三\n外\n手元"));
+    assert_eq!((ui.files_there(), &ui.rt.state.notice), (vec!["t.md".into()], &None));
+}
+
+/// 本当に UTF-8 でなくなったら、知らせて画面に残す。控えは、離れるときに 1 つだけ作る。
+#[test]
+fn a_note_that_stays_unreadable_is_kept_on_screen_until_leaving() {
+    // しばらく前に変わったか、時計がずれていて、いつまでも書き終わったと分からない
+    for settled in [true, false] {
+        for (name, leave) in LEAVES {
+            let mut ui = Ui::with("元\n");
+            ui.typed("手元");
+            fs::write(ui.note(), [0x93, 0xfa]).unwrap();
+            set_age(&ui.note(), settled);
+            ui.wait(if settled { 1.0 } else { 11.0 });
+            for _ in 0..3 {
+                assert!(
+                    matches!(ui.rt.state.notice, Some(Notice::SaveFailed(_))),
+                    "{:?}",
+                    ui.rt.state.notice
+                );
+                assert_eq!((ui.text(), ui.files_there().len()), ("元\n手元", 1));
+                ui.wait(7.0);
+            }
+            leave(&mut ui);
+            assert_eq!(conflict_copy(&ui), "元\n手元", "{name}");
+            assert_eq!(
+                (fs::read(ui.note()).unwrap(), ui.files_there().len()),
+                (vec![0x93, 0xfa], 2),
+                "{name}"
+            );
+        }
+    }
+}
+
+/// 名前を変えられなくても、打った文字は控えにあり、画面にも残る。控えは増えない。
+#[test]
+fn a_title_is_not_lost_when_the_file_cannot_be_read() {
+    let mut ui = Ui::named("題.md", "# 題\n卵\n");
+    ui.retitle("買い物");
+    fs::write(ui.notes().join("題.md"), [0x93, 0xfa]).unwrap();
+    set_age(&ui.notes().join("題.md"), true);
+    ui.leave_title();
+    ui.rt.window_focus(false);
+    ui.rt.window_focus(true);
+    ui.wait(6.0);
+    assert_eq!(conflict_copy(&ui), "# 買い物\n卵\n");
+    assert_eq!((ui.text(), ui.files_there().len()), ("# 買い物\n卵\n", 2));
+    assert_eq!(ui.open_file(), ui.notes().join("題.md"));
+    ui.command('n');
+    assert_eq!((ui.text(), ui.files_there().len()), ("# 無題 1", 2));
 }
 
 #[test]
@@ -6054,7 +6168,7 @@ fn a_field_that_goes_away_while_composing_does_not_stop_sync() {
         ("cannot quit", |ui| {
             // 保存できず、終了してよいか尋ねる
             ui.rt.update(|s, _| s.edit.insert("x"));
-            fs::write(ui.note(), b"\xff").unwrap();
+            ui.block_saving();
             ui.rt.request_quit(rune::QuitReason::User);
             ui.rt.frame(0.0);
             assert!(ui.has("quit-question"));
@@ -7448,8 +7562,7 @@ fn a_failed_bulk_rename_keeps_a_more_important_notice() {
         let fails_to_save = notice().is_none();
         if fails_to_save {
             ui.typed("書きかけ");
-            // 外で変わって読めないので、保存できない
-            fs::write(ui.note(), [0xff]).unwrap();
+            ui.block_saving();
         }
         ui.rt.state.notice = notice();
         set_mode(&ui.notes().join("a"), 0o555);
