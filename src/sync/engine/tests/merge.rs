@@ -405,10 +405,11 @@ fn a_note_that_can_no_longer_be_replaced_gets_a_copy() {
     assert_eq!(b.record().doubts, BTreeMap::new());
 }
 
-/// 許可を戻すと様子が変わるので、今までどおり、人が変えたものとみなして控えにする。
+/// 読み取り専用の間は、何も書き換えずに止まる。許可を戻すと、Unix では様子が変わるので、
+/// 今までどおり、人が変えたものとみなして控えにする。Windows では変わらないので、1 つにまとまる。
 #[test]
 fn a_read_only_note_is_not_merged() {
-    let (server, _a, b) = edited_apart();
+    let (server, a, b) = edited_apart();
     set_readonly(&b.at("a.md"), true);
     for _ in 0..2 {
         let report = b.sync(&server);
@@ -417,7 +418,11 @@ fn a_read_only_note_is_not_merged() {
     }
     set_readonly(&b.at("a.md"), false);
     b.sync_all(&server);
-    assert_eq!((b.read("a.md"), b.read(COPY)), (Some("A\nb\nc\n".into()), Some("a\nb\nC\n".into())));
+    let (note, copy) = if cfg!(windows) { ("A\nb\nC\n", None) } else { ("A\nb\nc\n", Some("a\nb\nC\n")) };
+    a.sync_all(&server);
+    for device in [&a, &b] {
+        assert_eq!((device.read("a.md"), device.read(COPY)), (Some(note.into()), copy.map(String::from)));
+    }
 }
 
 /// ほかの名前から移してきた文章はまとめない。まとめると、それが届く前に、前の名前がサーバーから消える。
