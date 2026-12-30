@@ -1,0 +1,376 @@
+//! 元の中身と、そこから別々に書き換えた 2 つから、両方の変更が入った 1 つを作る。ファイルには触らない。
+//! 迷うところは、まとめずに None にする。そのときは控えが残るので、文章は消えない。
+use super::document::{decode, encode};
+use std::collections::HashSet;
+use std::ops::Range;
+
+/// 足した行と消した行が、合わせてこれより多ければ比べない。時間は、この 2 乗で増える。
+const MAX_EDITS: usize = 1000;
+
+/// `base` を別々に書き換えた 2 つを、行ごとにまとめる。まとめられなければ None。
+/// `first` は先に届いていたほう。同じ場所に足した行は上に置き、改行コードと BOM もこちらに合わせる。
+#[cfg_attr(not(test), expect(dead_code, reason = "同期と保存から使う"))]
+pub(crate) fn merge(base: &[u8], first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
+    combine(base, first, second, false)
+}
+
+/// `base` が、推し量った元の中身のとき。両方が同じ行を足していれば、前に同期した文章が
+/// 両方に入っているとみて、None にする。まとめると、同じ文章が 2 回入る。
+#[cfg_attr(not(test), expect(dead_code, reason = "今日のノートの同期から使う"))]
+pub(crate) fn merge_guessed(base: &[u8], first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
+    combine(base, first, second, true)
+}
+
+/// `old` の位置 `at`（バイト）が、`new` のどこに当たるか。行が残っていれば、その行の同じ列。
+/// 必ず文字の境目を返す。
+#[cfg_attr(not(test), expect(dead_code, reason = "まとめた後のカーソルに使う"))]
+pub(crate) fn follow(old: &str, new: &str, at: usize) -> usize {
+    let at = at.min(old.len());
+    let (old_lines, new_lines): (Vec<_>, Vec<_>) = (old.split('\n').collect(), new.split('\n').collect());
+    let Some(changes) = diff(&old_lines, &new_lines) else { return new.floor_char_boundary(at) };
+
+    let before = &old.as_bytes()[..at];
+    let line = before.iter().filter(|b| **b == b'\n').count();
+    let column = at - before.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
+    let (line, column) = match changes.iter().rfind(|c| c.old.start <= line) {
+        // 行がなくなった。次の行の先頭にする。
+        Some(c) if c.old.contains(&line) && c.new.is_empty() => (c.new.start, 0),
+        // 書き換えられた。その中の、同じ順番の行にする。
+        Some(c) if c.old.contains(&line) => ((c.new.start + line - c.old.start).min(c.new.end - 1), column),
+        Some(c) => (c.new.end + line - c.old.end, column),
+        None => (line, column),
+    };
+    let Some(text) = new_lines.get(line) else { return new.len() };
+    let start: usize = new_lines[..line].iter().map(|l| l.len() + 1).sum();
+    start + text.floor_char_boundary(column)
+}
+
+/// 元の行の `old` を、新しい行の `new` に変えた。足しただけなら `old` が、消しただけなら `new` が空。
+struct Change {
+    old: Range<usize>,
+    new: Range<usize>,
+}
+
+fn combine(base: &[u8], first: &[u8], second: &[u8], guessed: bool) -> Option<Vec<u8>> {
+    let (base, ..) = decode(base)?;
+    let (first, crlf, bom) = decode(first)?;
+    let (second, ..) = decode(second)?;
+    let (base, base_end) = lines(&base);
+    let (first, first_end) = lines(&first);
+    let (second, second_end) = lines(&second);
+    let sides = [&first, &second];
+
+    let mut changes = Vec::new();
+    for (side, new) in sides.iter().enumerate() {
+        changes.extend(diff(&base, new)?.into_iter().map(|change| (side, change)));
+    }
+    // 同じ場所なら、足しただけの変更が先になる。
+    changes.sort_by_key(|(_, c)| (c.old.start, c.old.end));
+
+    let mut out: Vec<&str> = Vec::new();
+    // それぞれが足した行。両方が足して 1 回にまとめたものは除く。
+    let mut added: [Vec<&str>; 2] = Default::default();
+    // 元の行を、どこまで `out` に移したか。
+    let mut done = 0;
+    let mut rest = &changes[..];
+    while let Some((_, change)) = rest.first() {
+        // 重なる変更を 1 つの組にする。隣り合うだけなら、別の組。
+        let mut old = change.old.clone();
+        let mut len = 1;
+        while let Some((_, next)) = rest.get(len)
+            && (next.old.start < old.end || next.old == old)
+        {
+            old.end = old.end.max(next.old.end);
+            len += 1;
+        }
+        let (group, later) = rest.split_at(len);
+        rest = later;
+        out.extend(&base[done..old.start]);
+        done = old.end;
+
+        // 片方の中の変更どうしは重ならないので、1 つだけなら、片方だけの変更。
+        if let [(side, change)] = group {
+            let new = &sides[*side][change.new.clone()];
+            out.extend(new);
+            added[*side].extend(new);
+            continue;
+        }
+        let one = rewritten(&base, &first, &old, group, 0);
+        let two = rewritten(&base, &second, &old, group, 1);
+        if one == two {
+            out.extend(one);
+        } else if base[old].iter().all(|line| is_blank(line)) {
+            let (head, tail) = shared_ends(&one, &two);
+            let (one_end, two_end) = (one.len() - tail, two.len() - tail);
+            out.extend(&one[..one_end]);
+            out.extend(&two[head..]);
+            added[0].extend(&one[head..one_end]);
+            added[1].extend(&two[head..two_end]);
+        } else {
+            return None;
+        }
+    }
+    out.extend(&base[done..]);
+
+    if guessed {
+        let known: HashSet<&str> = added[0].iter().copied().filter(|line| !is_blank(line)).collect();
+        if added[1].iter().any(|line| known.contains(line)) {
+            return None;
+        }
+    }
+    let mut text = out.join("\n");
+    // 両方で違う行を消して、何も残らないことがある。
+    if !out.is_empty() && if first_end == base_end { second_end } else { first_end } {
+        text.push('\n');
+    }
+    Some(encode(&text, crlf, bom))
+}
+
+/// 行と、最後に改行があったか。改行の有無だけで、最後の行を違う行とみなさないように分ける。
+fn lines(text: &str) -> (Vec<&str>, bool) {
+    let body = text.strip_suffix('\n');
+    (body.unwrap_or(text).split('\n').collect(), body.is_some())
+}
+
+fn is_blank(line: &str) -> bool {
+    line.trim().is_empty()
+}
+
+/// 元の `old` の範囲が、片方（`side`）でどうなったか。変えていない行は、元のまま入る。
+fn rewritten<'a>(
+    base: &[&'a str],
+    new: &[&'a str],
+    old: &Range<usize>,
+    group: &[(usize, Change)],
+    side: usize,
+) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut done = old.start;
+    for (_, change) in group.iter().filter(|(of, _)| *of == side) {
+        out.extend(&base[done..change.old.start]);
+        out.extend(&new[change.new.clone()]);
+        done = change.old.end;
+    }
+    out.extend(&base[done..old.end]);
+    out
+}
+
+/// 先頭と末尾に続く、同じ行の数。同じ行を両方では数えない。
+fn shared_ends(a: &[&str], b: &[&str]) -> (usize, usize) {
+    let head = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+    (head, tail)
+}
+
+/// `old` を `new` にする、いちばん少ない変更（Myers の方法）。前から順に並び、間には必ず同じ行がある。
+/// 違いが `MAX_EDITS` を超えたら None。
+fn diff(old: &[&str], new: &[&str]) -> Option<Vec<Change>> {
+    let (head, tail) = shared_ends(old, new);
+    let (old, new) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
+    if old.len().abs_diff(new.len()) > MAX_EDITS {
+        return None;
+    }
+
+    // `reached[d][i]` は、`d` 回の変更（うち `i` 回が消す変更）で、`old` の何行目まで進めるか。
+    // `new` で進んだ行数は、そこから `i` を引いて、足した回数 `d - i` を加えたもの。
+    let mut reached: Vec<Vec<usize>> = Vec::new();
+    'search: loop {
+        let d = reached.len();
+        if d > MAX_EDITS {
+            return None;
+        }
+        let mut row = Vec::with_capacity(d + 1);
+        for i in 0..=d {
+            let mut x = reached.last().map_or(0, |last| step(last, i).0);
+            while let (Some(a), Some(b)) = (old.get(x), new.get(x + d - 2 * i))
+                && a == b
+            {
+                x += 1;
+            }
+            row.push(x);
+            if x == old.len() && x + d - 2 * i == new.len() {
+                reached.push(row);
+                break 'search;
+            }
+        }
+        reached.push(row);
+    }
+
+    // 終わりから逆にたどる。
+    let mut changes: Vec<Change> = Vec::new();
+    let (mut x, mut y) = (old.len(), new.len());
+    for d in (1..reached.len()).rev() {
+        let i = (x + d - y) / 2;
+        let (to, removes) = step(&reached[d - 1], i);
+        let end = (to, to + d - 2 * i);
+        (x, y) = if removes { (end.0 - 1, end.1) } else { (end.0, end.1 - 1) };
+        match changes.last_mut() {
+            Some(next) if (next.old.start, next.new.start) == end => {
+                (next.old.start, next.new.start) = (x, y);
+            }
+            _ => changes.push(Change { old: x..end.0, new: y..end.1 }),
+        }
+    }
+    changes.reverse();
+    for range in changes.iter_mut().flat_map(|c| [&mut c.old, &mut c.new]) {
+        *range = range.start + head..range.end + head;
+    }
+    Some(changes)
+}
+
+/// 1 つ少ない変更で進めた場所 `last` から、もう 1 回変えて、消した行を `i` 行にする。
+/// `old` の何行目まで進むかと、その 1 回が消す変更か。
+fn step(last: &[usize], i: usize) -> (usize, bool) {
+    match (i.checked_sub(1).map(|i| last[i] + 1), last.get(i)) {
+        (Some(remove), Some(&add)) if remove <= add => (add, false),
+        (Some(remove), _) => (remove, true),
+        (None, add) => (add.copied().unwrap_or(0), false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    /// 改行を `|` で書く。
+    fn merged(base: &str, first: &str, second: &str) -> Option<String> {
+        let bytes = |text: &str| text.replace('|', "\n").into_bytes();
+        let out = merge(&bytes(base), &bytes(first), &bytes(second))?;
+        Some(String::from_utf8(out).unwrap().replace('\n', "|"))
+    }
+
+    #[test]
+    fn follows_the_table() {
+        for (base, first, second, expected) in [
+            ("a|b|c|", "A|b|c|", "a|b|C|", Some("A|b|C|")), // 別々の行
+            ("a|b|c|", "b|c|", "a|b|c|d|", Some("b|c|d|")), // 消した行と足した行
+            ("a|b|", "a|x|b|", "a|x|b|", Some("a|x|b|")),   // 同じ変更
+            ("a|", "a|1|", "a|2|", Some("a|1|2|")),         // 同じ場所に足した
+            ("a|b|", "a|x|", "a|y|", None),                 // 同じ行を直した
+            ("a|b|", "a|", "a|B|", None),                   // 消した行を直した
+            ("a|b|c|d|", "a|d|", "a|b|x|c|d|", None),       // 消した範囲の途中に足した
+            ("- [ ] a|", "- [x] a|", "- [ ] a|- b|", Some("- [x] a|- b|")), // 隣り合う行
+            ("# d||", "# d||- A", "# d||- B", Some("# d||- A|- B")), // 今日のノート
+            ("# d||", "# d||- A|", "# d||- B", Some("# d||- A|- B")), // 最後の改行だけが違う
+            ("a||b|", "a|x|b|", "a|y|b|", Some("a|x|y|b|")), // 空行に書いた
+            ("a|", "a|1|2|", "a|1|3|", Some("a|1|2|3|")),   // 足した行の先頭が同じ
+            ("a", "a|b", "a|c", Some("a|b|c")),
+            ("", "a", "b", Some("a|b")),
+        ] {
+            assert_eq!(merged(base, first, second).as_deref(), expected, "{base} / {first} / {second}");
+        }
+    }
+
+    #[test]
+    fn the_line_endings_of_the_first_are_kept() {
+        let out = merge(b"a\nb\n", b"\xef\xbb\xbfa\r\nb\r\n1\r\n", b"A\nb\n").unwrap();
+        assert_eq!(out, b"\xef\xbb\xbfA\r\nb\r\n1\r\n");
+    }
+
+    #[test]
+    fn what_is_not_text_is_not_merged() {
+        assert_eq!(merge(b"a", b"\xff", b"b"), None);
+    }
+
+    #[test]
+    fn a_guess_does_not_repeat_text_both_sides_have() {
+        // ほかのアプリが B を X に変え、もう 1 台が E を足した
+        assert_eq!(merge_guessed(b"# d\n\n", b"# d\n\nA\nB\nC\nE\n", b"# d\n\nA\nX\nC\n"), None);
+        assert_eq!(merge_guessed(b"# d\n\n", b"# d\n\nA\n", b"# d\n\nB\n").unwrap(), b"# d\n\nA\nB\n");
+        assert_eq!(merge_guessed(b"# d\n\n", b"# d\n\nA\nB\n", b"# d\n\nA\n").unwrap(), b"# d\n\nA\nB\n");
+    }
+
+    #[test]
+    fn a_rewritten_long_note_is_given_up() {
+        let text = |word: &str| (0..20_000).map(|n| format!("{word}{n}\n")).collect::<String>();
+        assert_eq!(merge(text("a").as_bytes(), text("b").as_bytes(), text("c").as_bytes()), None);
+    }
+
+    #[test]
+    fn the_caret_stays_on_its_line() {
+        let old = "# d\n\n- 牛乳\n";
+        let new = "# d\n\n- A\n- 牛乳\n";
+        let at = old.find('乳').unwrap();
+        assert_eq!(follow(old, new, at), new.find('乳').unwrap());
+        assert_eq!(follow(old, new, old.len()), new.len());
+        // 行がなくなれば、その場所の近く。文字の途中にはしない
+        assert!(new.is_char_boundary(follow("あい", "う", 3)));
+    }
+
+    #[test]
+    fn the_caret_stays_near_a_line_that_is_gone() {
+        assert_eq!(follow("a\nbb\nc", "a\nc", 3), 2); // 次の行の先頭
+        assert_eq!(follow("a\nbb", "a", 4), 1); // 後ろに行がなければ、最後
+        assert_eq!(follow("a\nbb\nc", "a\nxyz\nc", 3), 3); // 直した行の、同じ列
+    }
+
+    /// 種から決まる、でたらめな数。
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let n = (self.0 ^ self.0 >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let n = (n ^ n >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((n ^ n >> 31) % sides as u64) as usize
+        }
+
+        /// よくある行か、毎回違う目印。
+        fn line(&mut self, marks: &mut usize) -> String {
+            *marks += 1;
+            match self.roll(8) {
+                n @ 0..5 => ["", "a", "b", "c", "- [ ] x"][n].to_owned(),
+                _ => format!("<{marks}>"),
+            }
+        }
+
+        fn edited(&mut self, base: &[String], marks: &mut usize) -> Vec<String> {
+            let mut lines = base.to_vec();
+            for _ in 0..self.roll(4) {
+                let at = self.roll(lines.len() + 1);
+                let end = lines.len().min(at + self.roll(3));
+                let new: Vec<_> = (0..self.roll(3)).map(|_| self.line(marks)).collect();
+                lines.splice(at..end, new);
+            }
+            lines
+        }
+
+        fn text(&mut self, lines: &[String]) -> String {
+            lines.join("\n") + ["", "\n"][self.roll(2)]
+        }
+    }
+
+    #[test]
+    fn nothing_written_disappears() {
+        let (mut dice, mut marks, mut done) = (Dice(1), 0, 0);
+        for _ in 0..20_000 {
+            let base: Vec<_> = (0..dice.roll(7)).map(|_| dice.line(&mut marks)).collect();
+            let sides = [dice.edited(&base, &mut marks), dice.edited(&base, &mut marks)];
+            let [base, first, second] = [&base, &sides[0], &sides[1]].map(|lines| dice.text(lines));
+            let run = || merge(base.as_bytes(), first.as_bytes(), second.as_bytes());
+            let out = run();
+            assert_eq!(out, run());
+            // 片方だけが変えたなら、その中身のまま
+            assert_eq!(merge(base.as_bytes(), first.as_bytes(), base.as_bytes()).unwrap(), first.as_bytes());
+            assert_eq!(
+                merge(base.as_bytes(), base.as_bytes(), second.as_bytes()).unwrap(),
+                second.as_bytes()
+            );
+            let Some(out) = out else { continue };
+            done += 1;
+            let out = String::from_utf8(out).unwrap();
+            let kept: BTreeSet<_> = out.lines().collect();
+            let count = |text: &str, line: &str| text.lines().filter(|l| *l == line).count();
+            for line in [&base, &first, &second].iter().flat_map(|text| text.lines()) {
+                let [was, one, two] = [&base, &first, &second].map(|text| count(text, line));
+                // どちらかが足したか、どちらも消していない
+                if !line.trim().is_empty() && (one > was || two > was || one == was && two == was) {
+                    assert!(kept.contains(line), "{line}: {base:?} / {first:?} / {second:?} → {out:?}");
+                }
+            }
+        }
+        // ほとんどが控えになっては、確かめたことにならない
+        assert!((5_000..19_000).contains(&done), "{done}");
+    }
+}
