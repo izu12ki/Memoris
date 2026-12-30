@@ -24,7 +24,7 @@ pub use images::{
 };
 #[expect(unused_imports, reason = "まとめた後のカーソルに使う")]
 pub(crate) use merge::follow;
-pub(crate) use merge::{merge, merge_guessed};
+pub(crate) use merge::{is_same_note, merge, merge_guessed};
 pub use names::{DatedNote, Heading, dated_notes, heading, is_dated, is_named_after, path_for, stem_for};
 pub(crate) use names::{Listing, is_device, name_key, title_on_disk};
 pub use notes::{HEADING, Pins, Recent, daily_note, name, named_note, new_note, title, untitled};

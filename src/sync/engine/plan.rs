@@ -44,7 +44,7 @@ impl<T: Transport> Round<'_, T> {
     }
 
     /// 端末に残る中身。`plan` で外すものと、サーバーの中身に置き換わるものは入れない。
-    /// 控えを残して置き換わるものは入れる。まとめたものは中身が変わるが、文章は残る（`may_replace`）。
+    /// 控えを残して置き換わるものは入れる。
     pub(super) fn kept(&self, plan: &Plan) -> Kept {
         let replaced = plan.incoming.iter().filter(|file| !file.keeps_both).map(|file| &file.key);
         let ends: BTreeSet<_> = plan.removals.iter().map(|(key, _)| key).chain(replaced).collect();
@@ -219,7 +219,7 @@ impl<T: Transport> Round<'_, T> {
     /// 手元とサーバーの両方が書き換える前の中身。分からなければ None。
     /// 前の名前を別のメモが使い直していれば、手元の中身は、記録の中身を書き換えたものではない。
     fn base(&self, key: &str, local: &Local, entry: Option<Entry>) -> Option<Base> {
-        if local.kind != Kind::Note || self.moves.get(key).is_some() {
+        if local.kind != Kind::Note || self.moves.get(key).is_some() || self.is_moved_here(key, local) {
             return None;
         }
         match entry {
@@ -228,13 +228,25 @@ impl<T: Transport> Round<'_, T> {
         }
     }
 
+    /// 手元の `key` の文章は、ほかの名前から移してきたものか。まとめると、それが届く前に、前の名前が
+    /// サーバーから消えることがある。控えなら同じ中身のまま残るので、届くまで待てる。
+    fn is_moved_here(&self, key: &str, local: &Local) -> bool {
+        let is_titled = |(old, to): (&String, &String)| to == key && self.record.files.contains_key(old);
+        // ほかのアプリで移したか、名前を入れ替えた
+        let is_from = |(old, entry): (&String, &Entry)| {
+            let now = self.scan.files.get(old).map(|local| &local.hash);
+            old != key && entry.hash == local.hash && now != Some(&entry.hash)
+        };
+        self.moves.iter().any(is_titled) || self.record.files.iter().any(is_from)
+    }
+
     /// 開いただけのデイリーノートか。
     fn is_template(&self, path: &str, hash_now: &str) -> bool {
         self.daily_date(path).is_some_and(|date| hash_now == hash(daily_start(date).as_bytes()))
     }
 
     /// デイリーノートのパスなら、その日付。
-    fn daily_date(&self, path: &str) -> Option<Date> {
+    pub(super) fn daily_date(&self, path: &str) -> Option<Date> {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         let date = name.strip_suffix(".md")?.parse::<Date>().ok()?;
         (name == format!("{date}.md") && key(folder) == key(&self.daily)).then_some(date)

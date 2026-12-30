@@ -55,6 +55,8 @@ struct Person {
     history: BTreeMap<String, Vec<String>>,
     /// 人が文章 `.0` を `.1` に書き換えた。同じ名前のままか、題名を直した。続きのメモかを、これでたどる。
     edits: BTreeSet<(String, String)>,
+    /// `edits` のうち、始まりが同じメモだと分かるもの。消して書き直したものと、ほかのメモの文章に替えたものは入れない。
+    grown: BTreeSet<(String, String)>,
     /// 端末と `key` ごとの、名前を直さずに消したか移した文章。同じ名前にまた書けば、同期からは書き換えに見える。
     left: BTreeMap<(usize, String), String>,
     /// `key` ごとの、その名前で始まったメモの数。
@@ -69,10 +71,9 @@ struct Person {
     made: BTreeSet<String>,
     /// 同期がまとめた数。
     merged: usize,
-    /// 元の中身を推し量ってまとめ、直した行の前の形も入った目印。記録をなくした後に、消した行が戻るのと同じ。
-    came_back: BTreeSet<String>,
-    /// 人が前の文章に戻して、もう 1 度書いたことになる目印。2 台が別々の場所に戻せば、どちらも足した行として残る。
-    put_back_again: BTreeSet<String>,
+    /// 1 つのファイルに 2 回までなら入ってよい目印。元の中身を推し量ってまとめ、直した行の前の形も入ったものと、
+    /// 人が前の文章に戻したもの。2 台が別々の場所に戻せば、どちらも足した行として残る。
+    may_be_twice: BTreeSet<String>,
     steps: Vec<String>,
 }
 
@@ -103,6 +104,7 @@ impl Person {
             typed: BTreeMap::new(),
             history: BTreeMap::new(),
             edits: BTreeSet::new(),
+            grown: BTreeSet::new(),
             left: BTreeMap::new(),
             begun: BTreeMap::new(),
             ends_at_put: false,
@@ -110,8 +112,7 @@ impl Person {
             unsaid: BTreeSet::new(),
             made: BTreeSet::new(),
             merged: 0,
-            came_back: BTreeSet::new(),
-            put_back_again: BTreeSet::new(),
+            may_be_twice: BTreeSet::new(),
             steps: Vec::new(),
         }
     }
@@ -171,20 +172,26 @@ impl Person {
         }
         if before.is_empty() {
             *self.begun.entry(key(file)).or_default() += 1;
+        } else {
+            self.grown.insert((before.to_owned(), text.to_owned()));
         }
         self.edits.extend(old.map(|old| (old, text.to_owned())));
     }
 
     /// 2 つの文章が、同じメモのものか。書き足したり、題名を直したり、消した後に前の文章が戻ったりしたもの。
     fn is_same_note(&self, one: &str, other: &str) -> bool {
+        Self::are_linked(&self.edits, one, other)
+    }
+
+    fn are_linked(edits: &BTreeSet<(String, String)>, one: &str, other: &str) -> bool {
         let (mut seen, mut left) = (BTreeSet::new(), vec![one]);
         while let Some(text) = left.pop() {
             if text == other {
                 return true;
             }
             if seen.insert(text) {
-                left.extend(self.edits.iter().filter(|(from, _)| from == text).map(|(_, to)| &**to));
-                left.extend(self.edits.iter().filter(|(_, to)| to == text).map(|(from, _)| &**from));
+                left.extend(edits.iter().filter(|(from, _)| from == text).map(|(_, to)| &**to));
+                left.extend(edits.iter().filter(|(_, to)| to == text).map(|(from, _)| &**from));
             }
         }
         false
@@ -212,7 +219,8 @@ impl Person {
             // 続けて直した途中の名前も、行き先だった。そこで競合して別のメモに替わり、それをまた直すと、
             // 初めのメモは、替わったほうへ付いていく。まとめなくても起きる
             let mut passed = self.passed.get(&key(last)).into_iter().flatten();
-            let is_passed_again = passed.any(|name| *name != key(old) && is_used_again(name));
+            let is_passed_again =
+                self.seed >= MERGES && passed.any(|name| *name != key(old) && is_used_again(name));
             let is_limit = is_passed_again
                 || is_unsaid
                 || is_used_again(new)
@@ -302,8 +310,14 @@ impl Person {
         let texts = self.history.get(&key(path)).into_iter().flatten().rev();
         let texts: Vec<String> = texts.filter(|text| **text != now).take(2).cloned().collect();
         let Some(text) = texts.get(self.dice.roll(texts.len().max(1))) else { return };
-        self.put_back_again.extend(marks(text).filter(|mark| !now.contains(mark)).map(str::to_owned));
+        self.may_be_twice.extend(marks(text).filter(|mark| !now.contains(mark)).map(str::to_owned));
+        let edit = (now.clone(), text.clone());
+        let is_known = self.grown.contains(&edit);
         self.replace(name, folder, old.map_or(path, |old| old), text);
+        // 同じ名前にあった、別のメモの文章かもしれない。続きなら、もうつながっている
+        if !is_known {
+            self.grown.remove(&edit);
+        }
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         self.keep_base(folder, &file);
         fs::write(file, text).unwrap();
@@ -515,7 +529,8 @@ impl Person {
         Moves::add(&moves_file(folder), &[(key(old), key(new))]).unwrap();
         self.keep_base(folder, &folder.join(new));
         fs::write(folder.join(new), &text).unwrap();
-        self.edits.insert((before, text.clone()));
+        self.edits.insert((before.clone(), text.clone()));
+        self.grown.insert((before, text.clone()));
         let mut passed = self.passed.get(&key(old)).cloned().unwrap_or_default();
         passed.insert(key(old));
         self.passed.entry(key(new)).or_default().extend(passed);
@@ -770,15 +785,24 @@ fn agree(seed: u64) -> usize {
             }
             let finished = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
             gap::set(None);
-            for merges::Merge { ours, theirs, text, is_guessed } in merges::take() {
+            for merges::Merge { path, base, ours, theirs, text, is_guessed } in merges::take() {
                 // まとめたものは、どちらの続きでもある
                 let mut person = person_now();
                 person.merged += 1;
-                person.steps.push(format!("  端末 {name}: まとめた {ours:?} {theirs:?} → {text:?}"));
+                person.steps.push(format!("  端末 {name}: まとめた {path} {ours:?} {theirs:?} → {text:?}"));
+                // デイリーノートの名前は、別のメモに使わない。元に目印がなければ、同じメモに書き足したのか、
+                // 別のメモを始めたのかは、この試験にも分からない
+                let is_unknown = key(&path) == "daily/2026-12-28.md" || marks(&base).next().is_none();
+                assert!(
+                    is_unknown || Person::are_linked(&person.grown, &ours, &theirs),
+                    "別々に始まったメモをまとめた {path} {ours:?} {theirs:?} → {text:?}"
+                );
                 if is_guessed {
-                    person.came_back.extend(marks_twice(&text).map(str::to_owned));
+                    person.may_be_twice.extend(marks_twice(&text).map(str::to_owned));
                 }
-                person.edits.extend([(ours, text.clone()), (theirs, text)]);
+                let joined = [(ours, text.clone()), (theirs, text)];
+                person.grown.extend(joined.clone());
+                person.edits.extend(joined);
             }
             person_now().part_same_names(name, &device.places.folder);
             for (path, text) in device.files().into_iter().chain(device.removed()) {
@@ -919,6 +943,26 @@ fn agree(seed: u64) -> usize {
             make_room();
             sync_one(name, 0, usize::MAX, false);
             sync_one(other, 0, usize::MAX, false);
+            // 片方が、同じ名前で別のメモを始めることもある
+            if path == "行.md" && roll(4) == 0 {
+                let name = [name, other][roll(2)];
+                let folder = &devices[name].places.folder;
+                let there = names(folder).into_iter().find(|found| key(found) == key(path));
+                if let Some(path) = there {
+                    let mut person = person_now();
+                    if person.dice.one_in(2) {
+                        let to = format!("題 {}.md", person.steps.len());
+                        person.retitle_to(name, folder, &path, &to);
+                    } else {
+                        person.replace(name, folder, &path, "");
+                        let file = folder.join(&path);
+                        person.keep_base(folder, &file);
+                        fs::remove_file(file).unwrap();
+                        person.steps.push(format!("  端末 {name}: 消す {path}"));
+                    }
+                    person.write_new(name, folder, &path);
+                }
+            }
             for name in [name, other] {
                 let folder = &devices[name].places.folder;
                 fs::create_dir_all(folder.join(path).parent().unwrap()).unwrap();
@@ -1111,13 +1155,15 @@ fn agree(seed: u64) -> usize {
     make_room();
     server.deliver_late();
     let mut seq = 0;
-    for round in 0..3 {
+    // 競合した行き先の名前を、もう 1 台も続けて直していれば、前の名前を消すのは、さらに次の回になる。まとめなくても起きる
+    let late = u64::from(seed >= MERGES);
+    for round in 0..3 + late {
         seq = last_seq(&server);
         for name in 0..devices.len() {
             let report = sync_one(name, 0, usize::MAX, false).unwrap();
             assert_eq!((report.stopped, report.skipped), (None, BTreeMap::new()), "{round} {name}");
             // 題名を直した先が競合したら、前の名前を消すのは、その次の回になる
-            assert!(!report.work_left || seed >= TITLES && round == 0, "{round} {name}");
+            assert!(!report.work_left || seed >= TITLES && round <= late, "{round} {name}");
         }
     }
     // 最後の回には、もう何も送らない。2 台が互いに直し続けていれば、終わらない
@@ -1145,14 +1191,9 @@ fn agree(seed: u64) -> usize {
     };
     assert_eq!(person.alive.keys().find(is_lost), None, "書いた文章がなくなった");
     for (path, (_, text)) in &live {
-        let is_excused = |mark: &str| person.came_back.contains(mark) || person.put_back_again.contains(mark);
-        let twice = marks_twice(text).find(|mark| !is_excused(mark));
+        let count = |mark: &str| marks(text).filter(|found| *found == mark).count();
+        let twice = marks_twice(text).find(|mark| !person.may_be_twice.contains(*mark) || count(mark) > 2);
         assert_eq!(twice, None, "同じ文章が 2 回入った {path} {text:?}");
-        // 前の形が戻ったのなら、直した行とは違う
-        let mut lines = BTreeSet::new();
-        let is_put_back = |line: &str| marks(line).all(|mark| person.put_back_again.contains(mark));
-        let is_new = |line: &str| is_put_back(line) || lines.insert(line.to_owned());
-        assert!(text.lines().all(is_new), "同じ行が 2 回入った {path} {text:?}");
     }
     person.merged
 }

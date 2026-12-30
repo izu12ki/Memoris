@@ -1,6 +1,7 @@
 //! 元の中身と、そこから別々に書き換えた 2 つから、両方の変更が入った 1 つを作る。ファイルには触らない。
 //! 迷うところは、まとめずに None にする。そのときは控えが残るので、文章は消えない。
 use super::document::{decode, encode};
+use super::names::heading;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -17,6 +18,20 @@ pub(crate) fn merge(base: &[u8], first: &[u8], second: &[u8]) -> Option<Vec<u8>>
 /// 両方に入っているとみて、None にする。まとめると、同じ文章が 2 回入る。
 pub(crate) fn merge_guessed(base: &[u8], first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
     combine(base, first, second, true)
+}
+
+/// `other` は、`base` を書き換えた同じメモか。同じ名前を使い直した、別のメモかもしれないとき。
+/// 題名と空行を除いた元の行の、半分以上が残っていれば同じとみなす。題名は、別のメモでも `# 無題 1` のように
+/// 同じになるので数えない。数える行がなければ、書き足しただけとみなす。迷えば false で、控えが残る。
+pub(crate) fn is_same_note(base: &[u8], other: &[u8]) -> bool {
+    let (Some((base, ..)), Some((other, ..))) = (decode(base), decode(other)) else { return false };
+    let title = heading(&base).map(|found| base[..found.line.start].matches('\n').count());
+    let (base, other) = (lines(&base).0, lines(&other).0);
+    let Some(changes) = diff(&base, &other) else { return false };
+    let counted = |at: &usize| Some(*at) != title && !is_blank(base[*at]);
+    let all = (0..base.len()).filter(counted).count();
+    let changed = changes.into_iter().flat_map(|change| change.old).filter(counted).count();
+    changed * 2 <= all
 }
 
 /// `old` の位置 `at`（バイト）が、`new` のどこに当たるか。行が残っていれば、その行の同じ列。
@@ -282,6 +297,33 @@ mod tests {
     #[test]
     fn what_is_not_text_is_not_merged() {
         assert_eq!(merge(b"a", b"\xff", b"b"), None);
+    }
+
+    #[test]
+    fn a_note_that_keeps_half_its_lines_is_the_same() {
+        for (base, other, expected) in [
+            ("a|b|c|d|", "a|b|X|Y|", true),  // ちょうど半分
+            ("a|b|c|d|", "a|X|Y|Z|", false), // 半分に足りない
+            ("a|b|c|", "a|X|Y|", false),
+            ("a|b|c|", "X|b|c|1|2|3|4|", true), // 足した行は数えない
+            ("a|", "a|b", true),
+            ("a|", "b|", false),
+            ("# t||a|", "# t||b|", false), // 残ったのは題名と空行だけ
+            ("# t||a|", "# u||a|", true),  // 題名を直した
+            ("# t||a|b|", "# t||a|", true),
+            ("---|k: 1|---|# t|a|", "---|k: 1|---|# t|b|", true), // 題名の前にも行がある
+            ("a|# t|b|", "X|# t|Y|", false), // 途中の見出しは題名ではないが、半分に足りない
+            ("a|# t|", "X|# t|", true),
+            ("# t||", "b|", true), // 数える行がない
+            ("", "b|", true),
+        ] {
+            let bytes = |text: &str| text.replace('|', "\n").into_bytes();
+            assert_eq!(is_same_note(&bytes(base), &bytes(other)), expected, "{base} / {other}");
+        }
+        assert!(is_same_note(b"a\nb\n", b"\xef\xbb\xbfa\r\nb\r\n"), "改行コードと BOM だけの違い");
+        assert!(!is_same_note(b"a", b"\xff") && !is_same_note(b"\xff", b"a"));
+        let [old, new] = ["a", "b"].map(|word| format!("{}x\n", numbered(word, MAX_EDITS)));
+        assert!(!is_same_note(old.as_bytes(), new.as_bytes()), "比べきれない");
     }
 
     #[test]
