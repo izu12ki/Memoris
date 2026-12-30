@@ -708,7 +708,13 @@ impl State {
                     self.notice = Some(Notice::Deleted);
                 }
             }
-            Ok(DiskState::Same) => self.is_back(),
+            Ok(DiskState::Same) => {
+                let has_kept = doc.has_kept();
+                self.is_back();
+                if has_kept {
+                    self.save();
+                }
+            }
             // 一時的に読めないだけのこともある。保存のときに改めて確かめる。
             Err(_) => {}
         }

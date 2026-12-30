@@ -163,9 +163,6 @@ impl Document {
 
     /// 手元に変更があるときだけ書く。外でも変わっていたら、1 つにまとめるか、両方を残す。
     pub fn save(&mut self, now: DateTime) -> io::Result<SaveOutcome> {
-        if !self.is_dirty() {
-            return Ok(SaveOutcome::Unchanged);
-        }
         let options =
             MergeOptions { is_daily: false, may_wait: false, is_leaving: false, time: SystemTime::now() };
         self.save_while(&writing(), now, &options, &mut |_| {})
@@ -179,6 +176,10 @@ impl Document {
         options: &MergeOptions,
         replacing: &mut dyn FnMut(&[u8]),
     ) -> io::Result<SaveOutcome> {
+        // 控えに残した後で、ファイルが前の中身に戻った。手元の内容は、ふだんどおりファイルに書く
+        if self.kept.is_some() && self.read_disk().is_ok_and(|now| now == self.disk) {
+            self.kept = None;
+        }
         if !self.is_dirty() {
             return Ok(SaveOutcome::Unchanged);
         }
@@ -297,6 +298,11 @@ impl Document {
             Some(disk) => self.encode() != *disk,
             None => self.text != self.starter && !self.encode().is_empty(),
         }
+    }
+
+    /// ファイルが UTF-8 でないので、手元の内容を控えに残したか。
+    pub(crate) fn has_kept(&self) -> bool {
+        self.kept.is_some()
     }
 
     /// まだファイルになっていない新しいメモに、初めから入れておいた本文。
@@ -933,6 +939,24 @@ mod tests {
         doc.restore();
         assert_eq!(save_with(&mut doc, false, false), SaveOutcome::Saved);
         assert_eq!(fs::read_to_string(&path).unwrap(), "a\nb\nc\n");
+    }
+
+    /// 控えに残した後で、ファイルが最後に見た中身に戻ったら、手元の内容を書く。ほかの中身なら、控えだけでよい。
+    #[test]
+    fn a_text_kept_in_a_copy_is_saved_once_the_file_is_back() {
+        let (dir, path, mut doc) = changed_on_both_sides("a\n", "", "a\nb\n");
+        fs::write(&path, [0x93, 0xfa]).unwrap();
+        assert!(matches!(save_with(&mut doc, false, false), SaveOutcome::Conflict { .. }));
+        for other in [&b"\x93"[..], b"c\n"] {
+            fs::write(&path, other).unwrap();
+            assert_eq!(save_with(&mut doc, false, true), SaveOutcome::Unchanged);
+            assert_eq!(fs::read(&path).unwrap(), other);
+        }
+        fs::write(&path, "a\n").unwrap();
+        assert_eq!(save_with(&mut doc, false, true), SaveOutcome::Saved);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a\nb\n");
+        assert!(!doc.is_dirty());
+        assert_eq!(names(dir.path()).len(), 2);
     }
 
     /// 長く止まっていても、終わりがまだないと分かれば、まとめない。足した行の途中で止まったものは、見分けられない。

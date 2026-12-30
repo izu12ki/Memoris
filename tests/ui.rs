@@ -1970,6 +1970,23 @@ fn a_title_is_not_lost_when_the_file_cannot_be_read() {
     }
 }
 
+/// 控えに残した後も開いていて、外のファイルが前の中身に戻ったら、画面の内容をふだんどおり保存する。
+#[test]
+fn a_note_kept_in_a_copy_is_saved_when_the_file_is_back() {
+    let mut ui = Ui::with("元\n");
+    ui.typed("手元");
+    fs::write(ui.note(), [0x93, 0xfa]).unwrap();
+    set_age(&ui.note(), true);
+    assert_eq!(ui.rt.request_close(), rune::CloseResponse::Close);
+    assert_eq!((conflict_copy(&ui).as_str(), ui.text()), ("元\n手元", "元\n手元"));
+    ui.outside("元\n");
+    ui.rt.state.check_disk();
+    ui.rt.frame(0.0);
+    assert_eq!((ui.on_disk().as_str(), ui.text()), ("元\n手元", "元\n手元"));
+    assert!(ui.rt.state.is_saved() && !ui.rt.state.is_dirty());
+    assert_eq!(ui.files_there().len(), 2);
+}
+
 #[test]
 fn a_change_that_never_settles_leaves_a_copy() {
     let mut ui = deferred();
