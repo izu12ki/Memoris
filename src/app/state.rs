@@ -637,6 +637,7 @@ impl State {
     }
 
     pub(super) fn look_at_disk(&mut self) {
+        self.sync_cell();
         let is_new = self.is_new_note();
         let Some(doc) = &self.doc else { return };
         let state = doc.disk_state();
@@ -730,16 +731,15 @@ impl State {
         }
     }
 
-    /// 本文を入れ替え、キャレットはなるべく同じ場所に置く。
+    /// 本文を入れ替え、キャレットは同じ行に残す。
     fn replace_text(&mut self, text: &str) {
-        let caret =
-            (0..=self.edit.focus.min(text.len())).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0);
+        let caret = store::follow(&self.edit.text, text, self.edit.focus);
         let focused = self.edit.focused;
         self.find.jumped = None;
-        self.edit = TextEdit::new(text);
+        let old = std::mem::replace(&mut self.edit, TextEdit::new(text));
         self.edit.set_selection(caret, caret);
         self.edit.focused = focused;
-        self.reload_cell();
+        self.reload_cell(&old.text);
     }
 
     pub fn quit_anyway(&mut self, tx: &mut Tx) {
@@ -767,6 +767,8 @@ impl State {
 
     /// 本文が、開いているファイルにあれば true。保存できないか、競合して入れ替わったら false。
     pub(super) fn save(&mut self) -> bool {
+        // 外の変更とまとめると本文が入れ替わるので、セルの文字を残しておかない。
+        self.sync_cell();
         self.autosave.saved();
         self.retry = None;
         self.touched = false;
@@ -774,7 +776,9 @@ impl State {
         let writing = store::writing();
         self.follow_rename();
         self.avoid_newcomer();
+        let is_daily = self.doc.as_ref().is_some_and(|doc| self.is_daily(&doc.path));
         let Some(doc) = &mut self.doc else { return false };
+        doc.is_daily = is_daily;
         doc.text.clone_from(&self.edit.text);
         // `doc` のほかは、別々に借りる
         let (syncing, bases) = (&mut self.syncing, Bases::new(self.config_dir.join(BASES)));
@@ -800,7 +804,10 @@ impl State {
                 }
                 true
             }
-            Ok(SaveOutcome::Saved) => {
+            Ok(saved @ (SaveOutcome::Saved | SaveOutcome::Merged)) => {
+                if saved == SaveOutcome::Merged {
+                    self.show_disk_text();
+                }
                 if matches!(
                     self.notice,
                     Some(Notice::SaveFailed(_) | Notice::Deleted | Notice::RemovedElsewhere)
@@ -815,10 +822,7 @@ impl State {
                 true
             }
             Ok(SaveOutcome::Conflict { copy }) => {
-                let text = self.doc.as_ref().map(|d| d.text.clone()).unwrap_or_default();
-                let shown = self.shown_title();
-                self.replace_text(&text);
-                self.rewatch_name(shown.as_deref());
+                self.show_disk_text();
                 self.syncing.saved();
                 // 知らせを見る前に終了しても、一覧から見つけられるようにする。
                 let _ = self.recent.touch(&copy);
@@ -832,6 +836,14 @@ impl State {
                 false
             }
         }
+    }
+
+    /// 保存で `doc.text` が外の変更の入ったものになったので、画面の本文も替える。
+    fn show_disk_text(&mut self) {
+        let text = self.doc.as_ref().map(|d| d.text.clone()).unwrap_or_default();
+        let shown = self.shown_title();
+        self.replace_text(&text);
+        self.rewatch_name(shown.as_deref());
     }
 
     pub fn use_folder(&mut self, folder: &Path) {

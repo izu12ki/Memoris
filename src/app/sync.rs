@@ -1654,6 +1654,36 @@ mod tests {
         assert_eq!(fs::read_dir(&notes).unwrap().count(), 1);
     }
 
+    /// 題名に合わせる直前の保存で、外の変更とまとまって題名が変わったら、前の題名の名前にしない。
+    #[test]
+    fn a_title_merged_just_before_renaming_does_not_rename() {
+        let dir = tempfile::tempdir().unwrap();
+        let (notes, config) = (dir.path().join("notes"), dir.path().join("cfg"));
+        fs::create_dir_all(&notes).unwrap();
+        Config::set_folder(&config.join("config.toml"), &notes).unwrap();
+        let note = notes.join("題.md");
+        fs::write(&note, "# 題\n卵\n牛乳\n").unwrap();
+        let mut state = State::start(config, &["ja".to_owned()]);
+        state.open_path(&note);
+        let (started, start) = mpsc::channel();
+        let file = note.clone();
+        let outside = thread::spawn(move || {
+            let _writing = crate::store::writing_after_others();
+            started.send(()).unwrap();
+            while !crate::store::is_waiting() {
+                thread::yield_now();
+            }
+            fs::write(file, "# 外の題\n# 題\n卵\n牛乳\n").unwrap();
+        });
+        start.recv().unwrap();
+        state.edit = rune::TextEdit::new("# 買い物\n卵\n牛乳\n");
+        state.flush();
+        outside.join().unwrap();
+        assert_eq!(state.doc.as_ref().unwrap().path, note);
+        assert_eq!(fs::read_to_string(&note).unwrap(), "# 外の題\n# 買い物\n卵\n牛乳\n");
+        assert_eq!(fs::read_dir(&notes).unwrap().count(), 1);
+    }
+
     /// `names` のメモを順に開き、すべてピン留めした画面。
     fn opened(names: &[&str]) -> (tempfile::TempDir, PathBuf, State) {
         let dir = tempfile::tempdir().unwrap();

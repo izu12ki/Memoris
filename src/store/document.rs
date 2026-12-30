@@ -1,4 +1,6 @@
 //! 1 つのメモの読み書き。開いただけでは書き込まず、外での変更を上書きしない。
+use super::merge::{is_same_note, merge};
+use crate::sync::MAX_NOTE_BYTES;
 use jiff::civil::DateTime;
 use std::ffi::OsStr;
 use std::fs;
@@ -83,12 +85,16 @@ pub struct Document {
     pub text: String,
     /// 競合の控えのファイル名に入れる言葉。
     pub conflict_label: &'static str,
+    /// デイリーノートか。名前を使い直さないので、中身がほとんど入れ替わっていても、同じメモとみなす。
+    pub is_daily: bool,
     /// 新しいメモに初めから入れておく本文。ここから変わるまで、ファイルを作らない。
     pub(super) starter: String,
     crlf: bool,
     bom: bool,
     /// 最後に見たディスクの中身。まだファイルがなければ None。
     disk: Option<Vec<u8>>,
+    /// 書くのに失敗し、書きかけの中身がディスクにあるかもしれない。
+    has_failed: bool,
 }
 
 #[derive(Debug)]
@@ -101,6 +107,8 @@ pub enum OpenError {
 pub enum SaveOutcome {
     Saved,
     Unchanged,
+    /// 外でも変わっていたので、両方の変更を 1 つにまとめた。ファイルも `text` も、まとめたものになった。
+    Merged,
     /// 外でも変わっていた。手元の内容は `copy` に残し、`text` は外の内容になった。
     Conflict {
         copy: PathBuf,
@@ -128,13 +136,15 @@ impl Document {
             starter: String::new(),
             text,
             conflict_label: "競合",
+            is_daily: false,
             crlf: false,
             bom: false,
             disk: None,
+            has_failed: false,
         }
     }
 
-    /// 手元に変更があるときだけ書く。外でも変わっていたら、両方を残す。
+    /// 手元に変更があるときだけ書く。外でも変わっていたら、1 つにまとめるか、両方を残す。
     pub fn save(&mut self, now: DateTime) -> io::Result<SaveOutcome> {
         if !self.is_dirty() {
             return Ok(SaveOutcome::Unchanged);
@@ -155,7 +165,7 @@ impl Document {
         let ours = self.encode();
         let theirs = self.read_disk()?;
         if theirs.as_ref() == Some(&ours) {
-            self.disk = Some(ours);
+            (self.disk, self.has_failed) = (Some(ours), false);
             return Ok(SaveOutcome::Unchanged);
         }
         match theirs {
@@ -165,6 +175,12 @@ impl Document {
                         ErrorKind::InvalidData,
                         "the file on disk is no longer UTF-8",
                     ));
+                }
+                if let Some(text) = self.merged(&theirs, &ours)
+                    && (text == theirs || self.put_at_once(&text, || replacing(&theirs)))
+                {
+                    self.adopt(text);
+                    return Ok(SaveOutcome::Merged);
                 }
                 let (copy, mut file) = loop {
                     let copy = conflict_path(&self.path, self.conflict_label, now);
@@ -182,9 +198,32 @@ impl Document {
             None => {}
         }
         // リンクはそのまま残し、リンク先を置き換える。
-        replace(&link_target(&self.path), &ours)?;
+        let written = replace(&link_target(&self.path), &ours);
+        self.has_failed = written.is_err();
+        written?;
         self.disk = Some(ours);
         Ok(SaveOutcome::Saved)
+    }
+
+    /// 外で変わった `theirs` と、手元の `ours` の、両方の変更が入った中身。控えに回すなら None。
+    fn merged(&self, theirs: &[u8], ours: &[u8]) -> Option<Vec<u8>> {
+        // 書きかけの中身とまとめると、書けなかった行を、外で消したことになる
+        let base = self.disk.as_ref().filter(|_| !self.has_failed)?;
+        if !self.is_daily && !(is_same_note(base, theirs) && is_same_note(base, ours)) {
+            return None;
+        }
+        merge(base, theirs, ours).filter(|text| text.len() as u64 <= MAX_NOTE_BYTES)
+    }
+
+    /// ファイルを `text` に置き換える。直前に `replacing` を呼ぶ。外の変更はほかに残っていないかもしれないので、
+    /// 途中で終わるとなくなる書き方しかできなければ、何も変えずに false。
+    fn put_at_once(&self, text: &[u8], replacing: impl FnOnce()) -> bool {
+        let target = link_target(&self.path);
+        let Some(new) = Replacement::prepare(&target, text).ok().and_then(Replacement::at_once) else {
+            return false;
+        };
+        replacing();
+        new.commit().is_ok()
     }
 
     /// 最後に読み書きしてから、ファイルが外で変わったか。
@@ -232,6 +271,7 @@ impl Document {
         let Some((text, crlf, bom)) = decode(&bytes) else { return false };
         self.text = text;
         (self.crlf, self.bom, self.disk) = (crlf, bom, Some(bytes));
+        self.has_failed = false;
         true
     }
 
@@ -596,6 +636,142 @@ mod tests {
         assert_eq!(doc.text, "外");
         assert_eq!(doc.disk_state().unwrap(), DiskState::Same);
         assert!(!doc.is_dirty());
+    }
+
+    /// `base` を開いて `ours` に書き換え、外では `theirs` になった。
+    fn changed_on_both_sides(base: &str, theirs: &str, ours: &str) -> (TempDir, PathBuf, Document) {
+        let (dir, path) = file(base);
+        let mut doc = Document::open(&path).unwrap();
+        fs::write(&path, theirs).unwrap();
+        doc.text = ours.into();
+        (dir, path, doc)
+    }
+
+    #[test]
+    fn an_outside_change_elsewhere_is_merged() {
+        for newline in ["\n", "\r\n"] {
+            let on_disk = |text: &str| text.replace('\n', newline);
+            let (dir, path, mut doc) =
+                changed_on_both_sides(&on_disk("a\nb\n"), &on_disk("A\nb\n"), "a\nB\n");
+            assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Merged);
+            assert_eq!(doc.text, "A\nB\n");
+            assert_eq!(fs::read_to_string(&path).unwrap(), on_disk("A\nB\n"));
+            assert_eq!(names(dir.path()), ["t.md"], "控えを作らない");
+            assert!(!doc.is_dirty());
+            assert_eq!(doc.disk_state().unwrap(), DiskState::Same);
+            // まとめた中身を元に、次もまとめられる
+            fs::write(&path, on_disk("A\nB\nc\n")).unwrap();
+            doc.text = "0\nA\nB\n".into();
+            assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Merged);
+            assert_eq!(fs::read_to_string(&path).unwrap(), on_disk("0\nA\nB\nc\n"));
+        }
+    }
+
+    /// 同じ場所に足したら、ディスクにあったほうを上に置く。
+    #[test]
+    fn lines_added_outside_go_above_ours() {
+        let (_dir, path, mut doc) = changed_on_both_sides("a\n", "a\n外\n", "a\n内\n");
+        assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Merged);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "a\n外\n内\n");
+    }
+
+    #[test]
+    fn an_outside_change_of_the_same_line_is_a_conflict() {
+        let (dir, path, mut doc) = changed_on_both_sides("a\nb\n", "a\n外\n", "a\n内\n");
+        let copy = dir.path().join("t (競合 2026-12-22 153045).md");
+        assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Conflict { copy: copy.clone() });
+        assert_eq!((fs::read_to_string(&path).unwrap(), &*doc.text), ("a\n外\n".into(), "a\n外\n"));
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "a\n内\n");
+    }
+
+    /// 同じ名前を使い直した別のメモとは、行が重ならなくてもまとめない。デイリーノートの名前は使い直さない。
+    #[test]
+    fn another_note_under_the_same_name_is_a_conflict() {
+        let (base, more, other) =
+            ("# 無題 1\n牛乳\n卵\n", "# 無題 1\n牛乳\n卵\nパン\n", "# 無題 1\n会議\n資料\n");
+        for (theirs, ours) in [(other, more), (more, other)] {
+            let (_dir, path, mut doc) = changed_on_both_sides(base, theirs, ours);
+            let SaveOutcome::Conflict { copy } = doc.save(now()).unwrap() else { panic!("控えがない") };
+            assert_eq!(fs::read_to_string(&path).unwrap(), theirs);
+            assert_eq!(fs::read_to_string(copy).unwrap(), ours);
+
+            let (dir, path, mut doc) = changed_on_both_sides(base, theirs, ours);
+            doc.is_daily = true;
+            assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Merged);
+            assert_eq!(fs::read_to_string(&path).unwrap(), "# 無題 1\n会議\n資料\nパン\n");
+            assert_eq!(names(dir.path()), ["t.md"]);
+        }
+    }
+
+    /// サーバーが受け取れない大きさにはしない。
+    #[test]
+    fn a_merged_text_over_the_limit_is_a_conflict() {
+        for over in [0, 1] {
+            let (above, below) = ("x".repeat(2_000_000), "y".repeat(2_000_000 - "\na\n\n".len() + over));
+            let (theirs, ours) = (format!("{above}\na\n"), format!("a\n{below}\n"));
+            let (dir, path, mut doc) = changed_on_both_sides("a\n", &theirs, &ours);
+            let saved = doc.save(now()).unwrap();
+            assert_eq!(saved == SaveOutcome::Merged, over == 0);
+            assert_eq!(names(dir.path()).len(), 1 + over);
+            let size = if over == 0 { 4_000_000 } else { theirs.len() };
+            assert_eq!(fs::read(&path).unwrap().len(), size);
+        }
+    }
+
+    /// 同期が元の中身として使えるよう、まとめる前にディスクにあったものを、置き換える前に渡す。
+    #[test]
+    fn the_text_replaced_by_a_merge_is_handed_over_first() {
+        let (_dir, path, mut doc) = changed_on_both_sides("a\nb\n", "A\nb\n", "a\nB\n");
+        let mut handed = vec![];
+        let mut replacing = |body: &[u8]| {
+            assert_eq!(fs::read(&path).unwrap(), body, "まだ置き換えていない");
+            handed.push(body.to_owned());
+        };
+        assert_eq!(doc.save_while(&writing(), now(), &mut replacing).unwrap(), SaveOutcome::Merged);
+        assert_eq!(handed, [b"A\nb\n"]);
+    }
+
+    /// 手元の変更がもう入っているなら、ファイルには書かない。
+    #[test]
+    fn a_change_already_in_the_file_is_only_read() {
+        let (_dir, path, mut doc) = changed_on_both_sides("a\nb\nc\nd\n", "A\nb\nC\nd\n", "a\nb\nC\nd\n");
+        let mut replacing = |_: &[u8]| panic!("置き換えない");
+        assert_eq!(doc.save_while(&writing(), now(), &mut replacing).unwrap(), SaveOutcome::Merged);
+        assert_eq!((&*doc.text, fs::read_to_string(&path).unwrap()), ("A\nb\nC\nd\n", "A\nb\nC\nd\n".into()));
+        assert!(!doc.is_dirty());
+    }
+
+    /// 直接書くと、途中で終わったときに外の変更が消える。まとめずに、手元の内容を控えに残す。
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_swapped_is_not_merged() {
+        let (dir, path, mut doc) = changed_on_both_sides("a\nb\n", "A\nb\n", "a\nB\n");
+        fs::hard_link(&path, dir.path().join("other.md")).unwrap();
+        let SaveOutcome::Conflict { copy } = doc.save(now()).unwrap() else { panic!("控えがない") };
+        assert_eq!(fs::read_to_string(&path).unwrap(), "A\nb\n");
+        assert_eq!(fs::read_to_string(copy).unwrap(), "a\nB\n");
+    }
+
+    /// 書きかけで終わったファイルは、外で行を消したように見える。まとめると、その行が消える。
+    #[test]
+    fn nothing_is_merged_after_a_failed_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (sub, away) = (dir.path().join("sub"), dir.path().join("away"));
+        fs::create_dir(&sub).unwrap();
+        let path = sub.join("t.md");
+        fs::write(&path, "a\nb\nc\n").unwrap();
+        let mut doc = Document::open(&path).unwrap();
+        doc.text = "a\nb\nc\nd\n".into();
+        fs::rename(&sub, &away).unwrap();
+        assert!(doc.save(now()).is_err());
+        fs::rename(&away, &sub).unwrap();
+        fs::write(&path, "a\nb\n").unwrap();
+        let SaveOutcome::Conflict { copy } = doc.save(now()).unwrap() else { panic!("控えがない") };
+        assert_eq!(fs::read_to_string(copy).unwrap(), "a\nb\nc\nd\n");
+        // 読み直した後は、またまとめる
+        fs::write(&path, "A\nb\n").unwrap();
+        doc.text = "a\nB\n".into();
+        assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Merged);
     }
 
     #[test]
