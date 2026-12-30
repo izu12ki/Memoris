@@ -325,6 +325,8 @@ pub(crate) struct Replacement<'a> {
     bytes: &'a [u8],
     /// なければ、`target` に直接書く。
     beside: Option<Beside>,
+    /// 名前を変えられなくても、直接は書かない。
+    only_at_once: bool,
 }
 
 impl<'a> Replacement<'a> {
@@ -332,7 +334,7 @@ impl<'a> Replacement<'a> {
         let there = is_there(target)?;
         // 置き換えると、ほかの名前（ハードリンク）とのつながりが切れる。
         if has_other_names(target) {
-            return Ok(Replacement { target, bytes, beside: None });
+            return Ok(Replacement { target, bytes, beside: None, only_at_once: false });
         }
         // 写してから中身を入れ替え、Finder のタグ、作成日、権限を引き継ぐ。
         let beside = match Beside::write(target, bytes, there) {
@@ -341,7 +343,13 @@ impl<'a> Replacement<'a> {
             Err(e) if e.kind() == ErrorKind::PermissionDenied && there => None,
             Err(e) => return Err(e),
         };
-        Ok(Replacement { target, bytes, beside })
+        Ok(Replacement { target, bytes, beside, only_at_once: false })
+    }
+
+    /// 途中で終わっても、前か新しい中身のどちらかが、必ず残るものにする。直接書くしかなければ None。
+    /// `commit` で名前を変えられなければ、何も変えずに失敗する。
+    pub(crate) fn at_once(self) -> Option<Self> {
+        self.beside.is_some().then_some(Replacement { only_at_once: true, ..self })
     }
 
     /// 更新日時を、置き換える前に付けておく。付けられないときと直接書くときは、書いた時刻のままになる。
@@ -358,7 +366,7 @@ impl<'a> Replacement<'a> {
         let there = is_there(self.target)?;
         if let Some(beside) = &self.beside {
             match fs::rename(&beside.0, self.target) {
-                Err(e) if e.kind() == ErrorKind::PermissionDenied && there => {}
+                Err(e) if e.kind() == ErrorKind::PermissionDenied && there && !self.only_at_once => {}
                 renamed => return renamed.map(|()| None),
             }
         }

@@ -26,7 +26,7 @@ pub(crate) use files::is_inside;
 #[cfg(test)]
 pub(crate) use files::{KEEP_REMOVED_DAYS, REMOVED_MARK};
 pub use moves::{Moves, mark_text, moved_text};
-pub use record::{Change, Doubt, Entry, Mark, Record, Sending, start_over};
+pub use record::{Change, Doubt, Entry, Mark, Merging, Record, Sending, start_over};
 pub use remote::{
     Changes, Failure, Kind, Listed, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Remote, Row, Unknown, Upload, Usage,
     has_usable_name,

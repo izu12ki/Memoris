@@ -1,7 +1,7 @@
 //! 調べた結果から、することを決める。たくさんなくなったときに、消してよいかも尋ねる。
-use super::{Answer, Halted, Incoming, Kept, Outgoing, Round, Stopped, hash};
+use super::{Answer, Base, Halted, Incoming, Kept, Outgoing, Round, Stopped, hash};
 use crate::store::daily_start;
-use crate::sync::{Action, Entry, Local, Mark, Row, Transport, decide, key, too_many};
+use crate::sync::{Action, Entry, Kind, Local, Mark, Row, Transport, decide, key, too_many};
 use jiff::civil::Date;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,7 +44,7 @@ impl<T: Transport> Round<'_, T> {
     }
 
     /// 端末に残る中身。`plan` で外すものと、サーバーの中身に置き換わるものは入れない。
-    /// 控えを残して置き換わるものは入れる。
+    /// 控えを残して置き換わるものは入れる。まとめたものは中身が変わるが、文章は残る（`may_replace`）。
     pub(super) fn kept(&self, plan: &Plan) -> Kept {
         let replaced = plan.incoming.iter().filter(|file| !file.keeps_both).map(|file| &file.key);
         let ends: BTreeSet<_> = plan.removals.iter().map(|(key, _)| key).chain(replaced).collect();
@@ -186,10 +186,11 @@ impl<T: Transport> Round<'_, T> {
                 (Action::Remember, Some(local), _, Some(row)) => plan.same.push((key, local, row)),
                 (Action::RemoveLocal, Some(local), ..) => plan.removals.push((key, local)),
                 (Action::Download, _, _, Some(row)) => {
-                    plan.incoming.push(Incoming { key, row, keeps_both: false });
+                    plan.incoming.push(Incoming { key, row, keeps_both: false, base: None });
                 }
-                (Action::KeepBoth, _, _, Some(row)) => {
-                    plan.incoming.push(Incoming { key, row, keeps_both: true });
+                (Action::KeepBoth, Some(local), entry, Some(row)) => {
+                    let base = if is_edited { None } else { self.base(&key, &local, entry) };
+                    plan.incoming.push(Incoming { key, row, keeps_both: true, base });
                 }
                 (Action::Upload { base }, Some(local), ..) => {
                     plan.outgoing.push(Outgoing { key, local, base, text: None })
@@ -215,14 +216,27 @@ impl<T: Transport> Round<'_, T> {
             && known.is_none_or(|entry| entry.hash != local.hash)
     }
 
+    /// 手元とサーバーの両方が書き換える前の中身。分からなければ None。
+    /// 前の名前を別のメモが使い直していれば、手元の中身は、記録の中身を書き換えたものではない。
+    fn base(&self, key: &str, local: &Local, entry: Option<Entry>) -> Option<Base> {
+        if local.kind != Kind::Note || self.moves.get(key).is_some() {
+            return None;
+        }
+        match entry {
+            Some(entry) => Some(Base::Known(entry.hash)),
+            None => self.daily_date(&local.path).map(Base::Daily),
+        }
+    }
+
     /// 開いただけのデイリーノートか。
     fn is_template(&self, path: &str, hash_now: &str) -> bool {
+        self.daily_date(path).is_some_and(|date| hash_now == hash(daily_start(date).as_bytes()))
+    }
+
+    /// デイリーノートのパスなら、その日付。
+    fn daily_date(&self, path: &str) -> Option<Date> {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let date = name.strip_suffix(".md").and_then(|stem| stem.parse::<Date>().ok());
-        date.is_some_and(|date| {
-            name == format!("{date}.md")
-                && key(folder) == key(&self.daily)
-                && hash_now == hash(daily_start(date).as_bytes())
-        })
+        let date = name.strip_suffix(".md")?.parse::<Date>().ok()?;
+        (name == format!("{date}.md") && key(folder) == key(&self.daily)).then_some(date)
     }
 }

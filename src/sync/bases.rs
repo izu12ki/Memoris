@@ -21,7 +21,7 @@ impl Bases {
         Bases(folder)
     }
 
-    /// 同じ中身がもうあっても書き直して、更新日時を新しくする。画面が `writing` を持って呼ぶ。
+    /// 同じ中身がもうあっても書き直して、更新日時を新しくする。画面は `writing` を持って呼ぶ。
     pub(crate) fn keep(&self, body: &[u8]) -> io::Result<()> {
         make_folder(&self.0)?;
         let mut options = fs::OpenOptions::new();
@@ -40,7 +40,6 @@ impl Bases {
     }
 
     /// 中身の `hash` が合うときだけ返す。
-    #[cfg_attr(not(test), expect(dead_code, reason = "同期から使う"))]
     pub(crate) fn find(&self, hash: &str) -> Option<Vec<u8>> {
         if !is_hash(hash) {
             return None;
@@ -51,7 +50,6 @@ impl Bases {
 
     /// `needed` になく、`started` より `MARGIN` を超えて前に置いたものを消す。消せないものは残す。
     /// `writing` を持たずに呼ぶ。
-    #[cfg_attr(not(test), expect(dead_code, reason = "同期から使う"))]
     pub(crate) fn prune(&self, needed: &BTreeSet<String>, started: SystemTime) {
         let Some(limit) = started.checked_sub(MARGIN) else { return };
         let Ok(entries) = fs::read_dir(&self.0) else { return };
