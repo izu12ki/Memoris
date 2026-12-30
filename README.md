@@ -12,7 +12,7 @@ A small, fast Markdown notepad for macOS, Linux and Windows. [日本語](README.
 - **Daily note.** One key opens today's note.
 - **Search.** Find text in every note in your folder, and jump to the line.
 - **Pinned notes.** Keep the notes you use most at the top of the sidebar.
-- **Your files stay yours.** Notes are plain `.md` files in a folder you choose, and an Obsidian vault works too. Memoris never writes to a file you only opened, and it keeps both versions when another app changed the same note.
+- **Your files stay yours.** Notes are plain `.md` files in a folder you choose, and an Obsidian vault works too. Memoris never writes to a file you only opened, and when another app changed the same note, it keeps the changes from both.
 - **Sync, if you want it.** Use the same notes on several computers through [your own Cloudflare](#sync).
 - **Private.** No Memoris account and no telemetry. If you don't use sync, Memoris never sends your notes, and its only connection is to ask GitHub whether there is a new version. You can turn that off.
 
@@ -158,7 +158,7 @@ On your other computers, you do not set up Cloudflare again: press **Copy connec
 
 Memoris syncs while it is open: shortly after launch, when you come back to the window and again 5 seconds later, a few seconds after a save or as soon as you leave the window, every minute while the window is in front, and when you quit. When you quit, it sends what you typed and had not sent yet, and waits at most 2 seconds. What was not sent, and changes made by other apps since the last sync, go at the next launch. Offline, you can keep writing; changes are sent once you are connected. Notes written or changed on another computer appear in the list on the left, newest first, up to 20 together with the ones you opened.
 
-If two computers changed the same note, the version that reached Cloudflare first keeps the name, and the other is saved beside it as `name (conflict date time).md`. When you connect a folder for the first time, its notes and those in Cloudflare are combined in the same way.
+If two devices changed the same note, Memoris combines the changes line by line. Lines added in the same place are all kept, with the ones that reached Cloudflare first on top. If both changed the same line, little of the earlier note is left, or Memoris cannot tell what the note said before, as when another app edited it, the version that reached Cloudflare first keeps the name, and the other is saved beside it as `name (conflict date time).md`. When you connect a folder for the first time, notes that differ are kept side by side in the same way, except daily notes, which are combined when possible.
 
 If you change a note's title on one computer, its file is renamed on the others too. Update Memoris on all of them together. Version 0.11.1 and older do not follow the new name: they get a new note, and the old one moves to `removed`. Until then, the old one may briefly show the text `Memoris moved this note: …`.
 
