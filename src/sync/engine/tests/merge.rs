@@ -207,12 +207,18 @@ fn a_killed_merge_is_merged_again_with_a_newer_edit() {
 /// 書いた後で終わり、続きを書いた。どこまで書いたかは分からないので、控えに残す。
 #[test]
 fn text_typed_after_a_killed_merge_is_kept() {
-    let (server, a, b) = edited_apart();
+    // 半分より多くの行が残るので、別のメモとはみなされない
+    let (server, a, b) = pair(&[("a.md", "a\nb\nc\nd\ne\n"), ("b.md", "b")]);
+    a.edit("a.md", "A\nb\nc\nd\ne\n");
+    a.edit("b.md", "from a");
+    a.sync_all(&server);
+    b.edit("a.md", "a\nb\nC\nd\ne\n");
     kill_while_writing(&server, &b, 1);
-    b.edit("a.md", "A\nb\nC\nmore\n");
+    let typed = "A\nb\nC\nd\ne\nmore\n";
+    b.edit("a.md", typed);
     assert_eq!(b.sync_all(&server).conflicts.len(), 1);
     a.sync_all(&server);
-    assert_eq!((a.files(), a.read(COPY)), (b.files(), Some("A\nb\nC\nmore\n".into())));
+    assert_eq!((a.files(), a.read(COPY)), (b.files(), Some(typed.into())));
 }
 
 #[test]
@@ -238,12 +244,13 @@ fn an_edit_during_the_merge_waits_for_the_next_round() {
 /// 送った答えがないまま手元で戻したなら、記録の中身が本当の元とは限らない。
 #[test]
 fn an_uncertain_upload_keeps_both() {
-    let (server, a, b) = pair(&[("a.md", "X\nb\nc\n")]);
-    a.edit("a.md", "b\nc\n");
+    // 半分より多くの行が残るので、別のメモとはみなされない
+    let (server, a, b) = pair(&[("a.md", "X\nb\nc\nd\ne\n")]);
+    a.edit("a.md", "b\nc\nd\ne\n");
     lose(&server, &a, Method::Put, true, true);
-    a.edit("a.md", "X\nb\nc\n");
+    a.edit("a.md", "X\nb\nc\nd\ne\n");
     b.sync_all(&server);
-    b.edit("a.md", "b\nC\n");
+    b.edit("a.md", "b\nC\nd\ne\n");
     b.sync_all(&server);
     a.sync_all(&server);
     b.sync_all(&server);
@@ -254,20 +261,20 @@ fn an_uncertain_upload_keeps_both() {
 
 #[test]
 fn a_stale_upload_is_merged_again() {
-    let (server, a, b) = pair(&[("a.md", "a\nb\nc\nd\ne\n")]);
+    let (server, a, b) = pair(&[("a.md", "a\nb\nc\nd\ne\nf\ng\n")]);
     let c = device();
     c.sync_all(&server);
-    a.edit("a.md", "A\nb\nc\nd\ne\n");
-    b.edit("a.md", "a\nb\nC\nd\ne\n");
-    c.edit("a.md", "a\nb\nc\nd\nE\n");
+    a.edit("a.md", "A\nb\nc\nd\ne\nf\ng\n");
+    b.edit("a.md", "a\nb\nC\nd\ne\nf\ng\n");
+    c.edit("a.md", "a\nb\nc\nd\nE\nf\ng\n");
     a.sync_all(&server);
     // b が送る直前に、c のまとめたものが届く
     let (other, row) = (server.clone(), last_seq(&server));
-    let act = move || drop(put(&other, "a.md", row, "A\nb\nc\nd\nE\n"));
+    let act = move || drop(put(&other, "a.md", row, "A\nb\nc\nd\nE\nf\ng\n"));
     let report = b.run(just_before(&server, Method::Put, "a.md", act), None);
     assert_eq!((report.stopped, report.conflicts), (None, vec![]));
     sync_quietly(&server, &[&c, &a, &b]);
-    assert_all(&server, &[&a, &b, &c], &[("a.md", "A\nb\nC\nd\nE\n")]);
+    assert_all(&server, &[&a, &b, &c], &[("a.md", "A\nb\nC\nd\nE\nf\ng\n")]);
 }
 
 /// 断られる前に 1 度届いていて、その続きをほかの端末が書いたのかもしれない。記録の中身を元にすると、
@@ -411,23 +418,41 @@ fn a_read_only_note_is_not_merged() {
     assert_eq!((b.read("a.md"), b.read(COPY)), (Some("A\nb\nc\n".into()), Some("a\nb\nC\n".into())));
 }
 
-/// 手元でほかの名前の中身を移してきて、それをまとめた。前の名前は、まとめたものが届いてから消す。
+/// ほかの名前から移してきた文章はまとめない。まとめると、それが届く前に、前の名前がサーバーから消える。
+/// `renames.txt` に行がなくても、前の名前にあった文章だと分かる。
 #[test]
-fn a_moved_text_that_was_merged_reaches_the_server_before_its_old_name_goes() {
-    for is_full in [false, true] {
+fn a_moved_text_is_not_merged_and_reaches_the_server_before_its_old_name_goes() {
+    for (is_titled, is_full) in [(false, false), (false, true), (true, false), (true, true)] {
+        let what = format!("{is_titled} {is_full}");
         let (server, a, b) = pair(&[("a.md", "x\n"), ("b.md", "x\ny\n"), ("c.md", "c")]);
         a.edit("a.md", "a\nx\n");
         a.sync_all(&server);
-        b.edit("a.md", "x\ny\n");
-        b.delete("b.md");
-        if is_full {
-            server.leave_room(Some(0));
-            assert_eq!(b.sync(&server).stopped, Some(Stopped::Full));
-            assert_eq!(server.body("b.md"), Some(b"x\ny\n".to_vec()));
+        Bases::new(b.places.bases.clone()).keep(b"x\n").unwrap();
+        // 題名と一緒に続きも直すと、いっぱいのときは、前からの動きで、控えより先に前の名前が消える
+        let moved = if is_titled && !is_full { "x\ny\nz\n" } else { "x\ny\n" };
+        if is_titled {
+            b.delete("a.md");
+            b.retitle("b.md", "a.md", moved);
         } else {
-            sync_quietly(&server, &[&b, &a]);
-            assert_all(&server, &[&a, &b], &[("a.md", "a\nx\ny\n"), ("c.md", "c")]);
+            b.write("a.md", moved);
+            b.delete("b.md");
         }
+        for _ in 0..2 {
+            if is_full {
+                server.leave_room(Some(0));
+                assert_eq!(b.sync(&server).stopped, Some(Stopped::Full), "{what}");
+            } else {
+                // 変更は受け取れても、送るものは届かない
+                lose(&server, &b, Method::Put, false, false);
+            }
+            assert_eq!(server.body("b.md"), Some(b"x\ny\n".to_vec()), "{what}");
+            assert_eq!((b.read("a.md"), b.read(COPY)), (Some("a\nx\n".into()), Some(moved.into())), "{what}");
+        }
+        server.leave_room(None);
+        for device in [&b, &a, &b] {
+            device.sync_all(&server);
+        }
+        assert_all(&server, &[&a, &b], &[("a.md", "a\nx\n"), (COPY, moved), ("c.md", "c")]);
     }
 }
 
@@ -442,4 +467,74 @@ fn a_new_note_at_an_old_name_is_not_merged() {
     a.write("a.md", "other\n");
     assert_eq!(a.sync(&server).conflicts, [a.at(COPY)]);
     assert_eq!((a.read("a.md"), a.read(COPY)), (Some("x\nfrom b\n".into()), Some("other\n".into())));
+}
+
+/// 同じ名前を使い直した別のメモには、書き足した行を混ぜない。どちらのメモにも、Memoris が付ける題名の行があってもよい。
+#[test]
+fn an_edit_does_not_go_into_another_note_with_the_same_name() {
+    const NAME: &str = "無題 1.md";
+    for head in ["", "# 無題 1\n\n"] {
+        let text = |body: &str| format!("{head}{body}");
+        // b が題名を直して、空いた名前に別のメモを書いた。a はそれを知らずに書き足した
+        let (server, a, b) = pair(&[(NAME, &text("milk\n"))]);
+        b.retitle(NAME, "買い物.md", "# 買い物\n\nmilk\n");
+        b.write(NAME, &text("secret letter\n"));
+        b.sync_all(&server);
+        a.edit(NAME, &text("milk\neggs\n"));
+        assert_eq!(a.sync_all(&server).conflicts.len(), 1, "{head:?}");
+        b.sync_all(&server);
+        assert_eq!((a.files(), a.read(NAME)), (b.files(), Some(text("secret letter\n"))));
+        assert!(a.files().values().any(|now| *now == text("milk\neggs\n")), "{:?}", a.files());
+
+        // 別のメモを作ったのが、先に送ったほうでも、後から送るほうでも同じ
+        for is_first in [true, false] {
+            let (server, a, b) = pair(&[(NAME, &text("x1\nx2\n"))]);
+            let make_other = |device: &Device| {
+                Bases::new(device.places.bases.clone()).keep(text("x1\nx2\n").as_bytes()).unwrap();
+                device.delete(NAME);
+                device.write(NAME, &text("other\n"));
+            };
+            let add = |device: &Device| device.edit(NAME, &text("x1\nx2\nmine\n"));
+            if is_first {
+                make_other(&b)
+            } else {
+                add(&b)
+            }
+            b.sync_all(&server);
+            if is_first {
+                add(&a)
+            } else {
+                make_other(&a)
+            }
+            assert_eq!(a.sync_all(&server).conflicts.len(), 1, "{head:?} {is_first}");
+            b.sync_all(&server);
+            assert_eq!(a.files(), b.files());
+            let texts: BTreeSet<String> = a.files().into_values().collect();
+            assert_eq!(texts, [text("other\n"), text("x1\nx2\nmine\n")].into(), "{head:?} {is_first}");
+        }
+    }
+}
+
+/// デイリーノートの名前は、別のメモに使わない。1 行しかなくて、それを直しても、まとめる。
+#[test]
+fn a_daily_note_with_one_item_is_merged() {
+    let (server, a, b) = pair(&[(DAILY, "# 2026-12-28\n\n- [ ] A\n")]);
+    a.edit(DAILY, "# 2026-12-28\n\n- [x] A\n");
+    b.edit(DAILY, "# 2026-12-28\n\n- [ ] A\n- B\n");
+    sync_quietly(&server, &[&a, &b, &a]);
+    assert_all(&server, &[&a, &b], &[(DAILY, "# 2026-12-28\n\n- [x] A\n- B\n")]);
+}
+
+/// 開いただけのデイリーノートと違っても、別々の行なら、控えは要らない。
+#[test]
+fn a_daily_note_changed_elsewhere_is_merged() {
+    for (text, together) in
+        [("# 2026-12-28\n", "# 2026-12-28\n予定"), ("# 2026-12-28\n\n書いた", "# 2026-12-28\n\n予定\n書いた")]
+    {
+        let (server, a, b) = (FakeServer::default(), device(), device());
+        a.write(DAILY, "# 2026-12-28\n\n予定");
+        b.write(DAILY, text);
+        sync_quietly(&server, &[&a, &b, &a]);
+        assert_all(&server, &[&a, &b], &[(DAILY, together)]);
+    }
 }

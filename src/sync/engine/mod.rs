@@ -275,8 +275,6 @@ struct Round<'a, T: Transport> {
     reused: BTreeMap<String, String>,
     /// 移した印だと分かった中身の `hash`。
     marked: BTreeSet<String>,
-    /// まとめて書き換えたメモの `key` ごとの、書き換える前の手元の `hash`。
-    merged: BTreeMap<String, String>,
     /// 印を断られた `key`。
     unmarked: BTreeSet<String>,
     /// サーバーでのフォルダの名前から、ディスクの上のパスと、その名前。
@@ -326,7 +324,6 @@ impl<'a, T: Transport> Round<'a, T> {
             moves: Moves::default(),
             reused: BTreeMap::new(),
             marked: BTreeSet::new(),
-            merged: BTreeMap::new(),
             unmarked: BTreeSet::new(),
             folders: BTreeMap::new(),
             there: BTreeMap::new(),
@@ -470,7 +467,6 @@ impl<T: Transport> Round<'_, T> {
             self.scan.left_over.iter().for_each(|file| drop(fs::remove_file(file)));
         }
         self.folders.clear();
-        self.merged.clear();
         self.unfinished = None;
         self.work_left = false;
         let refused = |path: &&String| !is_safe(path) || path.contains(char::REPLACEMENT_CHARACTER);
@@ -546,6 +542,9 @@ mod merges {
     use std::cell::{Cell, RefCell};
 
     pub struct Merge {
+        pub path: String,
+        /// 推し量ったなら空。
+        pub base: String,
         pub ours: String,
         pub theirs: String,
         pub text: String,
@@ -563,10 +562,11 @@ mod merges {
         ENDS.set(ends);
     }
 
-    pub fn add(ours: &[u8], theirs: &[u8], text: &[u8], is_guessed: bool) {
-        let [ours, theirs, text] =
-            [ours, theirs, text].map(|text| String::from_utf8_lossy(text).into_owned());
-        DONE.with_borrow_mut(|done| done.push(Merge { ours, theirs, text, is_guessed }));
+    pub fn add(path: &str, base: &[u8], sides: [&[u8]; 2], text: &[u8], is_guessed: bool) {
+        let string = |text: &[u8]| String::from_utf8_lossy(text).into_owned();
+        let [ours, theirs] = sides.map(string);
+        let (path, base, text) = (path.to_owned(), string(base), string(text));
+        DONE.with_borrow_mut(|done| done.push(Merge { path, base, ours, theirs, text, is_guessed }));
         if ENDS.take() {
             std::panic::resume_unwind(Box::new("まとめて書いた直後に終わる"));
         }

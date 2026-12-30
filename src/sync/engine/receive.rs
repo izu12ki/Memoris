@@ -5,7 +5,8 @@ use super::{
     Base, Halted, Incoming, Outgoing, Refused, Round, Skip, between, group_len, hash, max_bytes, stopped,
 };
 use crate::store::{
-    Replacement, Stamp, conflict_path, daily_start, merge, merge_guessed, wait_for_disk, writing_after_others,
+    Replacement, Stamp, conflict_path, daily_start, is_same_note, merge, merge_guessed, wait_for_disk,
+    writing_after_others,
 };
 use crate::sync::files::{
     file_name, join, keys_in, name_on_disk, names_in, parent, removed_path, write_durably,
@@ -287,7 +288,7 @@ impl<T: Transport> Round<'_, T> {
             self.work_left = true;
             return Ok(None);
         };
-        let merged = file.base.as_ref().and_then(|base| self.merge(base, body, &seen.body));
+        let merged = file.base.as_ref().and_then(|base| self.merge(base, &local.path, body, &seen.body));
         // 手元の変更が、すべてサーバーの中身に入っていれば、受け取るだけでよい
         let has_ours = merged.as_deref() == Some(body);
         if let Some(text) = merged.filter(|_| !has_ours)
@@ -331,13 +332,21 @@ impl<T: Transport> Round<'_, T> {
         }
     }
 
-    /// サーバーの `body` と `ours` の、両方の変更が入った中身。控えに回すなら None。
-    fn merge(&self, base: &Base, body: &[u8], ours: &[u8]) -> Option<Vec<u8>> {
+    /// `path` の、サーバーの `body` と `ours` の、両方の変更が入った中身。控えに回すなら None。
+    /// 消して作り直したメモや、空いた名前に書いたメモは、元の中身とは別のもの。デイリーノートの名前は、使い直さない。
+    fn merge(&self, base: &Base, path: &str, body: &[u8], ours: &[u8]) -> Option<Vec<u8>> {
         if is_moved_text(ours) {
             return None;
         }
         let text = match base {
-            Base::Known(hash) => merge(&self.bases.find(hash)?, body, ours),
+            Base::Known(hash) => {
+                let base = self.bases.find(hash)?;
+                let is_same = |other| is_same_note(&base, other);
+                if self.daily_date(path).is_none() && !(is_same(body) && is_same(ours)) {
+                    return None;
+                }
+                merge(&base, body, ours)
+            }
             Base::Daily(date) => merge_guessed(daily_start(*date).as_bytes(), body, ours),
         }?;
         (text.len() as u64 <= MAX_NOTE_BYTES).then_some(text)
@@ -385,13 +394,20 @@ impl<T: Transport> Round<'_, T> {
             }
             Err(e) => return Err(e),
         };
-        self.merged.insert(file.key.clone(), local.hash.clone());
         let at = if path == local.path { local.file.clone() } else { self.places.folder.join(&path) };
         let size = text.len() as u64;
         let local = Local { path: path.clone(), file: at, stamp: None, hash, size, kind: local.kind };
         *to_send = Some(Outgoing { key: file.key.clone(), local, base: file.row.seq, text: None });
         #[cfg(test)]
-        super::merges::add(&seen.body, body, text, matches!(file.base, Some(Base::Daily(_))));
+        {
+            let base = match &file.base {
+                Some(Base::Known(hash)) => self.bases.find(hash),
+                _ => None,
+            };
+            let is_guessed = matches!(file.base, Some(Base::Daily(_)));
+            let base = base.unwrap_or_default();
+            super::merges::add(&path, &base, [&seen.body, body], text, is_guessed);
+        }
         Ok(Some(Some(path)))
     }
 
