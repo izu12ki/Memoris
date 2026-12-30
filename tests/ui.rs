@@ -7446,6 +7446,23 @@ fn nothing_is_kept_without_sync() {
     assert_eq!(bases(&ui), None);
 }
 
+/// 同期しないファイルの中身を、設定フォルダに写さない。
+#[test]
+fn nothing_is_kept_of_a_file_that_is_not_synced() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    let outside = ui.dir.path().join("outside.md");
+    let other_kind = ui.notes().join("t.txt");
+    for file in [outside, other_kind] {
+        fs::write(&file, "x").unwrap();
+        ui.rt.update(|s, _| s.open_path(&file));
+        ui.typed("y");
+        ui.wait(0.4);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "xy");
+        assert_eq!(bases(&ui), None, "{file:?}");
+    }
+}
+
 /// 取っておけなくても、まとめられずに控えになるだけ。
 #[test]
 fn a_note_is_saved_even_if_its_base_cannot_be() {

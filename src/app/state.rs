@@ -14,7 +14,7 @@ use super::watch::Watch;
 use super::within::Within;
 use crate::i18n::{Lang, Words};
 use crate::store::{self, Autosave, Config, DiskState, Document, OpenError, Pins, Recent, SaveOutcome};
-use crate::sync::Bases;
+use crate::sync::{Bases, is_synced_note};
 use jiff::civil::{Date, DateTime};
 use rune::{AppHandle, FileDialogOptions, Latest, TextEdit, Tx, Waker, WindowHandle};
 use std::path::{Path, PathBuf};
@@ -778,11 +778,12 @@ impl State {
         doc.text.clone_from(&self.edit.text);
         // `doc` のほかは、別々に借りる
         let (syncing, bases) = (&mut self.syncing, Bases::new(self.config_dir.join(BASES)));
-        let is_connected = self.config.sync_url.is_some();
+        let folder = self.config.folder.as_deref().filter(|_| self.config.sync_url.is_some());
         let path = doc.path.clone();
         let mut keep_base = |body: &[u8]| {
+            let is_synced = || folder.is_some_and(|folder| is_synced_note(folder, &path, body.len() as u64));
             // 取っておけなくても、保存は続ける。覚えないので、次の保存でまた試す
-            if is_connected && syncing.wants_base(&path) && bases.keep(body).is_ok() {
+            if syncing.wants_base(&path) && is_synced() && bases.keep(body).is_ok() {
                 syncing.has_base(&path);
             }
         };

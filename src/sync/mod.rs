@@ -31,6 +31,7 @@ pub use remote::{
     Changes, Failure, Kind, Listed, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Remote, Row, Unknown, Upload, Usage,
     has_usable_name,
 };
+pub(crate) use scan::is_synced_note;
 pub use scan::{Local, Scan, key, scan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
