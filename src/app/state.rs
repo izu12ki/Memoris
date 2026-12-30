@@ -13,12 +13,14 @@ use super::update::Updates;
 use super::watch::Watch;
 use super::within::Within;
 use crate::i18n::{Lang, Words};
-use crate::store::{self, Autosave, Config, DiskState, Document, OpenError, Pins, Recent, SaveOutcome};
+use crate::store::{
+    self, Autosave, Config, DiskState, Document, MergeOptions, OpenError, Pins, Recent, SaveOutcome,
+};
 use crate::sync::{Bases, is_synced_note};
 use jiff::civil::{Date, DateTime};
 use rune::{AppHandle, FileDialogOptions, Latest, TextEdit, Tx, Waker, WindowHandle};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use std::{fs, io};
 
 /// 画面の上に出す知らせ。
@@ -75,6 +77,12 @@ pub struct State {
     check: bool,
     /// 保存に失敗したとき、次に試す時刻。
     retry: Option<f64>,
+    /// 外の変更が書き終わるのを、初めて待った時刻。
+    deferred: Option<f64>,
+    /// 待たずに、控えにしてでも保存する。
+    hurries: bool,
+    /// 本文を入れ替えた回数。前の本文での位置を、使わないようにする。
+    pub(super) swaps: u64,
     pub(super) clock: f64,
     /// 入力やキャレットの移動があった。
     stirred: bool,
@@ -123,6 +131,10 @@ pub struct State {
 
 /// 保存に失敗したあと、次に試すまでの秒数。
 const RETRY: f64 = 5.0;
+/// 外の変更が書き終わったかを、次に確かめるまでの秒数。
+const MERGE_RETRY: f64 = 0.5;
+/// 外の変更が書き終わるのを、待つ秒数。過ぎたら、控えを残す。
+const MERGE_WAIT: f64 = 10.0;
 /// 何もしないとき、キャレットの点滅を止めるまでの秒数。
 const CARET_REST: f64 = 5.0;
 /// 入力が止まってから、綴りを確かめるまでの秒数。
@@ -158,6 +170,9 @@ impl State {
             touched: false,
             check: false,
             retry: None,
+            deferred: None,
+            hurries: false,
+            swaps: 0,
             clock: 0.0,
             stirred: true,
             caret_rests: 0.0,
@@ -345,6 +360,8 @@ impl State {
     fn show(&mut self, mut doc: Document) {
         doc.conflict_label = self.words().conflict_label;
         self.tables = Tables::default();
+        self.swaps += 1;
+        self.deferred = None;
         self.images.forget();
         self.edit = TextEdit::new(doc.text.clone());
         // 新しいメモは、そのまま題名を打てるように、見出しの文字を選んでおく。
@@ -500,6 +517,18 @@ impl State {
 
     /// メモを離れる前の保存。外で消されていたら、手元の内容が最後の 1 つかもしれないので作り直す。
     fn leave(&mut self) {
+        self.without_waiting(State::save_before_leaving);
+    }
+
+    /// `act` の中の保存では、外の変更が書き終わるのを待たない。まだ途中なら、控えを残す。
+    pub(super) fn without_waiting<T>(&mut self, act: impl FnOnce(&mut State) -> T) -> T {
+        let before = std::mem::replace(&mut self.hurries, true);
+        let done = act(self);
+        self.hurries = before;
+        done
+    }
+
+    fn save_before_leaving(&mut self) {
         self.finish_typing();
         // 検索の欄などで変換中でも、離れる前には必ず確かめる。
         self.look_at_disk();
@@ -739,6 +768,9 @@ impl State {
         let old = std::mem::replace(&mut self.edit, TextEdit::new(text));
         self.edit.set_selection(caret, caret);
         self.edit.focused = focused;
+        // 選んだ行や開いたメニューが、別の行を指さないようにする。
+        self.tables.unpick();
+        self.swaps += 1;
         self.reload_cell(&old.text);
     }
 
@@ -765,10 +797,8 @@ impl State {
         !self.quitting
     }
 
-    /// 本文が、開いているファイルにあれば true。保存できないか、競合して入れ替わったら false。
+    /// 本文が、開いているファイルにあれば true。保存できないか、外の変更を待つか、競合して入れ替わったら false。
     pub(super) fn save(&mut self) -> bool {
-        // 外の変更とまとめると本文が入れ替わるので、セルの文字を残しておかない。
-        self.sync_cell();
         self.autosave.saved();
         self.retry = None;
         self.touched = false;
@@ -776,9 +806,13 @@ impl State {
         let writing = store::writing();
         self.follow_rename();
         self.avoid_newcomer();
-        let is_daily = self.doc.as_ref().is_some_and(|doc| self.is_daily(&doc.path));
+        let is_late = self.deferred.is_some_and(|since| self.clock - since >= MERGE_WAIT);
+        let options = MergeOptions {
+            is_daily: self.doc.as_ref().is_some_and(|doc| self.is_daily(&doc.path)),
+            may_wait: !self.hurries && !is_late,
+            time: SystemTime::now(),
+        };
         let Some(doc) = &mut self.doc else { return false };
-        doc.is_daily = is_daily;
         doc.text.clone_from(&self.edit.text);
         // `doc` のほかは、別々に借りる
         let (syncing, bases) = (&mut self.syncing, Bases::new(self.config_dir.join(BASES)));
@@ -791,13 +825,22 @@ impl State {
                 syncing.has_base(&path);
             }
         };
-        let saved = doc.save_while(&writing, now(), &mut keep_base);
+        let saved = doc.save_while(&writing, now(), &options, &mut keep_base);
         let has_file = doc.has_file();
         drop(writing);
         if has_file {
             self.note_has_file();
         }
+        if !matches!(saved, Ok(SaveOutcome::Deferred) | Err(_)) {
+            self.deferred = None;
+        }
         match saved {
+            Ok(SaveOutcome::Deferred) => {
+                self.deferred.get_or_insert(self.clock);
+                self.retry = Some(self.clock + MERGE_RETRY);
+                self.is_back();
+                false
+            }
             Ok(SaveOutcome::Unchanged) => {
                 if matches!(self.notice, Some(Notice::SaveFailed(_))) {
                     self.notice = None;

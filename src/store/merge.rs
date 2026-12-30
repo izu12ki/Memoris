@@ -2,6 +2,7 @@
 //! 迷うところは、まとめずに None にする。そのときは控えが残るので、文章は消えない。
 use super::document::{decode, encode};
 use super::names::heading;
+use rune_unicode::floor_grapheme_boundary;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -35,12 +36,39 @@ pub(crate) fn is_same_note(base: &[u8], other: &[u8]) -> bool {
     all > 0 && changed * 2 <= all
 }
 
+/// `other` は、`base` のメモをほかのアプリが書いている途中で、終わりがまだないものかもしれないか。
+/// まとめると、まだ書かれていない行を、消したことにしてしまう。迷えば true で、控えが残る。
+pub(crate) fn is_cut(base: &[u8], other: &[u8]) -> bool {
+    // CRLF の間で切れていると、改行コードの違いで、すべての行が違って見える。
+    let other = other.strip_suffix(b"\r").unwrap_or(other);
+    let (Some((base, ..)), Some((other, ..))) = (decode(base), decode(other)) else { return false };
+    if other.is_empty() {
+        return !base.is_empty();
+    }
+    let ((base, base_end), (other, other_end)) = (lines(&base), lines(&other));
+    let Some(changes) = diff(&base, &other) else { return false };
+    // 終わりの行が同じなら、その改行がまだないこともある。
+    let lacks_newline = base_end && !other_end;
+    let Some(change) = changes.last() else { return lacks_newline };
+    let (gone, new) = (&base[change.old.clone()], &other[change.new.clone()]);
+    let tail = &base[change.old.end..];
+    if !tail.is_empty() {
+        // 残ったように見える終わりの行は、消えた範囲にある、同じ行のほうかもしれない。
+        let is_shorter = new.len() < gone.len();
+        return lacks_newline || is_shorter && change.old.clone().any(|at| base[at..].starts_with(tail));
+    }
+    let Some(last) = new.last().filter(|_| new.len() >= gone.len()) else { return true };
+    // 行の途中で切れている。空行はどの行の始まりでもあるので、同じ順番の行とだけ比べる。
+    let replaced = if last.is_empty() { gone.get(new.len() - 1..).unwrap_or_default() } else { gone };
+    replaced.iter().any(|line| line.len() > last.len() && line.starts_with(last))
+}
+
 /// `old` の位置 `at`（バイト）が、`new` のどこに当たるか。行が残っていれば、その行の同じ列。
-/// 必ず文字の境目を返す。
+/// 絵文字などの、1 つに見える文字の途中と、改行の `\r` の後ろにはしない。
 pub(crate) fn follow(old: &str, new: &str, at: usize) -> usize {
     let at = at.min(old.len());
     let (old_lines, new_lines): (Vec<_>, Vec<_>) = (old.split('\n').collect(), new.split('\n').collect());
-    let Some(changes) = diff(&old_lines, &new_lines) else { return new.floor_char_boundary(at) };
+    let Some(changes) = diff(&old_lines, &new_lines) else { return floor_grapheme_boundary(new, at) };
 
     let before = &old.as_bytes()[..at];
     let line = before.iter().filter(|b| **b == b'\n').count();
@@ -55,7 +83,7 @@ pub(crate) fn follow(old: &str, new: &str, at: usize) -> usize {
     };
     let Some(text) = new_lines.get(line) else { return new.len() };
     let start: usize = new_lines[..line].iter().map(|l| l.len() + 1).sum();
-    start + text.floor_char_boundary(column)
+    start + floor_grapheme_boundary(text.strip_suffix('\r').unwrap_or(text), column)
 }
 
 /// 元の行の `old` を、新しい行の `new` に変えた。足しただけなら `old` が、消しただけなら `new` が空。
@@ -401,6 +429,49 @@ mod tests {
         assert_eq!(follow("a\nbb\nc", "a\nc", 3), 2); // 次の行の先頭
         assert_eq!(follow("a\nbb", "a", 4), 1); // 後ろに行がなければ、最後
         assert_eq!(follow("a\nbb\nc", "a\nxyz\nc", 3), 3); // 直した行の、同じ列
+    }
+
+    #[test]
+    fn the_caret_is_never_inside_a_character() {
+        // 書き換えられた行の同じ列が、つないだ絵文字の途中か、改行の中になる
+        assert_eq!(follow("abcdef\nz", "x👩‍🚀y\nz", 6), 1);
+        assert_eq!(follow("abcdef\r\nz\n", "abc\r\nz\n", 5), 3);
+        // 比べきれないほど違うとき
+        let long = "👩‍🚀".repeat(3) + &"\nx".repeat(MAX_EDITS + 1);
+        assert_eq!(follow("abcdef", &long, 6), 0);
+    }
+
+    /// ほかのアプリの書きかけを、どこで切れていても見分ける。
+    #[test]
+    fn a_text_cut_anywhere_is_noticed() {
+        for newline in ["\n", "\r\n"] {
+            let base = "# d\n\n- a\n\n- b\n\n- cc\n";
+            let edited = [base.to_owned(), base.replace("- a", "- a2"), base.replace("# d", "# e\nf")];
+            let base = base.replace('\n', newline);
+            for theirs in edited.map(|text| text.replace('\n', newline)) {
+                for end in 0..theirs.len() {
+                    assert!(is_cut(base.as_bytes(), &theirs.as_bytes()[..end]), "{:?}", &theirs[..end]);
+                }
+                assert!(!is_cut(base.as_bytes(), theirs.as_bytes()), "{theirs:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_ordinary_edit_is_not_a_cut() {
+        for (base, other) in [
+            ("- [ ] a\n- [ ] b\n", "- [ ] a\n- [x] b\n"),
+            ("- [ ] a\n- [ ] b\n", "- [ ] a\n- [x] b\n\n"),
+            ("- [ ] a\n- [ ] b\n", "- [ ] a\n- [ ] b\n- c\n"),
+            ("- [ ] a\n- [ ] b\n", "- [ ] a\n- [ ] b\n- c"),
+            ("a\nb\nc\n", "a\nc\n"), // 途中の行を消した
+            ("a\na\n", "b\na\n"),
+            ("# d\n\n", "# d\n\n- a"),
+            ("a", "a\n"),
+            ("", "a"),
+        ] {
+            assert!(!is_cut(base.as_bytes(), other.as_bytes()), "{base:?} {other:?}");
+        }
     }
 
     /// 種から決まる、でたらめな数。

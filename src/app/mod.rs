@@ -71,7 +71,7 @@ pub fn app(mut state: State) -> App<State> {
         .on_quit_request(|s, _| if s.may_quit() { QuitResponse::Quit } else { QuitResponse::Defer })
         .on_close_request(|s, _| if s.may_quit() { CloseResponse::Close } else { CloseResponse::Defer })
         .on_quit(|s, _| {
-            s.flush();
+            s.without_waiting(State::flush);
             s.updates.put_in_place();
             if rune::session_ending() {
                 // OS は待ってくれないので、片付けの `on_quit_cleanup` は呼ばれない。
@@ -80,7 +80,7 @@ pub fn app(mut state: State) -> App<State> {
         })
         .on_quit_cleanup(sync::LAST_CHANCE, |s, cleanup, _| s.finish_sync(cleanup))
         .on_close(|s, _| {
-            s.flush();
+            s.without_waiting(State::flush);
             s.close_settings();
         })
 }

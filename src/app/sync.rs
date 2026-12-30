@@ -1673,7 +1673,9 @@ mod tests {
             while !crate::store::is_waiting() {
                 thread::yield_now();
             }
-            fs::write(file, "# 外の題\n# 題\n卵\n牛乳\n").unwrap();
+            fs::write(&file, "# 外の題\n# 題\n卵\n牛乳\n").unwrap();
+            let file = fs::File::options().write(true).open(file).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
         });
         start.recv().unwrap();
         state.edit = rune::TextEdit::new("# 買い物\n卵\n牛乳\n");

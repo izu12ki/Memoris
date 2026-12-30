@@ -1,5 +1,6 @@
 //! 1 つのメモの読み書き。開いただけでは書き込まず、外での変更を上書きしない。
-use super::merge::{is_same_note, merge};
+use super::merge::{is_cut, is_same_note, merge};
+use super::search::Stamp;
 use crate::sync::MAX_NOTE_BYTES;
 use jiff::civil::DateTime;
 use std::ffi::OsStr;
@@ -85,8 +86,6 @@ pub struct Document {
     pub text: String,
     /// 競合の控えのファイル名に入れる言葉。
     pub conflict_label: &'static str,
-    /// デイリーノートか。名前を使い直さないので、中身がほとんど入れ替わっていても、同じメモとみなす。
-    pub is_daily: bool,
     /// 新しいメモに初めから入れておく本文。ここから変わるまで、ファイルを作らない。
     pub(super) starter: String,
     crlf: bool,
@@ -103,12 +102,24 @@ pub enum OpenError {
     Io(io::Error),
 }
 
+/// 外の変更とまとめるかを決めるのに、呼ぶ側しか知らないこと。
+pub(crate) struct MergeOptions {
+    /// デイリーノートか。名前を使い直さないので、中身がほとんど入れ替わっていても、同じメモとみなす。
+    pub(crate) is_daily: bool,
+    /// 外の変更が今あったばかりなら、何もせずに `Deferred` を返してよい。
+    pub(crate) may_wait: bool,
+    /// 今の時刻。ファイルの更新日時と比べる。
+    pub(crate) time: SystemTime,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum SaveOutcome {
     Saved,
     Unchanged,
     /// 外でも変わっていたので、両方の変更を 1 つにまとめた。ファイルも `text` も、まとめたものになった。
     Merged,
+    /// 外の変更がまだ書いている途中かもしれないので、何もしなかった。`text` はまだ保存していない。
+    Deferred,
     /// 外でも変わっていた。手元の内容は `copy` に残し、`text` は外の内容になった。
     Conflict {
         copy: PathBuf,
@@ -136,7 +147,6 @@ impl Document {
             starter: String::new(),
             text,
             conflict_label: "競合",
-            is_daily: false,
             crlf: false,
             bom: false,
             disk: None,
@@ -149,7 +159,8 @@ impl Document {
         if !self.is_dirty() {
             return Ok(SaveOutcome::Unchanged);
         }
-        self.save_while(&writing(), now, &mut |_| {})
+        let options = MergeOptions { is_daily: false, may_wait: false, time: SystemTime::now() };
+        self.save_while(&writing(), now, &options, &mut |_| {})
     }
 
     /// もう `writing` を取っているときの `save`。ファイルを置き換える直前に、今のディスクの中身を `replacing` に渡す。
@@ -157,6 +168,7 @@ impl Document {
         &mut self,
         _: &Writing,
         now: DateTime,
+        options: &MergeOptions,
         replacing: &mut dyn FnMut(&[u8]),
     ) -> io::Result<SaveOutcome> {
         if !self.is_dirty() {
@@ -176,11 +188,21 @@ impl Document {
                         "the file on disk is no longer UTF-8",
                     ));
                 }
-                if let Some(text) = self.merged(&theirs, &ours)
-                    && (text == theirs || self.put_at_once(&text, || replacing(&theirs)))
-                {
-                    self.adopt(text);
-                    return Ok(SaveOutcome::Merged);
+                // 書いている途中のものとまとめて置き換えると、残りが、もう名前のないファイルに書かれて消える
+                let is_cut = !self.has_failed && self.disk.as_ref().is_some_and(|disk| is_cut(disk, &theirs));
+                let merged = self.merged(&theirs, &ours, options.is_daily);
+                if is_cut || merged.is_some() {
+                    let is_settled = fs::metadata(&self.path)
+                        .is_ok_and(|meta| Stamp::settled(&meta, options.time).is_some());
+                    if !is_settled && options.may_wait {
+                        return Ok(SaveOutcome::Deferred);
+                    }
+                    if let Some(text) = merged.filter(|_| is_settled && !is_cut)
+                        && (text == theirs || self.put_at_once(&text, || replacing(&theirs)))
+                    {
+                        self.adopt(text);
+                        return Ok(SaveOutcome::Merged);
+                    }
                 }
                 let (copy, mut file) = loop {
                     let copy = conflict_path(&self.path, self.conflict_label, now);
@@ -206,10 +228,10 @@ impl Document {
     }
 
     /// 外で変わった `theirs` と、手元の `ours` の、両方の変更が入った中身。控えに回すなら None。
-    fn merged(&self, theirs: &[u8], ours: &[u8]) -> Option<Vec<u8>> {
+    fn merged(&self, theirs: &[u8], ours: &[u8], is_daily: bool) -> Option<Vec<u8>> {
         // 書きかけの中身とまとめると、書けなかった行を、外で消したことになる
         let base = self.disk.as_ref().filter(|_| !self.has_failed)?;
-        if !self.is_daily && !(is_same_note(base, theirs) && is_same_note(base, ours)) {
+        if !is_daily && !(is_same_note(base, theirs) && is_same_note(base, ours)) {
             return None;
         }
         merge(base, theirs, ours).filter(|text| text.len() as u64 <= MAX_NOTE_BYTES)
@@ -638,11 +660,23 @@ mod tests {
         assert!(!doc.is_dirty());
     }
 
+    /// ずっと前に変わったことにする。
+    fn age(path: &Path) {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
+    }
+
+    fn save_with(doc: &mut Document, is_daily: bool, may_wait: bool) -> SaveOutcome {
+        let options = MergeOptions { is_daily, may_wait, time: SystemTime::now() };
+        doc.save_while(&writing(), now(), &options, &mut |_| {}).unwrap()
+    }
+
     /// `base` を開いて `ours` に書き換え、外では `theirs` になった。
     fn changed_on_both_sides(base: &str, theirs: &str, ours: &str) -> (TempDir, PathBuf, Document) {
         let (dir, path) = file(base);
         let mut doc = Document::open(&path).unwrap();
         fs::write(&path, theirs).unwrap();
+        age(&path);
         doc.text = ours.into();
         (dir, path, doc)
     }
@@ -661,6 +695,7 @@ mod tests {
             assert_eq!(doc.disk_state().unwrap(), DiskState::Same);
             // まとめた中身を元に、次もまとめられる
             fs::write(&path, on_disk("A\nB\nc\n")).unwrap();
+            age(&path);
             doc.text = "0\nA\nB\n".into();
             assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Merged);
             assert_eq!(fs::read_to_string(&path).unwrap(), on_disk("0\nA\nB\nc\n"));
@@ -696,8 +731,7 @@ mod tests {
             assert_eq!(fs::read_to_string(copy).unwrap(), ours);
 
             let (dir, path, mut doc) = changed_on_both_sides(base, theirs, ours);
-            doc.is_daily = true;
-            assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Merged);
+            assert_eq!(save_with(&mut doc, true, false), SaveOutcome::Merged);
             assert_eq!(fs::read_to_string(&path).unwrap(), "# 無題 1\n会議\n資料\nパン\n");
             assert_eq!(names(dir.path()), ["t.md"]);
         }
@@ -723,11 +757,12 @@ mod tests {
     fn the_text_replaced_by_a_merge_is_handed_over_first() {
         let (_dir, path, mut doc) = changed_on_both_sides("a\nb\n", "A\nb\n", "a\nB\n");
         let mut handed = vec![];
+        let options = MergeOptions { is_daily: false, may_wait: true, time: SystemTime::now() };
         let mut replacing = |body: &[u8]| {
             assert_eq!(fs::read(&path).unwrap(), body, "まだ置き換えていない");
             handed.push(body.to_owned());
         };
-        assert_eq!(doc.save_while(&writing(), now(), &mut replacing).unwrap(), SaveOutcome::Merged);
+        assert_eq!(doc.save_while(&writing(), now(), &options, &mut replacing).unwrap(), SaveOutcome::Merged);
         assert_eq!(handed, [b"A\nb\n"]);
     }
 
@@ -735,10 +770,91 @@ mod tests {
     #[test]
     fn a_change_already_in_the_file_is_only_read() {
         let (_dir, path, mut doc) = changed_on_both_sides("a\nb\nc\nd\n", "A\nb\nC\nd\n", "a\nb\nC\nd\n");
+        let options = MergeOptions { is_daily: false, may_wait: true, time: SystemTime::now() };
         let mut replacing = |_: &[u8]| panic!("置き換えない");
-        assert_eq!(doc.save_while(&writing(), now(), &mut replacing).unwrap(), SaveOutcome::Merged);
+        assert_eq!(doc.save_while(&writing(), now(), &options, &mut replacing).unwrap(), SaveOutcome::Merged);
         assert_eq!((&*doc.text, fs::read_to_string(&path).unwrap()), ("A\nb\nC\nd\n", "A\nb\nC\nd\n".into()));
         assert!(!doc.is_dirty());
+    }
+
+    /// ほかのアプリの書きかけ。デイリーノートか、元の中身、書いてあるところ、残り。手元では「- 手元」を足す。
+    const HALF: [(bool, &str, &str, &str); 4] = [
+        (true, DAY, "", "# 2026-12-30\n\n- A\n- B\n- C\n- D\n- 外\n"),
+        (true, DAY, "# 2026-12-30\n\n- A\n", "- B\n- C\n- D\n- 外\n"),
+        (false, DAY, "# 2026-12-30\n\n- A\n- B\n", "- C\n- D\n- 外\n"),
+        (false, DAY, "# 2026-12-30\n\n- A\n- B\n- C\n- D\n- the", "irs\n"),
+    ];
+    const DAY: &str = "# 2026-12-30\n\n- A\n- B\n- C\n- D\n";
+
+    /// `HALF` の 1 つを、書いている途中で止める。
+    fn half_written(base: &str, written: &str) -> (TempDir, PathBuf, Document, fs::File) {
+        let (dir, path) = file(base);
+        let mut doc = Document::open(&path).unwrap();
+        doc.text = format!("{base}- 手元\n");
+        let mut writer = fs::File::create(&path).unwrap();
+        writer.write_all(written.as_bytes()).unwrap();
+        (dir, path, doc, writer)
+    }
+
+    /// ほかのアプリが書き終えるまで待ってから、まとめる。
+    #[test]
+    fn a_file_being_written_is_merged_after_it_is_finished() {
+        for (is_daily, base, written, rest) in HALF {
+            let (dir, path, mut doc, mut writer) = half_written(base, written);
+            // 今と同じか、未来の日時なら、まだ途中とみなす
+            for time in [SystemTime::now(), SystemTime::now() + Duration::from_secs(3600)] {
+                writer.set_modified(time).unwrap();
+                assert_eq!(save_with(&mut doc, is_daily, true), SaveOutcome::Deferred, "{written:?}");
+                assert_eq!(fs::read_to_string(&path).unwrap(), written, "触らない");
+                assert_eq!(doc.text, format!("{base}- 手元\n"));
+                assert!(doc.is_dirty());
+            }
+            writer.write_all(rest.as_bytes()).unwrap();
+            drop(writer);
+            age(&path);
+            assert_eq!(save_with(&mut doc, is_daily, true), SaveOutcome::Merged);
+            assert_eq!(fs::read_to_string(&path).unwrap(), format!("{written}{rest}- 手元\n"));
+            assert_eq!(names(dir.path()), ["t.md"]);
+        }
+    }
+
+    /// 待てないときは、手元の内容を控えに残し、ほかのアプリに最後まで書かせる。
+    #[test]
+    fn a_file_being_written_is_never_replaced() {
+        for (is_daily, base, written, rest) in HALF {
+            let (_dir, path, mut doc, mut writer) = half_written(base, written);
+            let saved = save_with(&mut doc, is_daily, false);
+            let SaveOutcome::Conflict { copy } = saved else { panic!("{written:?} {saved:?}") };
+            writer.write_all(rest.as_bytes()).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), format!("{written}{rest}"));
+            assert_eq!(fs::read_to_string(copy).unwrap(), format!("{base}- 手元\n"));
+        }
+    }
+
+    /// 長く止まっていても、終わりがまだないと分かれば、まとめない。足した行の途中で止まったものは、見分けられない。
+    #[test]
+    fn a_stalled_writer_is_not_merged() {
+        let in_a_line = (true, DAY, "# 2026-12-30\n\n- A\n- B\n- C\n- ", "D\n- 外\n");
+        for (is_daily, base, written, rest) in HALF[..3].iter().copied().chain([in_a_line]) {
+            let (_dir, path, mut doc, mut writer) = half_written(base, written);
+            age(&path);
+            let saved = save_with(&mut doc, is_daily, true);
+            let SaveOutcome::Conflict { copy } = saved else { panic!("{written:?} {saved:?}") };
+            writer.write_all(rest.as_bytes()).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), format!("{written}{rest}"));
+            assert_eq!(fs::read_to_string(copy).unwrap(), format!("{base}- 手元\n"));
+        }
+    }
+
+    /// 最後の行を直しただけなら、書きかけとはみなさない。
+    #[test]
+    fn ticking_the_last_item_is_merged_with_a_line_below_it() {
+        let (base, ticked, added) = ("- [ ] a\n- [ ] b\n", "- [ ] a\n- [x] b\n", "- [ ] a\n- [ ] b\n- c\n");
+        for (theirs, ours) in [(ticked, added), (added, ticked)] {
+            let (_dir, path, mut doc) = changed_on_both_sides(base, theirs, ours);
+            assert_eq!(save_with(&mut doc, false, true), SaveOutcome::Merged);
+            assert_eq!(fs::read_to_string(&path).unwrap(), "- [ ] a\n- [x] b\n- c\n");
+        }
     }
 
     /// 直接書くと、途中で終わったときに外の変更が消える。まとめずに、手元の内容を控えに残す。
@@ -770,6 +886,7 @@ mod tests {
         assert_eq!(fs::read_to_string(copy).unwrap(), "a\nb\nc\nd\n");
         // 読み直した後は、またまとめる
         fs::write(&path, "A\nb\n").unwrap();
+        age(&path);
         doc.text = "a\nB\n".into();
         assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Merged);
     }

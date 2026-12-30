@@ -566,6 +566,8 @@ impl State {
         if drag.phase == Phase::Down {
             return self.pick_column(table, col);
         }
+        // 動かしている間に選ぶのをやめていたら、入れ替えない。
+        let Some((_, Line::Column(_))) = self.tables.picked else { return self.tables.drag = None };
         // 列の幅はどれも同じで、間に 1 の罫線がある。
         let step = drag.w + 1.0;
         let last = columns.saturating_sub(1) as f32;
@@ -692,7 +694,11 @@ impl State {
             .item(item("delete", w.delete_row).enabled(body))
     }
 
-    fn table_menu_picked(&mut self, cell: Cell, id: &str) {
+    /// `swaps` は、メニューを作ったときの `State::swaps`。その後で本文が入れ替わっていれば、何もしない。
+    fn table_menu_picked(&mut self, cell: Cell, swaps: u64, id: &str) {
+        if swaps != self.swaps {
+            return;
+        }
         let Cell { row, col, .. } = cell;
         let at = |row, col| Cell { row, col, ..cell };
         let (next, edit) = match id.strip_prefix("table-").unwrap_or_default() {
@@ -719,9 +725,10 @@ impl State {
     }
 
     fn open_table_menu(&mut self, menu: PopupMenu, cell: Cell, press: PointerPress, tx: &mut Tx) {
+        let swaps = self.swaps;
         tx.popup_menu(menu, press, move |s: &mut State, id, _| {
             if let Some(id) = id {
-                s.table_menu_picked(cell, id);
+                s.table_menu_picked(cell, swaps, id);
             }
         });
     }
@@ -1054,7 +1061,7 @@ fn row_grip(y: usize, n: usize, (lit, by): (bool, Option<f32>), (t, accent): (to
 
 /// 編集中のセル。記号も見せる。
 fn cell_input(s: &State, cell: Cell, body: TextStyle, dark: bool) -> El {
-    let colors = (tok::theme(dark), s.accent(dark));
+    let (swaps, colors) = (s.swaps, (tok::theme(dark), s.accent(dark)));
     let (spans, strikes, _) = dress(&s.tables.edit.text, cell.row == 0, true, colors);
     // 今いるところは、選んである。
     let current = s.tables.edit.range();
@@ -1086,7 +1093,7 @@ fn cell_input(s: &State, cell: Cell, body: TextStyle, dark: bool) -> El {
         .on_input_paste(|s: &mut State, content, _: &mut Tx| s.paste_in_cell(content))
         .field_menu(
             move |s: &mut State, _: &FieldMenuContext, menu| s.table_menu(menu.separator(), cell),
-            move |s: &mut State, id, _: &FieldMenuContext, _: &mut Tx| s.table_menu_picked(cell, id),
+            move |s: &mut State, id, _: &FieldMenuContext, _: &mut Tx| s.table_menu_picked(cell, swaps, id),
         )
 }
 

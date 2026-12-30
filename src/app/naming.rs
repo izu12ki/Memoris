@@ -134,7 +134,7 @@ impl State {
         }
         // 外で変わったか消えたファイルは、補いもせず、名前も変えない。
         if !self.naming.is_new && matches!(doc.disk_state(), Ok(DiskState::Changed | DiskState::Missing)) {
-            return self.look_at_disk();
+            return self.without_waiting(State::look_at_disk);
         }
         let title = title.unwrap_or_else(|| self.fill_title());
         let Some(doc) = &self.doc else { return };
@@ -146,7 +146,7 @@ impl State {
             return self.name_unsaved(title);
         }
         // 外の変更とまとまって題名が変わったら、前の題名の名前にしない。
-        if !self.save() || title_in(&self.edit.text).as_ref() != Some(&title) {
+        if !self.without_waiting(State::save) || title_in(&self.edit.text).as_ref() != Some(&title) {
             return;
         }
         match self.move_file(&title) {
