@@ -110,7 +110,8 @@ pub(crate) struct MergeOptions {
     pub(crate) is_daily: bool,
     /// 外の変更が今あったばかりなら、何もせずに `Deferred` を返してよい。
     pub(crate) may_wait: bool,
-    /// メモを離れるところ。外のファイルが読めなくても、手元の内容を控えに残す。
+    /// メモを離れるか、終了するところ。外のファイルが UTF-8 でなくても、手元の内容を控えに残す。
+    /// 開いたままなら、画面にあるので残さない。
     pub(crate) is_leaving: bool,
     /// 今の時刻。ファイルの更新日時と比べる。
     pub(crate) time: SystemTime,
