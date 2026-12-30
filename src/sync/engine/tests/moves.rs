@@ -798,3 +798,36 @@ fn an_untitled_note_is_followed_through_two_titles() {
         settled(&server, [&a, &b], &[("買い物リスト.md", "# 買い物リスト"), ("other.md", "other")]);
     }
 }
+
+/// 別に直す、前からある間違い（乱数のテストの、`486bde0` での種 6000716）。まとめることとは関係がなく、文章も消えない。
+/// 調べてから送るまでの間に `無題 1` の題名を直して、空いた名前に 2 つ目のメモを書くと、`無題 1` として届くのは
+/// 2 つ目のほうになる。その後に 2 つ目の題名も直すと、`renames.txt` には初めのメモの行き先が残っているので、
+/// 印はそれを指す。もう 1 台は、2 つ目のメモを開いたまま、初めのメモに付いていく。
+#[test]
+#[ignore = "まだ直していない間違い"]
+fn a_name_reused_while_syncing_leads_to_the_note_that_was_sent() {
+    let (server, a, b) = (FakeServer::default(), Device::new(), Device::new());
+    a.write("無題 1.md", "first");
+    let (folder, moves, done) = (a.places.folder.clone(), a.places.moves.clone(), AtomicUsize::new(0));
+    let before = move |request: &Request| {
+        if request.target.contains("/changes") && done.fetch_add(1, Ordering::Relaxed) == 0 {
+            fs::rename(folder.join("無題 1.md"), folder.join("題.md")).unwrap();
+            Moves::add(&moves, &[(key("無題 1.md"), key("題.md"))]).unwrap();
+            fs::write(folder.join("無題 1.md"), "second").unwrap();
+        }
+        None
+    };
+    a.run(Meddler { server: server.clone(), before }, None);
+    b.sync(&server);
+    assert_eq!(b.read("無題 1.md"), Some("second".into()));
+    a.retitle("無題 1.md", "題 2.md", "second\nmore");
+    a.sync(&server);
+
+    let renamed = RefCell::new(Vec::new());
+    let watch = |old: &Path, new: &Path| renamed.borrow_mut().push((old.to_owned(), new.to_owned()));
+    let hooks = Hooks { renamed: &watch, ..hooks(&|| false) };
+    let remote = Remote::new(server.clone());
+    sync(&b.places, &remote, &mut Refused::default(), "競合", "daily", None, NOW, &hooks);
+    assert_eq!(b.files(), map(&[("題.md", "first"), ("題 2.md", "second\nmore")]));
+    assert_eq!(*renamed.borrow(), [(b.at("無題 1.md"), b.at("題 2.md"))]);
+}
