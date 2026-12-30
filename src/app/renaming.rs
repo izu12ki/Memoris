@@ -80,7 +80,7 @@ impl State {
     /// 一覧のメモの名前を変える。一覧を出した後で題名が変わったものと、名前を先に使われたものは飛ばす。
     pub fn rename_dated(&mut self) {
         let notes = mem::take(&mut self.dated.found);
-        self.flush();
+        self.without_waiting(State::flush);
         let (mut moved, mut opened, mut failure) = (vec![], None, None);
         {
             // 同期が、変えた名前を、覚える前に見ないようにする。

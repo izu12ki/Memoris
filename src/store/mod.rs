@@ -13,7 +13,7 @@ pub use autosave::Autosave;
 pub use config::{ACCENTS, Config, FONT_SIZES, INDENT_WIDTHS, Scheme, config_dir, default_folder};
 pub use document::{DiskState, Document, OpenError, SaveOutcome, link_target};
 pub(crate) use document::{
-    Replacement, conflict_path, fit_name, is_beside, replace_own, wait_for_disk, writing,
+    MergeOptions, Replacement, conflict_path, fit_name, is_beside, replace_own, wait_for_disk, writing,
     writing_after_others,
 };
 #[cfg(test)]

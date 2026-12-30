@@ -14,6 +14,13 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{fs, io, thread};
 use tempfile::TempDir;
 
+/// ファイルが書き終わったとみなせるほど前に、変わったことにする。`settled` でなければ、時計がずれた未来にする。
+fn set_age(file: &Path, settled: bool) {
+    let (now, minute) = (SystemTime::now(), Duration::from_secs(60));
+    let time = if settled { now - minute } else { now + minute };
+    fs::File::options().write(true).open(file).unwrap().set_modified(time).unwrap();
+}
+
 struct Ui {
     rt: Runtime<State>,
     dir: TempDir,
@@ -72,6 +79,11 @@ impl Ui {
     }
     fn text(&self) -> &str {
         &self.rt.state.edit.text
+    }
+    /// ほかのアプリが、しばらく前に `text` にした。
+    fn outside(&self, text: &str) {
+        fs::write(self.open_file(), text).unwrap();
+        set_age(self.open_file(), true);
     }
     fn open_file(&self) -> &Path {
         &self.rt.state.doc.as_ref().unwrap().path
@@ -878,7 +890,7 @@ fn a_title_changed_by_a_merge_does_not_rename_the_file() {
         for name in ["題.md", "題 2.md"] {
             let mut ui = Ui::named(name, "# 題\n卵\n牛乳\n");
             ui.typed("パン");
-            fs::write(ui.notes().join(name), "# 外の題\n卵\n牛乳\n").unwrap();
+            ui.outside("# 外の題\n卵\n牛乳\n");
             leave(&mut ui);
             ui.command('n');
             ui.wait(1.0);
@@ -1057,6 +1069,10 @@ fn a_new_note_makes_way_for_a_file_that_arrives_first() {
     ui.rt.state.check_disk();
     ui.typed("続き");
     fs::write(&path, "# 別").unwrap();
+    set_age(&path, false);
+    ui.command('s');
+    assert_eq!(ui.rt.state.notice, None, "書き終わるのを待つ間は、消えたとも言わない");
+    set_age(&path, true);
     ui.command('s');
     assert!(matches!(ui.rt.state.notice, Some(Notice::Conflict(_))), "{:?}", ui.rt.state.notice);
     assert_eq!(fs::read_to_string(&path).unwrap(), "# 別");
@@ -1720,7 +1736,7 @@ fn a_change_that_arrives_while_typing_is_merged() {
     let mut ui = Ui::with("一\n二\n三");
     ui.typed("四六");
     ui.key(Key::Left);
-    fs::write(ui.note(), "足した\n一\n二\n三").unwrap();
+    ui.outside("足した\n一\n二\n三");
     ui.rt.state.check_disk();
     ui.rt.frame(0.0);
     assert_eq!(ui.text(), "足した\n一\n二\n三四六");
@@ -1733,7 +1749,7 @@ fn a_change_that_arrives_while_typing_is_merged() {
 
     // 監視が知らせる前に、自動保存が見つけたとき
     ui.typed("!");
-    fs::write(ui.note(), "足した\n一\n二つ目\n三四五六").unwrap();
+    ui.outside("足した\n一\n二つ目\n三四五六");
     ui.wait(0.4);
     assert_eq!(ui.on_disk(), "足した\n一\n二つ目\n三四五!六");
     assert_eq!((ui.files_there(), &ui.rt.state.notice), (vec!["t.md".into()], &None));
@@ -1745,7 +1761,7 @@ fn only_a_daily_note_is_merged_when_little_is_left() {
     for (name, merges) in [("daily/2026-12-28.md", true), ("2026-12-28.md", false), ("daily/a.md", false)] {
         let mut ui = Ui::named(name, "# 2026-12-28\n\n朝\n");
         ui.typed("昼");
-        fs::write(ui.notes().join(name), "# 2026-12-28\n\n早朝\n").unwrap();
+        ui.outside("# 2026-12-28\n\n早朝\n");
         ui.rt.state.check_disk();
         assert_eq!(ui.rt.state.notice.is_none(), merges, "{name} {:?}", ui.rt.state.notice);
         let want = if merges { "# 2026-12-28\n\n早朝\n昼" } else { "# 2026-12-28\n\n早朝\n" };
@@ -1768,7 +1784,7 @@ fn a_change_waits_for_the_input_method() {
     let mut ui = Ui::with("一\n二\n三");
     ui.typed("+");
     ui.composing("へん");
-    fs::write(ui.note(), "一番\n二\n三").unwrap();
+    ui.outside("一番\n二\n三");
     ui.rt.state.check_disk();
     ui.wait(1.0);
     assert!(ui.rt.state.edit.is_composing(), "変換を壊さない");
@@ -1777,6 +1793,87 @@ fn a_change_waits_for_the_input_method() {
     ui.wait(0.4);
     assert_eq!((ui.text(), ui.on_disk().as_str()), ("一番\n二\n三+変", "一番\n二\n三+変"));
     assert_eq!((ui.files_there(), &ui.rt.state.notice), (vec!["t.md".into()], &None));
+}
+
+/// 書いている途中で止まったファイルと、手元の入力。
+fn deferred() -> Ui {
+    let mut ui = Ui::with("一\n二\n三\n");
+    ui.typed("手元");
+    fs::write(ui.note(), "一\n二\n").unwrap();
+    set_age(&ui.note(), false);
+    ui.rt.state.check_disk();
+    ui.rt.frame(0.0);
+    assert_eq!((ui.on_disk().as_str(), ui.text()), ("一\n二\n", "一\n二\n三\n手元"));
+    assert_eq!((ui.files_there(), &ui.rt.state.notice), (vec!["t.md".into()], &None));
+    assert!(!ui.rt.state.is_saved());
+    ui
+}
+
+fn conflict_copy(ui: &Ui) -> String {
+    let Some(Notice::Conflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
+    fs::read_to_string(copy).unwrap()
+}
+
+/// ほかのアプリが書いている間は、触らずに待つ。書き終わったら、待つ間に打った文字もまとめる。
+#[test]
+fn a_change_still_being_written_is_merged_when_it_is_done() {
+    // 窓を離れるのと、⌘S と、検索は、メモを離れることではない
+    let betweens: [fn(&mut Ui); 4] =
+        [|_| {}, |ui| ui.rt.window_focus(false), |ui| ui.command('s'), |ui| ui.rt.state.flush()];
+    for between in betweens {
+        let mut ui = deferred();
+        between(&mut ui);
+        ui.wait(5.0);
+        ui.typed("!");
+        ui.wait(4.0);
+        assert_eq!((ui.on_disk().as_str(), ui.text()), ("一\n二\n", "一\n二\n三\n手元!"));
+        ui.outside("一\n二\n三\n外\n");
+        ui.wait(0.6);
+        assert_eq!((ui.on_disk().as_str(), ui.text()), ("一\n二\n三\n外\n手元!", "一\n二\n三\n外\n手元!"));
+        assert_eq!((ui.files_there(), &ui.rt.state.notice), (vec!["t.md".into()], &None));
+        // 次に待つときは、また初めから数える
+        ui.typed("?");
+        fs::write(ui.note(), "一\n").unwrap();
+        set_age(&ui.note(), false);
+        ui.wait(5.0);
+        assert_eq!((ui.on_disk().as_str(), &ui.rt.state.notice), ("一\n", &None));
+    }
+}
+
+#[test]
+fn a_change_that_never_settles_leaves_a_copy() {
+    let mut ui = deferred();
+    ui.wait(9.0);
+    assert_eq!((ui.files_there().len(), &ui.rt.state.notice), (1, &None));
+    ui.wait(2.0);
+    assert_eq!(conflict_copy(&ui), "一\n二\n三\n手元");
+    assert_eq!((ui.on_disk().as_str(), ui.text()), ("一\n二\n", "一\n二\n"));
+}
+
+/// 待っている間に離れても、終了しても、題名に合わせても、打った文字を失わない。
+#[test]
+fn leaving_while_a_change_is_being_written_leaves_a_copy() {
+    let ways: [fn(&mut Ui); 4] = [
+        |ui| ui.command('n'),
+        |ui| ui.rt.state.open_path(&ui.notes().join("other.md")),
+        |ui| _ = ui.rt.request_quit(rune::QuitReason::User),
+        |ui| _ = ui.rt.request_close(),
+    ];
+    for leave in ways {
+        let mut ui = deferred();
+        fs::write(ui.notes().join("other.md"), "別").unwrap();
+        leave(&mut ui);
+        assert_eq!(conflict_copy(&ui), "一\n二\n三\n手元");
+        assert_eq!(ui.on_disk(), "一\n二\n");
+    }
+
+    let mut ui = Ui::named("題.md", "# 題\n卵\n牛乳\n");
+    ui.retitle("買い物");
+    fs::write(ui.notes().join("題.md"), "# 題\n卵\n").unwrap();
+    set_age(&ui.notes().join("題.md"), false);
+    ui.leave_title();
+    assert_eq!(conflict_copy(&ui), "# 買い物\n卵\n牛乳\n");
+    assert_eq!(ui.read("題.md"), "# 題\n卵\n");
 }
 
 #[test]
@@ -3441,7 +3538,7 @@ fn a_cell_being_edited_survives_a_merge() {
         ui.key(Key::Left);
         // まだ本文に戻していない文字もある
         ui.rt.state.tables.edit.insert("4");
-        fs::write(ui.note(), TABLE.replace("上\n\n", above)).unwrap();
+        ui.outside(&TABLE.replace("上\n\n", above));
         ui.rt.state.check_disk();
         ui.rt.frame(0.0);
         let want = |cell: &str| TABLE.replace("上\n\n", above).replace("| 2 |", &format!("| {cell} |"));
@@ -3459,12 +3556,67 @@ fn the_cell_follows_its_row() {
     let mut ui = Ui::with(TABLE);
     ui.click("cell-0-1-1");
     ui.rt.state.tables.edit.insert("3");
-    fs::write(ui.note(), TABLE.replace("| 1 |", "| 0 | 0 |\n| 1 |")).unwrap();
+    ui.outside(&TABLE.replace("| 1 |", "| 0 | 0 |\n| 1 |"));
     ui.rt.state.check_disk();
     ui.rt.frame(0.0);
     assert_eq!(ui.cell(), Some((2, 1)));
     ui.typed("4");
     assert!(ui.text().contains("| 1 | 234 |"), "{}", ui.text());
+}
+
+const MORE_ROWS: &str = "| 0 | 0 |\n| 1 |";
+
+/// 上に行が増えて本文が入れ替わったら、選んだ行も、つかんだ列も、開いたメニューも、前の場所では使わない。
+#[test]
+fn a_swapped_text_forgets_places_in_the_old_table() {
+    for merges in [false, true] {
+        let start = || {
+            let mut ui = Ui::with(TABLE);
+            if merges {
+                ui.typed("!");
+            }
+            ui
+        };
+        let swap = |ui: &mut Ui, from: &str, to: &str| {
+            ui.outside(&TABLE.replace(from, to));
+            ui.rt.state.check_disk();
+            ui.rt.frame(0.0);
+            assert_eq!(ui.text(), ui.on_disk());
+            assert_eq!(ui.text().ends_with('!'), merges);
+            ui.text().to_owned()
+        };
+
+        let mut ui = start();
+        ui.click("row-grip-0-1");
+        let swapped = swap(&mut ui, "| 1 |", MORE_ROWS);
+        assert_eq!(ui.cell(), Some((2, 0)));
+        ui.key(Key::Backspace);
+        assert_eq!(ui.text(), swapped.replace("| 1 |", "|  |"), "行は消さず、セルの文字を消す");
+
+        let mut ui = start();
+        let to = ui.center("grip-0-1");
+        ui.grab("grip-0-0");
+        ui.drag_to(to);
+        let swapped = swap(&mut ui, "| 1 |", MORE_ROWS);
+        ui.drag_to((to.0 + 5.0, to.1));
+        ui.release(to);
+        assert_eq!(ui.text(), swapped);
+
+        for (key, id) in [("row-grip-0-1", "table-row-delete"), ("cell-0-1-1", "table-delete")] {
+            let mut ui = start();
+            ui.click("cell-0-1-1");
+            let (x, y) = ui.center(key);
+            ui.rt.pointer_move(x, y);
+            ui.rt.secondary_down(x, y);
+            ui.rt.secondary_up(x, y);
+            ui.rt.frame(0.0);
+            assert!(ui.rt.popup_menu().is_some_and(|m| m.find(id).is_some()), "{key}");
+            let swapped = swap(&mut ui, "| 1 |", MORE_ROWS);
+            ui.rt.resolve_popup(Some(id)).unwrap();
+            ui.rt.frame(0.0);
+            assert_eq!(ui.text(), swapped, "{key}");
+        }
+    }
 }
 
 // ---- 画像 ----
@@ -7639,7 +7791,7 @@ fn the_text_before_a_merge_is_kept() {
     let cloud = Cloud::new();
     let mut ui = Ui::synced("a\nb\n", &cloud);
     ui.typed("c");
-    fs::write(ui.note(), "A\nb\n").unwrap();
+    ui.outside("A\nb\n");
     ui.rt.state.check_disk();
     assert_eq!((ui.on_disk().as_str(), &ui.rt.state.notice), ("A\nb\nc", &None));
     assert_eq!(bases(&ui).unwrap(), ["A\nb\n"]);
