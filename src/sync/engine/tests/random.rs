@@ -75,8 +75,8 @@ struct Person {
     put_back: BTreeSet<(String, String)>,
     /// まとめたときに、2 回入ってよいと確かめた目印（`check_twice`）。
     twice: BTreeSet<String>,
-    /// 端末のフォルダごとの、画面が最後に保存した文章。
-    saved: BTreeMap<PathBuf, String>,
+    /// 端末のフォルダごとの、画面が最後に保存したメモの `key` と文章。
+    saved: BTreeMap<PathBuf, (String, String)>,
     /// ほかのアプリが、書いている途中でやめたファイルの、端末と `key` と文章。その端末が次の同期を終えるまで。
     cuts: BTreeSet<(usize, String, String)>,
     steps: Vec<String>,
@@ -493,7 +493,8 @@ impl Person {
         if self.seed < MERGES || !self.dice.one_in(2) {
             return;
         }
-        self.saved.insert(folder.to_owned(), text.to_owned());
+        let path = file.strip_prefix(folder).unwrap().to_str().unwrap().replace('\\', "/");
+        self.saved.insert(folder.to_owned(), (key(&path), text.to_owned()));
         if let Ok(before) = fs::read(file) {
             Bases::new(bases_folder(folder)).keep(&before).unwrap();
             self.steps.push(format!("    取っておく {:?}", String::from_utf8_lossy(&before)));
@@ -838,7 +839,7 @@ fn agree(seed: u64) -> usize {
                 there.map(|(old, to, text)| (old.clone(), to.clone(), text.clone())).collect()
             };
             let renamed = RefCell::new(Vec::new());
-            // 画面が保存したと、同期に答えた文章
+            // 画面が保存したと、同期に答えたメモの `key` と文章
             let known_saved = RefCell::new(BTreeSet::new());
             let (person, folder) = (person.clone(), device.places.folder.clone());
             let transport = Chaos { server: server.clone(), person, name, folder, odds };
@@ -868,12 +869,12 @@ fn agree(seed: u64) -> usize {
                     let path = copy.strip_prefix(&device.places.folder).unwrap().to_str().unwrap();
                     *person_now().begun.entry(key(&path.replace('\\', "/"))).or_default() += 1;
                 };
-                let is_saved = |body: &[u8]| {
+                let is_saved = |path: &str, body: &[u8]| {
                     let person = person_now();
-                    let text = person.saved.get(&device.places.folder);
-                    let is_same = text.is_some_and(|text| text.as_bytes() == body);
-                    known_saved.borrow_mut().extend(text.filter(|_| is_same).cloned());
-                    is_same
+                    let note = person.saved.get(&device.places.folder);
+                    let note = note.filter(|(at, text)| *at == key(path) && text.as_bytes() == body);
+                    known_saved.borrow_mut().extend(note.cloned());
+                    note.is_some()
                 };
                 let hooks = Hooks { renamed: &watch, copied: &begin, is_saved: &is_saved, ..hooks(&stop) };
                 sync(&device.places, &remote, &mut refused, "競合", "daily", answer, now, &hooks)
@@ -897,8 +898,8 @@ fn agree(seed: u64) -> usize {
                 let mut person = person_now();
                 person.check_twice(&merge);
                 let merges::Merge { path, ours, theirs, text, .. } = merge;
-                let is_saved = known_saved.borrow().contains(&ours);
                 let place = (key(&path), ours.clone());
+                let is_saved = known_saved.borrow().contains(&place);
                 assert!(
                     is_saved || !fresh.contains(&place),
                     "書いている途中かもしれないのにまとめた {place:?}"

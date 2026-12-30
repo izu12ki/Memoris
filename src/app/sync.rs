@@ -259,9 +259,14 @@ impl Syncing {
         self.is_busy() || !self.based.contains(path)
     }
 
-    /// 画面が、`body` をファイルに書き終えた。
-    pub(super) fn has_written(&self, body: &[u8]) {
-        *self.last_saved.lock() = Some(body.to_owned());
+    /// 画面が、`folder` の `key` のメモを、`body` に書き終えた。
+    pub(super) fn has_written(&self, folder: &Path, key: String, body: &[u8]) {
+        *self.last_saved.lock() = Some(SavedNote { folder: folder.to_owned(), key, body: body.to_owned() });
+    }
+
+    /// 画面が最後に保存したものを忘れる。同期は、変わったばかりのメモをまとめる前に、少し待つようになるだけ。
+    pub(super) fn forget_saved(&self) {
+        self.last_saved.forget();
     }
 
     /// `path` の中身を取っておいた。
@@ -274,6 +279,8 @@ impl Syncing {
         for (old, new) in moves {
             self.based.remove(old);
             self.based.remove(new);
+            self.last_saved.forget_at(old);
+            self.last_saved.forget_at(new);
         }
     }
 
@@ -289,6 +296,7 @@ impl Syncing {
 
     /// 前のサーバーのことを忘れる。
     fn forget_server(&mut self) {
+        self.forget_saved();
         (self.usage, self.last, self.account, self.answer) = (None, None, None, None);
         self.skipped.clear();
         self.gone.clear();
@@ -543,18 +551,47 @@ impl Arrived {
     }
 }
 
-/// 画面が最後に保存した中身。丸ごと置き換えているので、同期は、書いている途中かを疑わずに、すぐまとめられる。
-/// 1 つしか覚えない。ほかのメモは、変わったばかりなら少し待つだけ。
+/// 相対パスを、`/` で区切った文字にする。
+fn joined(path: &Path) -> String {
+    let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
+    parts.join("/")
+}
+
+/// 画面が最後に保存したメモ。丸ごと置き換えているので、同期は、書いている途中かを疑わずに、すぐまとめられる。
+/// 1 つしか覚えない。ほかのメモも、忘れたときも、変わったばかりなら少し待つだけ。
 #[derive(Clone, Default)]
-struct Saved(Arc<Mutex<Option<Vec<u8>>>>);
+struct Saved(Arc<Mutex<Option<SavedNote>>>);
+
+struct SavedNote {
+    /// メモのフォルダ。
+    folder: PathBuf,
+    /// `folder` から見たパスの `sync::key`。
+    key: String,
+    body: Vec<u8>,
+}
 
 impl Saved {
-    fn lock(&self) -> MutexGuard<'_, Option<Vec<u8>>> {
+    fn lock(&self) -> MutexGuard<'_, Option<SavedNote>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn is(&self, body: &[u8]) -> bool {
-        self.lock().as_deref() == Some(body)
+    /// `folder` の `path` のメモを、画面が最後に `body` にしたか。同じ中身でも、ほかのメモなら違う。
+    fn is(&self, folder: &Path, path: &str, body: &[u8]) -> bool {
+        let is_it =
+            |note: &SavedNote| note.body == body && note.folder == folder && note.key == sync::key(path);
+        self.lock().as_ref().is_some_and(is_it)
+    }
+
+    fn forget(&self) {
+        *self.lock() = None;
+    }
+
+    /// `path` のメモを覚えていれば、忘れる。`folder` の外で分からなければ、忘れておく。
+    fn forget_at(&self, path: &Path) {
+        let is_at = |note: &mut SavedNote| {
+            path.strip_prefix(&note.folder).map_or(true, |inside| sync::key(&joined(inside)) == note.key)
+        };
+        let _ = self.lock().take_if(is_at);
     }
 }
 
@@ -883,7 +920,7 @@ impl Worker {
                 self.arrived.lock().extend_from_slice(files);
                 Alarm(self.waker.clone()).ring();
             },
-            is_saved: &|body| self.saved.is(body),
+            is_saved: &|path, body| self.saved.is(&places.folder, path, body),
         };
         if round.is_asked {
             self.refused = Refused::default();
@@ -1272,7 +1309,7 @@ impl State {
     }
 
     /// `path` の、同期での `key`。メモのフォルダの外なら None。
-    fn key_of(&self, path: &Path) -> Option<String> {
+    pub(super) fn key_of(&self, path: &Path) -> Option<String> {
         self.path_in_folder(path).map(|path| sync::key(&path))
     }
 
@@ -1286,8 +1323,7 @@ impl State {
                 above.strip_prefix(fs::canonicalize(folder).ok()?).ok()?.to_owned()
             }
         };
-        let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
-        Some(parts.join("/"))
+        Some(joined(&path))
     }
 
     /// 名前を変えたら覚える。同期が、新しいファイルと削除ではなく、移動として伝えるため。
@@ -1962,12 +1998,93 @@ mod tests {
         fs::File::options().write(true).open(file).unwrap().set_modified(time).unwrap();
     }
 
+    /// `state` の同期のスレッドがするのと同じことを、`server` に対して、このスレッドでする。
+    fn worker_of(state: &State, server: &sync::fake::FakeServer) -> Worker {
+        let server = server.clone();
+        let transport = move |_: &Account, _: &Cancel| -> Box<dyn Transport> { Box::new(server.clone()) };
+        Worker {
+            outside: Outside { transport: Arc::new(transport), keys: Arc::new(NoKeys), ..Outside::default() },
+            config_dir: state.config_dir.clone(),
+            key: Some("a".repeat(64)),
+            fates: state.syncing.fates.clone(),
+            arrived: state.syncing.arrived.clone(),
+            moved: state.syncing.moved.clone(),
+            saved: state.syncing.last_saved.clone(),
+            waker: None,
+            refused: Refused::default(),
+        }
+    }
+
+    fn sync_with(worker: &mut Worker, notes: &Path) -> Report {
+        let round = Round {
+            url: "https://example.com".into(),
+            folder: notes.to_owned(),
+            conflict_label: "競合",
+            daily: "daily".into(),
+            answer: None,
+            is_asked: false,
+        };
+        let Ok(Reply::Synced(_, report)) = worker.sync(round, &Cancel::default()) else { panic!() };
+        *report
+    }
+
+    /// ほかの端末が `path` を `text` にした。
+    fn put_elsewhere(server: &sync::fake::FakeServer, path: &str, text: &str) {
+        let body = text.as_bytes().to_vec();
+        let base = server.rows().iter().find(|row| row.path == path).unwrap().seq;
+        let hash = rune_sha::hex_lower(&rune_sha::sha256(&body));
+        let upload = sync::Upload { path: path.into(), base, hash, modified: None, body };
+        Remote::new(server.clone()).put(vec![upload]).remove(0).unwrap();
+    }
+
+    /// 画面が最後に保存したのが、同じ中身のほかのメモでも、ほかのアプリが空にするか、途中で切ったメモはまとめない。
+    #[test]
+    fn a_note_cut_by_another_app_is_not_mistaken_for_another_saved_one() {
+        const DAY: &str = "# 2026-12-28\n\n- one\n- two\n- three\n";
+        for cut in ["", "\n", "# 2026-12-28\n\n- one\n- t"] {
+            for settled in [false, true] {
+                let (_dir, notes, mut state) = opened(&["a.md"]);
+                let (a, day) = (notes.join("a.md"), notes.join("daily/2026-12-28.md"));
+                fs::create_dir(notes.join("daily")).unwrap();
+                fs::write(&day, DAY).unwrap();
+                state.config.sync_url = Some("https://example.com".to_owned());
+                let server = sync::fake::FakeServer::default();
+                let mut worker = worker_of(&state, &server);
+                assert_eq!(sync_with(&mut worker, &notes).stopped, None);
+                state.open_path(&day);
+                state.edit = rune::TextEdit::new(format!("{DAY}- four\n"));
+                assert!(state.save());
+                state.open_path(&a);
+                state.edit = rune::TextEdit::new(cut);
+                assert!(state.save());
+                assert!(state.syncing.last_saved.is(&notes, "a.md", cut.as_bytes()));
+                put_elsewhere(&server, "daily/2026-12-28.md", &format!("{DAY}- phone\n"));
+                fs::write(&day, cut).unwrap();
+                if settled {
+                    age(&day);
+                }
+                let report = sync_with(&mut worker, &notes);
+                let case = format!("{cut:?} {settled}");
+                assert_eq!((report.stopped, report.work_left), (None, !settled), "{case}");
+                let theirs = format!("{DAY}- phone\n");
+                assert_eq!(server.body("daily/2026-12-28.md"), Some(theirs.clone().into_bytes()), "{case}");
+                if settled {
+                    let [copy] = &report.conflicts[..] else { panic!("{case}") };
+                    assert_eq!(fs::read_to_string(copy).unwrap(), cut);
+                    assert_eq!(fs::read_to_string(&day).unwrap(), theirs);
+                } else {
+                    assert_eq!((report.conflicts.len(), fs::read_to_string(&day).unwrap()), (0, cut.into()));
+                }
+            }
+        }
+    }
+
     /// 同期に、書き終わっていると伝えるのは、画面がファイルに書いたものだけ。
     #[test]
     fn only_a_text_the_screen_has_written_counts_as_saved() {
         let (_dir, notes, mut state) = opened(&["a.md"]);
         let (note, saved) = (notes.join("a.md"), state.syncing.last_saved.clone());
-        let is_written = || saved.is(&fs::read(&note).unwrap());
+        let is_written = || saved.is(&notes, "a.md", &fs::read(&note).unwrap());
         let edit = |state: &mut State, text: &str| {
             state.edit = rune::TextEdit::new(text);
             state.save()
@@ -1988,8 +2105,36 @@ mod tests {
         fs::write(&note, "# a\nA\nB\n3\nD\n").unwrap();
         age(&note);
         assert!(edit(&mut state, "# a\n1\nB\n3\nD\nE\n"));
-        assert_eq!(fs::read_to_string(&note).unwrap(), "# a\nA\nB\n3\nD\nE\n");
+        let all = "# a\nA\nB\n3\nD\nE\n";
+        assert_eq!(fs::read_to_string(&note).unwrap(), all);
         assert!(is_written());
+        // 同じ中身でも、ほかのメモか、ほかのフォルダなら違う。同じ場所を指す、別の書き方なら同じ
+        let is = |folder: &Path, path: &str| saved.is(folder, path, all.as_bytes());
+        assert!(is(&notes, "A.md"));
+        assert!(!is(&notes, "b.md") && !is(&notes, "daily/a.md") && !is(&notes.join("daily"), "a.md"));
+
+        // 名前が変わったか、つなぎ直したか、やめたか、フォルダを替えたら、忘れる。ほかのメモの名前なら、覚えている
+        state.follow_path(&notes.join("b.md"), &notes.join("c.md"));
+        assert!(is_written());
+        for (old, new) in [("a.md", "b.md"), ("b.md", "A.md")] {
+            state.follow_path(&notes.join(old), &notes.join(new));
+            assert!(saved.lock().is_none(), "{old}");
+            state.follow_path(&notes.join(new), &note);
+            assert!(edit(&mut state, &format!("{all}{old}\n")));
+            assert!(is_written());
+        }
+        let account = || Account { url: "https://example.com".into(), key: String::new() };
+        let ends: [&dyn Fn(&mut State); 3] = [
+            &|state| state.take_reply(true, Reply::Connected(account())),
+            &|state| state.syncing.forget_server(),
+            &|state| state.use_folder(&notes.join("other")),
+        ];
+        for (at, end) in ends.into_iter().enumerate() {
+            assert!(edit(&mut state, &format!("{all}{at}\n")));
+            assert!(is_written(), "{at}");
+            end(&mut state);
+            assert!(saved.lock().is_none(), "{at}");
+        }
     }
 
     /// 打っている間に、同期が、保存したばかりの中身とほかの端末の変更をまとめて書いた。打った文字も、次の保存で入る。
@@ -2002,39 +2147,15 @@ mod tests {
         state.edit = rune::TextEdit::new(TEXT);
         assert!(state.save());
         let server = sync::fake::FakeServer::default();
-        let other = server.clone();
-        let transport = move |_: &Account, _: &Cancel| -> Box<dyn Transport> { Box::new(server.clone()) };
-        let mut worker = Worker {
-            outside: Outside { transport: Arc::new(transport), keys: Arc::new(NoKeys), ..Outside::default() },
-            config_dir: state.config_dir.clone(),
-            key: Some("a".repeat(64)),
-            fates: state.syncing.fates.clone(),
-            arrived: state.syncing.arrived.clone(),
-            moved: state.syncing.moved.clone(),
-            saved: state.syncing.last_saved.clone(),
-            waker: None,
-            refused: Refused::default(),
-        };
+        let mut worker = worker_of(&state, &server);
         let mut sync = || {
-            let round = Round {
-                url: "https://example.com".into(),
-                folder: notes.clone(),
-                conflict_label: "競合",
-                daily: "daily".into(),
-                answer: None,
-                is_asked: false,
-            };
-            let Ok(Reply::Synced(_, report)) = worker.sync(round, &Cancel::default()) else { panic!() };
+            let report = sync_with(&mut worker, &notes);
             assert_eq!((report.stopped, report.work_left, report.conflicts), (None, false, vec![]));
         };
         sync();
         // 画面が答えを受け取ったのと同じ。次の保存で、また取っておく
         state.syncing.based.clear();
-        let body = TEXT.replace('1', "一").into_bytes();
-        let base = other.rows().last().unwrap().seq;
-        let hash = rune_sha::hex_lower(&rune_sha::sha256(&body));
-        let upload = sync::Upload { path: "a.md".into(), base, hash, modified: None, body };
-        Remote::new(other).put(vec![upload]).remove(0).unwrap();
+        put_elsewhere(&server, "a.md", &TEXT.replace('1', "一"));
 
         state.edit = rune::TextEdit::new(TEXT.replace('3', "三"));
         assert!(state.save());
