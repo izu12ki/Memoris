@@ -81,6 +81,8 @@ pub struct State {
     deferred: Option<f64>,
     /// 待たずに、控えにしてでも保存する。
     hurries: bool,
+    /// メモを離れるか、終了するところ。
+    leaves: bool,
     /// 本文を入れ替えた回数。前の本文での位置を、使わないようにする。
     pub(super) swaps: u64,
     pub(super) clock: f64,
@@ -172,6 +174,7 @@ impl State {
             retry: None,
             deferred: None,
             hurries: false,
+            leaves: false,
             swaps: 0,
             clock: 0.0,
             stirred: true,
@@ -517,7 +520,7 @@ impl State {
 
     /// メモを離れる前の保存。外で消されていたら、手元の内容が最後の 1 つかもしれないので作り直す。
     fn leave(&mut self) {
-        self.without_waiting(State::save_before_leaving);
+        self.while_leaving(State::save_before_leaving);
     }
 
     /// `act` の中の保存では、外の変更が書き終わるのを待たない。まだ途中なら、控えを残す。
@@ -525,6 +528,14 @@ impl State {
         let before = std::mem::replace(&mut self.hurries, true);
         let done = act(self);
         self.hurries = before;
+        done
+    }
+
+    /// `act` は、メモを離れるか、終了するときのもの。保存できない外のファイルがあれば、手元の内容を控えに残す。
+    pub(super) fn while_leaving<T>(&mut self, act: impl FnOnce(&mut State) -> T) -> T {
+        let before = std::mem::replace(&mut self.leaves, true);
+        let done = self.without_waiting(act);
+        self.leaves = before;
         done
     }
 
@@ -812,7 +823,7 @@ impl State {
         let options = MergeOptions {
             is_daily: self.doc.as_ref().is_some_and(|doc| self.is_daily(&doc.path)),
             may_wait: !self.hurries && !is_late,
-            is_leaving: self.hurries,
+            is_leaving: self.leaves,
             time: SystemTime::now(),
         };
         let Some(doc) = &mut self.doc else { return false };
@@ -1001,7 +1012,7 @@ mod tests {
             s.edit.insert("手元");
             fs::write(&note, &theirs[..end]).unwrap();
             for _ in 0..2 {
-                s.without_waiting(State::flush);
+                s.while_leaving(State::flush);
             }
             let Some(Notice::Conflict(copy)) = &s.notice else { panic!("{end} {:?}", s.notice) };
             assert_eq!(fs::read_to_string(copy).unwrap(), "一\n二\n三\n手元");

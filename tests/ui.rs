@@ -1936,22 +1936,38 @@ fn a_note_that_stays_unreadable_is_kept_on_screen_until_leaving() {
     }
 }
 
-/// 名前を変えられなくても、打った文字は控えにあり、画面にも残る。控えは増えない。
+/// 題名を直して名前を変えられなくても、開いている間は画面に持ち続け、打ち足しても控えを増やさない。離れるときに 1 つだけ残す。
 #[test]
 fn a_title_is_not_lost_when_the_file_cannot_be_read() {
-    let mut ui = Ui::named("題.md", "# 題\n卵\n");
-    ui.retitle("買い物");
-    fs::write(ui.notes().join("題.md"), [0x93, 0xfa]).unwrap();
-    set_age(&ui.notes().join("題.md"), true);
-    ui.leave_title();
-    ui.rt.window_focus(false);
-    ui.rt.window_focus(true);
-    ui.wait(6.0);
-    assert_eq!(conflict_copy(&ui), "# 買い物\n卵\n");
-    assert_eq!((ui.text(), ui.files_there().len()), ("# 買い物\n卵\n", 2));
-    assert_eq!(ui.open_file(), ui.notes().join("題.md"));
-    ui.command('n');
-    assert_eq!((ui.text(), ui.files_there().len()), ("# 無題 1", 2));
+    for settled in [true, false] {
+        for (name, leave) in LEAVES {
+            let mut ui = Ui::named("題.md", "# 題\n卵\n");
+            ui.retitle("買い物");
+            fs::write(ui.notes().join("題.md"), [0x93, 0xfa]).unwrap();
+            set_age(&ui.notes().join("題.md"), settled);
+            ui.leave_title();
+            let mut text = "# 買い物\n卵\n".to_owned();
+            for _ in 0..4 {
+                ui.rt.window_focus(false);
+                ui.rt.window_focus(true);
+                ui.wait(6.0);
+                assert!(
+                    matches!(ui.rt.state.notice, Some(Notice::SaveFailed(_))),
+                    "{:?}",
+                    ui.rt.state.notice
+                );
+                assert_eq!((ui.text(), ui.files_there()), (&*text, vec!["題.md".into()]));
+                assert_eq!(ui.open_file(), ui.notes().join("題.md"));
+                ui.rt.state.edit.set_selection(text.len(), text.len());
+                ui.typed("足");
+                text += "足";
+            }
+            leave(&mut ui);
+            assert_eq!(conflict_copy(&ui), text, "{name}");
+            assert_eq!(ui.files_there().len(), 2, "{name} {:?}", ui.files_there());
+            assert_eq!(fs::read(ui.notes().join("題.md")).unwrap(), [0x93, 0xfa], "{name}");
+        }
+    }
 }
 
 #[test]
