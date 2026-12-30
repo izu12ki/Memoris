@@ -139,11 +139,16 @@ impl Document {
         if !self.is_dirty() {
             return Ok(SaveOutcome::Unchanged);
         }
-        self.save_while(&writing(), now)
+        self.save_while(&writing(), now, &mut |_| {})
     }
 
-    /// もう `writing` を取っているときの `save`。
-    pub(crate) fn save_while(&mut self, _: &Writing, now: DateTime) -> io::Result<SaveOutcome> {
+    /// もう `writing` を取っているときの `save`。ファイルを置き換える直前に、今のディスクの中身を `replacing` に渡す。
+    pub(crate) fn save_while(
+        &mut self,
+        _: &Writing,
+        now: DateTime,
+        replacing: &mut dyn FnMut(&[u8]),
+    ) -> io::Result<SaveOutcome> {
         if !self.is_dirty() {
             return Ok(SaveOutcome::Unchanged);
         }
@@ -153,23 +158,28 @@ impl Document {
             self.disk = Some(ours);
             return Ok(SaveOutcome::Unchanged);
         }
-        if let Some(theirs) = theirs
-            && self.disk.as_ref() != Some(&theirs)
-        {
-            if std::str::from_utf8(&theirs).is_err() {
-                return Err(io::Error::new(ErrorKind::InvalidData, "the file on disk is no longer UTF-8"));
-            }
-            let (copy, mut file) = loop {
-                let copy = conflict_path(&self.path, self.conflict_label, now);
-                match fs::File::create_new(&copy) {
-                    // 同期が、同じ秒に控えを作った。
-                    Err(e) if e.kind() == ErrorKind::AlreadyExists && copy.exists() => {}
-                    file => break (copy, file?),
+        match theirs {
+            Some(theirs) if self.disk.as_ref() != Some(&theirs) => {
+                if std::str::from_utf8(&theirs).is_err() {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidData,
+                        "the file on disk is no longer UTF-8",
+                    ));
                 }
-            };
-            file.write_all(&ours)?;
-            self.adopt(theirs);
-            return Ok(SaveOutcome::Conflict { copy });
+                let (copy, mut file) = loop {
+                    let copy = conflict_path(&self.path, self.conflict_label, now);
+                    match fs::File::create_new(&copy) {
+                        // 同期が、同じ秒に控えを作った。
+                        Err(e) if e.kind() == ErrorKind::AlreadyExists && copy.exists() => {}
+                        file => break (copy, file?),
+                    }
+                };
+                file.write_all(&ours)?;
+                self.adopt(theirs);
+                return Ok(SaveOutcome::Conflict { copy });
+            }
+            Some(theirs) => replacing(&theirs),
+            None => {}
         }
         // リンクはそのまま残し、リンク先を置き換える。
         replace(&link_target(&self.path), &ours)?;

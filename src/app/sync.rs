@@ -5,12 +5,12 @@ use super::settings_sync::{Failure, SyncPage};
 use super::state::{Notice, State, now};
 use crate::store::{Config, link_target, read_paths, write_paths, writing};
 use crate::sync::{
-    self, Account, Answer, Cancel, Curl, Hooks, Kind, Moves, Places, Refused, Remote, Report, Skip, Stopped,
-    Transport, Usage, clean_folders, is_inside, start_over, stopped,
+    self, Account, Answer, Bases, Cancel, Curl, Hooks, Kind, Moves, Places, Refused, Remote, Report, Skip,
+    Stopped, Transport, Usage, clean_folders, is_inside, start_over, stopped,
 };
 use jiff::civil::DateTime;
 use rune::{QuitCleanup, Waker};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -38,6 +38,8 @@ pub(super) const LAST_CHANCE: Duration = Duration::from_secs(2);
 const CLEAN_UP: Duration = Duration::from_millis(200);
 /// 名前を変えたメモを覚える、設定フォルダのファイル。
 const MOVES_FILE: &str = "renames.txt";
+/// 書き換える前の中身を取っておく、設定フォルダの中のフォルダ。
+pub(super) const BASES: &str = "bases";
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub enum Phase {
@@ -180,6 +182,8 @@ pub struct Syncing {
     asks: bool,
     /// まだ知らせていない控え。
     copies: Vec<PathBuf>,
+    /// 最後の回が終わってから、書き換える前の中身を取っておいたメモ。
+    based: HashSet<PathBuf>,
     waker: Option<Waker>,
 }
 
@@ -246,6 +250,25 @@ impl Syncing {
 
     pub(super) fn saved(&mut self) {
         self.saved = true;
+    }
+
+    /// 同期がオンのとき、`path` を置き換える前に、今の中身を取っておくか。
+    /// 裏で何かしている間は、どの中身がサーバーと合わせたものになるか分からないので、毎回取る。
+    pub(super) fn wants_base(&self, path: &Path) -> bool {
+        self.is_busy() || !self.based.contains(path)
+    }
+
+    /// `path` の中身を取っておいた。
+    pub(super) fn has_base(&mut self, path: &Path) {
+        self.based.insert(path.to_owned());
+    }
+
+    /// 名前が変わった。前のメモで取っておいたからといって、同じ名前になった別のメモで省かない。
+    pub(super) fn forget_bases_of(&mut self, moves: &[(PathBuf, PathBuf)]) {
+        for (old, new) in moves {
+            self.based.remove(old);
+            self.based.remove(new);
+        }
     }
 
     /// 前に頼んだことをやめ、新しく頼み直せるようにする。
@@ -767,6 +790,8 @@ impl Worker {
                 self.key = None;
                 // 鍵を消すのは待たされることがある。先に設定を消せば、途中で終わっても、次に同期しない
                 let url = Config::set_sync_url(&self.config_file(), None);
+                // 消せずに残っても、使われない
+                let _ = self.bases().clear();
                 Reply::Forgotten(url, self.outside.keys.forget(&self.config_dir))
             }
         }
@@ -774,6 +799,10 @@ impl Worker {
 
     fn config_file(&self) -> PathBuf {
         self.config_dir.join("config.toml")
+    }
+
+    fn bases(&self) -> Bases {
+        Bases::new(self.config_dir.join(BASES))
     }
 
     fn record_file(&self) -> PathBuf {
@@ -865,16 +894,19 @@ impl Worker {
         keys.save(dir, &account.key).map_err(|e| NotConnected::Key(e.into()))?;
         let file = self.config_file();
         let written = Config::set_sync_url(&file, Some(&account.url)).and_then(|()| {
-            let over = folder.map_or(Ok(()), |to| start_over(&self.record_file(), to, SystemTime::now()));
+            let over = folder.map_or(Ok(false), |to| start_over(&self.record_file(), to, SystemTime::now()));
             // 戻せなければ、これ以上できることはない
             over.inspect_err(|_| drop(Config::set_sync_url(&file, old_url)))
         });
-        if let Err(e) = written {
+        let is_other_folder = written.map_err(|e| {
             let _ = match old_key {
                 Some(old) => keys.save(dir, &old),
                 None => keys.forget(dir),
             };
-            return Err(NotConnected::Settings(e.to_string()));
+            NotConnected::Settings(e.to_string())
+        })?;
+        if is_other_folder {
+            let _ = self.bases().clear();
         }
         self.key = Some(account.key.clone());
         Ok(())
@@ -1048,6 +1080,8 @@ impl State {
     }
 
     fn take_reply(&mut self, is_current: bool, reply: Reply) {
+        // 頼み直す前の回でも、記録を進めたかもしれない
+        self.syncing.based.clear();
         if !is_current {
             // 頼み直した後でも、したことは伝える
             match reply {
@@ -1124,6 +1158,8 @@ impl State {
     /// スレッドが、頼んだことの途中で終わってしまった。次に頼むときは、新しいスレッドで行う。
     fn thread_died(&mut self) {
         self.syncing.link = None;
+        // 終わる前に、記録を進めたかもしれない
+        self.syncing.based.clear();
         self.take_copies(unseen_copies(&self.config_dir));
         let timing = &mut self.syncing.timing;
         timing.interrupted(self.clock);
@@ -1136,6 +1172,7 @@ impl State {
             Some(Doing::Prepare) => self.sync_page.failure = Some(Failure::NotStarted(None)),
             Some(Doing::Forget) => {
                 let url = Config::set_sync_url(&self.config_file(), None);
+                let _ = Bases::new(self.config_dir.join(BASES)).clear();
                 self.say_forgotten(url, Err(io::Error::other("the sync thread stopped")));
             }
             _ => {
@@ -1766,6 +1803,38 @@ mod tests {
         state.prune_list();
         assert_eq!(state.recent.entries(), [d.clone(), b.clone()]);
         assert_eq!(state.pinned, [(b, "a".to_owned()), (d, "d".to_owned())]);
+    }
+
+    /// 取っておいた中身。
+    fn bases(state: &State) -> BTreeSet<String> {
+        let files = fs::read_dir(state.config_dir.join(BASES)).unwrap();
+        files.map(|e| fs::read_to_string(e.unwrap().path()).unwrap()).collect()
+    }
+
+    /// 打って保存する。前の中身を取っておいたら true。
+    fn save_keeps(state: &mut State) -> bool {
+        let before = state.edit.text.clone();
+        state.edit = rune::TextEdit::new(format!("{before}字"));
+        assert!(state.save());
+        bases(state).contains(&before)
+    }
+
+    /// 記録を進めたかもしれない回の後は、答えを使わなくても、届かなくても、初めの保存でまた取る。
+    #[test]
+    fn a_base_is_kept_again_after_any_round() {
+        let (_dir, _, mut state) = opened(&["a.md"]);
+        state.config.sync_url = Some("https://example.com".to_owned());
+        let stale = |state: &mut State| {
+            let report = Box::new(Report::default());
+            let account = Account { url: String::new(), key: String::new() };
+            state.take_reply(false, Reply::Synced(account, report));
+        };
+        for end in [stale, State::thread_died] {
+            assert!(save_keeps(&mut state));
+            assert!(!save_keeps(&mut state));
+            end(&mut state);
+        }
+        assert!(save_keeps(&mut state));
     }
 
     /// 前の名前に届いた別のメモを開いたら、そのメモを出す。

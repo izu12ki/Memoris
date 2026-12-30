@@ -7,13 +7,14 @@ use super::popup::Popup;
 use super::renaming::Dated;
 use super::settings::Tab;
 use super::settings_sync::SyncPage;
-use super::sync::Syncing;
+use super::sync::{BASES, Syncing};
 use super::table::Tables;
 use super::update::Updates;
 use super::watch::Watch;
 use super::within::Within;
 use crate::i18n::{Lang, Words};
 use crate::store::{self, Autosave, Config, DiskState, Document, OpenError, Pins, Recent, SaveOutcome};
+use crate::sync::Bases;
 use jiff::civil::{Date, DateTime};
 use rune::{AppHandle, FileDialogOptions, Latest, TextEdit, Tx, Waker, WindowHandle};
 use std::path::{Path, PathBuf};
@@ -775,7 +776,17 @@ impl State {
         self.avoid_newcomer();
         let Some(doc) = &mut self.doc else { return false };
         doc.text.clone_from(&self.edit.text);
-        let saved = doc.save_while(&writing, now());
+        // `doc` のほかは、別々に借りる
+        let (syncing, bases) = (&mut self.syncing, Bases::new(self.config_dir.join(BASES)));
+        let is_connected = self.config.sync_url.is_some();
+        let path = doc.path.clone();
+        let mut keep_base = |body: &[u8]| {
+            // 取っておけなくても、保存は続ける。覚えないので、次の保存でまた試す
+            if is_connected && syncing.wants_base(&path) && bases.keep(body).is_ok() {
+                syncing.has_base(&path);
+            }
+        };
+        let saved = doc.save_while(&writing, now(), &mut keep_base);
         let has_file = doc.has_file();
         drop(writing);
         if has_file {

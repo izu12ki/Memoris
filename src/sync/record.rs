@@ -241,8 +241,9 @@ impl Record {
 
 /// 別のフォルダにつなぎ直すとき、`file` の記録を、`folder` の初めての同期のものにする。
 /// 前のフォルダから送った要求は、まだ届くことがあるので、その印だけは残す。同じフォルダの記録には触らない。
-pub fn start_over(file: &Path, folder: &Path, now: SystemTime) -> io::Result<()> {
-    let Some(old) = Record::load(file).filter(|record| record.folder != folder) else { return Ok(()) };
+/// 前のフォルダの記録があったら true。
+pub fn start_over(file: &Path, folder: &Path, now: SystemTime) -> io::Result<bool> {
+    let Some(old) = Record::load(file).filter(|record| record.folder != folder) else { return Ok(false) };
     let mut doubts = old.doubts;
     doubts.retain(|_, doubt| {
         // 手元の中身と、変えかけたファイルのことは、前のフォルダの話
@@ -257,7 +258,8 @@ pub fn start_over(file: &Path, folder: &Path, now: SystemTime) -> io::Result<()>
         doubt.expire(now);
         doubt.has_requests()
     });
-    Record { doubts, ..Record::new(old.server, folder) }.save(file)
+    Record { doubts, ..Record::new(old.server, folder) }.save(file)?;
+    Ok(true)
 }
 
 fn read_entry(value: &Value) -> Option<Entry> {

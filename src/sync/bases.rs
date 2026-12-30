@@ -14,10 +14,8 @@ use std::time::{Duration, SystemTime};
 const MARGIN: Duration = Duration::from_secs(10);
 
 /// 置き場所のフォルダ。中身は暗号化しないので、Linux と macOS では本人だけが読める。
-#[cfg_attr(not(test), expect(dead_code, reason = "保存と同期から使う"))]
 pub(crate) struct Bases(PathBuf);
 
-#[cfg_attr(not(test), expect(dead_code, reason = "保存と同期から使う"))]
 impl Bases {
     pub(crate) fn new(folder: PathBuf) -> Bases {
         Bases(folder)
@@ -42,6 +40,7 @@ impl Bases {
     }
 
     /// 中身の `hash` が合うときだけ返す。
+    #[cfg_attr(not(test), expect(dead_code, reason = "同期から使う"))]
     pub(crate) fn find(&self, hash: &str) -> Option<Vec<u8>> {
         if !is_hash(hash) {
             return None;
@@ -52,6 +51,7 @@ impl Bases {
 
     /// `needed` になく、`started` より `MARGIN` を超えて前に置いたものを消す。消せないものは残す。
     /// `writing` を持たずに呼ぶ。
+    #[cfg_attr(not(test), expect(dead_code, reason = "同期から使う"))]
     pub(crate) fn prune(&self, needed: &BTreeSet<String>, started: SystemTime) {
         let Some(limit) = started.checked_sub(MARGIN) else { return };
         let Ok(entries) = fs::read_dir(&self.0) else { return };

@@ -274,6 +274,7 @@ impl State {
 
     /// `(前, 今)` の順に、`follow_path` と同じことをする。記録は 1 度だけ書く。
     pub(super) fn follow_paths(&mut self, moves: &[(PathBuf, PathBuf)]) {
+        self.syncing.forget_bases_of(moves);
         // 覚えられなくても、編集は続けられる。
         let _ = self.recent.rename_all(moves);
         let _ = self.pins.rename_all(moves);
