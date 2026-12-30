@@ -832,6 +832,9 @@ impl State {
             is_leaving: self.leaves,
             time: SystemTime::now(),
         };
+        // 同期がオフか、メモのフォルダの外なら None
+        let synced_doc = self.doc.as_ref().filter(|_| self.config.sync_url.is_some());
+        let synced_key = synced_doc.and_then(|doc| self.key_of(&doc.path));
         let Some(doc) = &mut self.doc else { return false };
         doc.text.clone_from(&self.edit.text);
         // `doc` のほかは、別々に借りる
@@ -855,8 +858,8 @@ impl State {
             Ok(SaveOutcome::Merged) => has_replaced,
             _ => false,
         };
-        if let Some(body) = doc.on_disk().filter(|_| has_written && folder.is_some()) {
-            self.syncing.has_written(body);
+        if has_written && let (Some(body), Some(folder), Some(key)) = (doc.on_disk(), folder, synced_key) {
+            self.syncing.has_written(folder, key, body);
         }
         drop(writing);
         if has_file {
@@ -927,6 +930,7 @@ impl State {
     pub fn use_folder(&mut self, folder: &Path) {
         let written = Config::set_folder(&self.config_file(), folder);
         self.config.folder = Some(folder.to_owned());
+        self.syncing.forget_saved();
         // 覚えたフォルダと違えば、通信せずに止まる。
         self.sync_now();
         self.end_search();

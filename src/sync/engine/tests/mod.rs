@@ -207,7 +207,7 @@ fn hooks(stop: &dyn Fn() -> bool) -> Hooks<'_> {
         renamed: &|_, _| {},
         copied: &|_| {},
         written: &|_| {},
-        is_saved: &|_| false,
+        is_saved: &|_, _| false,
     }
 }
 

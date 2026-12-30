@@ -649,7 +649,7 @@ fn a_note_the_screen_has_just_saved_is_merged_at_once() {
         b.write("a.md", text);
         // まとめたものの日時は、手元の時計が進んでいても、未来にしない
         date(&b.at("a.md"), SystemTime::now() + Duration::from_secs(30));
-        let is_ours = |body: &[u8]| is_saved && body == text.as_bytes();
+        let is_ours = |path: &str, body: &[u8]| is_saved && path == "a.md" && body == text.as_bytes();
         let hooks = Hooks { is_saved: &is_ours, ..hooks(&|| false) };
         let remote = Remote::new(server.clone());
         let report = sync(&b.places, &remote, &mut Refused::default(), "競合", "daily", None, NOW, &hooks);
@@ -669,4 +669,26 @@ fn a_file_dated_far_in_the_future_does_not_wait() {
     date(&b.at("a.md"), SystemTime::now() + Duration::from_secs(3600));
     assert_eq!(b.sync_all(&server).conflicts, [b.at(COPY)]);
     assert_eq!(b.read(COPY), Some(ITEMS.replace("one", "1")));
+}
+
+/// 空のものは、画面が保存した中身と同じでも、まとめない。
+#[test]
+fn an_empty_note_is_never_taken_as_just_saved() {
+    for path in [DAILY, "a.md"] {
+        for written in ["", "\n \n", "\u{feff}"] {
+            for settled in [false, true] {
+                let (server, _a, b) = half_written(path, written);
+                if settled {
+                    b.settle(path);
+                }
+                let hooks = Hooks { is_saved: &|_, _| true, ..hooks(&|| false) };
+                let remote = Remote::new(server.clone());
+                let report =
+                    sync(&b.places, &remote, &mut Refused::default(), "競合", "daily", None, NOW, &hooks);
+                let copies = usize::from(settled);
+                assert_eq!((report.work_left, report.conflicts.len()), (!settled, copies), "{written:?}");
+                assert_eq!(server.body(path), Some(format!("{ITEMS}- phone\n").into_bytes()));
+            }
+        }
+    }
 }

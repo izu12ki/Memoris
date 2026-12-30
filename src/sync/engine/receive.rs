@@ -5,7 +5,7 @@ use super::{
     Base, Halted, Incoming, Outgoing, Refused, Round, Skip, between, group_len, hash, max_bytes, stopped,
 };
 use crate::store::{
-    self, Doubtful, Replacement, Stamp, conflict_path, daily_start, merge_note, wait_for_disk,
+    self, Doubtful, Replacement, Stamp, conflict_path, daily_start, is_empty_note, merge_note, wait_for_disk,
     writing_after_others,
 };
 use crate::sync::files::{
@@ -359,7 +359,9 @@ impl<T: Transport> Round<'_, T> {
             None => (None, false),
         };
         let Some(text) = text else { return Ok(Tried::Apart) };
-        let doubtful = if (self.hooks.is_saved)(&seen.body) {
+        // 空のものは、画面が保存していても疑う。ほかのアプリが、書き始めに空にしたところと見分けられない
+        let is_saved = !is_empty_note(&seen.body) && (self.hooks.is_saved)(&local.path, &seen.body);
+        let doubtful = if is_saved {
             Doubtful::Neither
         } else if seen.stamp.is_some() {
             Doubtful::Second

@@ -108,10 +108,15 @@ fn is_cut(base: &[u8], other: &[u8]) -> bool {
     replaced.iter().any(|line| line.len() > last.len() && line.starts_with(last))
 }
 
+/// 空か、空白と改行だけか。
+pub(crate) fn is_empty_note(body: &[u8]) -> bool {
+    decode(body).is_some_and(|(text, ..)| is_blank(&text))
+}
+
 /// `other` は空か、`base` の行の途中で切れているか。終わりの行がまるごとないだけなら false。迷えば true で、控えが残る。
 fn is_cut_in_line(base: &[u8], other: &[u8]) -> bool {
     let (Some((base, crlf, _)), Some((text, ..))) = (decode(base), decode(other)) else { return false };
-    if text.trim().is_empty() || crlf && other.ends_with(b"\r") {
+    if is_blank(&text) || crlf && other.ends_with(b"\r") {
         return true;
     }
     let ((base, _), (other, other_end)) = (lines(&base), lines(&text));
