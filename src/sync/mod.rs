@@ -2,6 +2,7 @@
 //! 約束（/v1）は `cloudflare/src/index.ts` と `store.ts` が決める。
 //! 画面には頼らない。`rune` を使うのは、鍵の保管（`account`）だけ。
 mod account;
+mod bases;
 pub mod curl;
 pub mod decide;
 pub mod engine;
@@ -16,6 +17,8 @@ pub mod scan;
 pub use account::{
     Account, BadUrl, clean_url, forget_key, load_key, load_or_make_key, new_key, save_key, use_system_store,
 };
+#[expect(unused_imports, reason = "保存と同期から使う")]
+pub(crate) use bases::Bases;
 pub use curl::{Cancel, Curl, MIN_CURL, clean_folders};
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
 pub(crate) use engine::stopped;
