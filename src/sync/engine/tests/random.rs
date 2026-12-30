@@ -59,7 +59,7 @@ struct Person {
     grown: BTreeSet<(String, String)>,
     /// 端末と `key` ごとの、名前を直さずに消したか移した文章。同じ名前にまた書けば、同期からは書き換えに見える。
     left: BTreeMap<(usize, String), String>,
-    /// `key` ごとの、その名前で始まったメモの数。
+    /// `key` ごとの、その名前で始まったメモの数。同期が作った控えも数える。
     begun: BTreeMap<String, usize>,
     /// 今の名前の `key` ごとの、題名を続けて直して通った名前の `key`。`renames.txt` には、初めと終わりだけが残る。
     passed: BTreeMap<String, BTreeSet<String>>,
@@ -776,7 +776,12 @@ fn agree(seed: u64) -> usize {
                     let text = fs::read_to_string(old).or_else(|_| fs::read_to_string(new)).unwrap();
                     renamed.borrow_mut().push((path(old), path(new), text));
                 };
-                let hooks = Hooks { renamed: &watch, ..hooks(&stop) };
+                // 控えの名前でも、メモが始まる。その名前を人が使い直せば、2 つ目になる
+                let begin = |copy: &Path| {
+                    let path = copy.strip_prefix(&device.places.folder).unwrap().to_str().unwrap();
+                    *person_now().begun.entry(key(&path.replace('\\', "/"))).or_default() += 1;
+                };
+                let hooks = Hooks { renamed: &watch, copied: &begin, ..hooks(&stop) };
                 sync(&device.places, &remote, &mut refused, "競合", "daily", answer, now, &hooks)
             };
             if seed >= GAPS && odds > 0 {
