@@ -71,7 +71,7 @@ struct Person {
     made: BTreeSet<String>,
     /// 同期がまとめた数。
     merged: usize,
-    /// 1 つのファイルに 2 回までなら入ってよい目印。元の中身を推し量ってまとめ、直した行の前の形も入ったものと、
+    /// 1 つのファイルに 2 回までなら入ってよい目印。元の中身を推し量ってまとめ、直した行の前の形も入ったもの（`marks_rewritten`）と、
     /// 人が前の文章に戻したもの。2 台が別々の場所に戻せば、どちらも足した行として残る。
     may_be_twice: BTreeSet<String>,
     steps: Vec<String>,
@@ -638,6 +638,15 @@ fn marks_twice(text: &str) -> impl Iterator<Item = &str> {
     marks(text).filter(move |mark| !seen.insert(*mark))
 }
 
+/// 文章の中に 2 回以上あり、行がどれも違う目印。直した行の、前の形と今の形。
+/// 同じ行が 2 回あれば、前に同期した文章が、もう一度入っている。
+fn marks_rewritten(text: &str) -> impl Iterator<Item = &str> {
+    marks_twice(text).filter(move |mark| {
+        let mut seen = BTreeSet::new();
+        text.lines().filter(|line| line.contains(mark)).all(|line| seen.insert(line))
+    })
+}
+
 /// 要求が届かなかったり、答えだけがなくなったり、途中でフォルダが変わったり、アプリが終わったりする。
 /// 届かなかった要求が、後で届くこともある。
 struct Chaos {
@@ -797,7 +806,7 @@ fn agree(seed: u64) -> usize {
                     "別々に始まったメモをまとめた {path} {ours:?} {theirs:?} → {text:?}"
                 );
                 if is_guessed {
-                    person.may_be_twice.extend(marks_twice(&text).map(str::to_owned));
+                    person.may_be_twice.extend(marks_rewritten(&text).map(str::to_owned));
                 }
                 let joined = [(ours, text.clone()), (theirs, text)];
                 person.grown.extend(joined.clone());
@@ -1215,6 +1224,13 @@ fn one_place_cleared_on_two_devices_is_no_excuse() {
         person.may_be_lost("<1>")
     };
     assert_eq!((lost("a.md"), lost("b.md")), (false, true));
+}
+
+#[test]
+fn a_repeated_line_is_no_excuse() {
+    let excused = |text: &'static str| marks_rewritten(text).collect::<Vec<_>>();
+    assert_eq!(excused("# d\n\n<1>\n<2>\n<1><3>"), ["<1>"]);
+    assert_eq!(excused("# d\n\n<1><3>\n<2>\n<1><3>"), [""; 0]);
 }
 
 /// 同期がまとめた数の合計を返す。
