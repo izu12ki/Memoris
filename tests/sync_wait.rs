@@ -31,6 +31,7 @@ fn saving_does_not_wait_for_sync() {
             renamed: &|_, _| {},
             copied: &|_| {},
             written: &|_| {},
+            is_saved: &|_| false,
         };
         let remote = Remote::new(server.clone());
         let report = sync(&places, &remote, &mut Refused::default(), "競合", "daily", None, now, &hooks);

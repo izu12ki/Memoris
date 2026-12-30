@@ -2,6 +2,7 @@
 //! 迷うところは、まとめずに None にする。そのときは控えが残るので、文章は消えない。
 use super::document::{decode, encode};
 use super::names::heading;
+use crate::sync::MAX_NOTE_BYTES;
 use rune_unicode::floor_grapheme_boundary;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -9,15 +10,59 @@ use std::ops::Range;
 /// 足した行と消した行が、合わせてこれより多ければ比べない。時間は、この 2 乗で増える。
 const MAX_EDITS: usize = 1000;
 
+/// 2 つに分かれる前の中身。
+pub(crate) enum Base<'a> {
+    Known(&'a [u8]),
+    /// 作ったときの中身から推し量った、デイリーノートのもの。
+    Guessed(&'a [u8]),
+}
+
+/// ほかのアプリが書いている途中で終わったかもしれないのは、どちらか。どこまで疑うかも違う。
+#[derive(Clone, Copy)]
+pub(crate) enum Doubtful {
+    /// 開いているメモの、外で変わったファイル（`first`）。終わりの行がないだけでも、まとめない（`is_cut`）。
+    First,
+    /// 同期が見つけた、手元のファイル（`second`）。空か、行の途中で切れているときだけ、まとめない（`is_cut_in_line`）。
+    /// 終わりの行がないだけなら、消したとみなす。ふつうの直し方で、片方だけが変わったときにも、そのまま送っている。
+    Second,
+    /// どちらも、Memoris が書き終えたもの。
+    Neither,
+}
+
+/// 1 つのメモを別々に書き換えた 2 つを、まとめてよければまとめる。控えに回すなら None。
+/// `is_daily` なら、名前を使い直さないので、中身がほとんど入れ替わっていても、同じメモとみなす。
+pub(crate) fn merge_note(
+    base: Base,
+    first: &[u8],
+    second: &[u8],
+    is_daily: bool,
+    doubtful: Doubtful,
+) -> Option<Vec<u8>> {
+    let (Base::Known(text) | Base::Guessed(text)) = base;
+    let is_unfinished = match doubtful {
+        Doubtful::First => is_cut(text, first),
+        Doubtful::Second => is_cut_in_line(text, second),
+        Doubtful::Neither => false,
+    };
+    if is_unfinished || !is_daily && !(is_same_note(text, first) && is_same_note(text, second)) {
+        return None;
+    }
+    let merged = match base {
+        Base::Known(_) => merge(text, first, second),
+        Base::Guessed(_) => merge_guessed(text, first, second),
+    };
+    merged.filter(|text| text.len() as u64 <= MAX_NOTE_BYTES)
+}
+
 /// `base` を別々に書き換えた 2 つを、行ごとにまとめる。まとめられなければ None。
 /// `first` は先に届いていたほう。同じ場所に足した行は上に置き、改行コードと BOM もこちらに合わせる。
-pub(crate) fn merge(base: &[u8], first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
+fn merge(base: &[u8], first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
     combine(base, first, second, false)
 }
 
 /// `base` が、推し量った元の中身のとき。両方が同じ行を足していれば、前に同期した文章が
 /// 両方に入っているとみて、None にする。まとめると、同じ文章が 2 回入る。
-pub(crate) fn merge_guessed(base: &[u8], first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
+fn merge_guessed(base: &[u8], first: &[u8], second: &[u8]) -> Option<Vec<u8>> {
     combine(base, first, second, true)
 }
 
@@ -25,7 +70,7 @@ pub(crate) fn merge_guessed(base: &[u8], first: &[u8], second: &[u8]) -> Option<
 /// 題名と空行を除いた元の行の、半分以上が残っていれば同じとみなす。題名は、別のメモでも `# 無題 1` のように
 /// 同じになるので数えない。数える行がなければ false。新しい `無題 1` は、題名だけのうちに同期され、
 /// その後で名前を使い直されることが多い。迷えば false で、控えが残る。
-pub(crate) fn is_same_note(base: &[u8], other: &[u8]) -> bool {
+fn is_same_note(base: &[u8], other: &[u8]) -> bool {
     let (Some((base, ..)), Some((other, ..))) = (decode(base), decode(other)) else { return false };
     let title = heading(&base).map(|found| base[..found.line.start].matches('\n').count());
     let (base, other) = (lines(&base).0, lines(&other).0);
@@ -38,7 +83,7 @@ pub(crate) fn is_same_note(base: &[u8], other: &[u8]) -> bool {
 
 /// `other` は、`base` のメモをほかのアプリが書いている途中で、終わりがまだないものかもしれないか。
 /// まとめると、まだ書かれていない行を、消したことにしてしまう。迷えば true で、控えが残る。
-pub(crate) fn is_cut(base: &[u8], other: &[u8]) -> bool {
+fn is_cut(base: &[u8], other: &[u8]) -> bool {
     // CRLF の間で切れていると、改行コードの違いで、すべての行が違って見える。
     let other = other.strip_suffix(b"\r").unwrap_or(other);
     let (Some((base, ..)), Some((other, ..))) = (decode(base), decode(other)) else { return false };
@@ -61,6 +106,29 @@ pub(crate) fn is_cut(base: &[u8], other: &[u8]) -> bool {
     // 行の途中で切れている。空行はどの行の始まりでもあるので、同じ順番の行とだけ比べる。
     let replaced = if last.is_empty() { gone.get(new.len() - 1..).unwrap_or_default() } else { gone };
     replaced.iter().any(|line| line.len() > last.len() && line.starts_with(last))
+}
+
+/// `other` は空か、`base` の行の途中で切れているか。終わりの行がまるごとないだけなら false。迷えば true で、控えが残る。
+fn is_cut_in_line(base: &[u8], other: &[u8]) -> bool {
+    let (Some((base, crlf, _)), Some((text, ..))) = (decode(base), decode(other)) else { return false };
+    if text.trim().is_empty() || crlf && other.ends_with(b"\r") {
+        return true;
+    }
+    let ((base, _), (other, other_end)) = (lines(&base), lines(&text));
+    let Some(changes) = diff(&base, &other) else { return false };
+    let Some(change) = changes.last().filter(|_| !other_end) else { return false };
+    let begins = |line: &str, last: &str| line.len() > last.len() && line.starts_with(last);
+    match base[change.old.end..].split_last() {
+        // 残ったように見える終わりの行は、消えた範囲の行の、始まりだけかもしれない
+        Some((last, above)) => change.old.clone().any(|at| {
+            let end = at + above.len();
+            base[at..end] == *above && begins(base[end], last)
+        }),
+        None => {
+            let (gone, new) = (&base[change.old.clone()], &other[change.new.clone()]);
+            new.last().is_some_and(|last| gone.iter().any(|line| begins(line, last)))
+        }
+    }
 }
 
 /// `old` の位置 `at`（バイト）が、`new` のどこに当たるか。行が残っていれば、その行の同じ列。
@@ -314,6 +382,34 @@ mod tests {
         ] {
             assert_eq!(merged(base, first, second).as_deref(), expected, "{base} / {first} / {second}");
         }
+    }
+
+    /// 改行を `|` で書く。同期は、行の途中で切れたものだけを疑う。
+    #[test]
+    fn only_a_text_cut_in_a_line_is_doubted_by_sync() {
+        let is_cut = |base: &str, other: &str| {
+            let bytes = |text: &str| text.replace('|', "\n").into_bytes();
+            is_cut_in_line(&bytes(base), &bytes(other))
+        };
+        for (base, other, expected) in [
+            ("one|two|three|", "", true),
+            ("one|two|three|", "|  |", true),
+            ("one|two|three|", "one|two|thr", true),
+            ("one|two|three|", "one|t", true),
+            ("one|two|three|", "ONE|two|thr", true), // 上も直している
+            ("one|two|three", "one|two|thr", true),
+            ("a|ab|x|a", "a|a", true), // 終わりの行と同じに見えても、2 行目の途中
+            ("one|two|three|", "one|two", false), // 改行だけがない
+            ("one|two|three|", "one|two|", false),
+            ("one|two|three|", "one|two|thr|", false), // 改行まで書いてあれば、直したもの
+            ("one|two|three|", "one|two|three|fo", false), // 足した行の途中かは、分からない
+            ("one|two|three|", "one|two|3", false),
+        ] {
+            assert_eq!(is_cut(base, other), expected, "{base} / {other}");
+        }
+        // CRLF の間
+        assert!(is_cut_in_line(b"one\r\ntwo\r\n", b"one\r"));
+        assert!(!is_cut_in_line(b"one\r\ntwo\r\n", b"one\r\n"));
     }
 
     #[test]

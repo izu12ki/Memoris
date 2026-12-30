@@ -838,7 +838,9 @@ impl State {
         let (syncing, bases) = (&mut self.syncing, Bases::new(self.config_dir.join(BASES)));
         let folder = self.config.folder.as_deref().filter(|_| self.config.sync_url.is_some());
         let path = doc.path.clone();
+        let mut has_replaced = false;
         let mut keep_base = |body: &[u8]| {
+            has_replaced = true;
             let is_synced = || folder.is_some_and(|folder| is_synced_note(folder, &path, body.len() as u64));
             // 取っておけなくても、保存は続ける。覚えないので、次の保存でまた試す
             if syncing.wants_base(&path) && is_synced() && bases.keep(body).is_ok() {
@@ -847,6 +849,15 @@ impl State {
         };
         let saved = doc.save_while(&writing, now(), &options, &mut keep_base);
         let has_file = doc.has_file();
+        // 外の変更に手元の変更がすべて入っていたら、読んだだけで、書いていない
+        let has_written = match &saved {
+            Ok(SaveOutcome::Saved) => true,
+            Ok(SaveOutcome::Merged) => has_replaced,
+            _ => false,
+        };
+        if let Some(body) = doc.on_disk().filter(|_| has_written && folder.is_some()) {
+            self.syncing.has_written(body);
+        }
         drop(writing);
         if has_file {
             self.note_has_file();

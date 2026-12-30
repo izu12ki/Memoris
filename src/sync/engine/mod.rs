@@ -151,6 +151,8 @@ pub struct Hooks<'a> {
     pub copied: &'a dyn Fn(&Path),
     /// ほかの端末の内容を書いた。まとまりごとに呼ぶ。この後に送るものが多いと、終わるまで長くかかる。
     pub written: &'a dyn Fn(&[PathBuf]),
+    /// 画面が最後に保存した中身か。同じなら、変わったばかりでも、書き終わっている。
+    pub is_saved: &'a dyn Fn(&[u8]) -> bool,
 }
 
 /// 1 回の同期を行う。画面とは別のスレッドで呼ぶ。`refused` は、次の回にも渡す。

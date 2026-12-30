@@ -613,6 +613,7 @@ fn a_daily_note_that_was_only_opened_is_not_a_change() {
         let server = FakeServer::default();
         let a = Device::with(&[(PATH, "# 2026-12-28 予定\n\n")]);
         let b = Device::with(&[(PATH, text)]);
+        b.settle(PATH);
         a.sync_all(&server);
         let report = b.sync_all(&server);
         assert_eq!(report.conflicts.len(), copies, "{text:?}");

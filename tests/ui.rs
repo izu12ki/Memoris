@@ -543,6 +543,7 @@ fn a_heading_typed_after_removing_the_old_one_renames() {
                 ui.rt.state.edit.set_caret(end);
                 ui.typed("!");
                 fs::write(ui.notes().join("Foo.md"), "outside").unwrap();
+                set_age(&ui.notes().join("Foo.md"), true);
                 ui.command('s');
                 assert!(matches!(ui.rt.state.notice, Some(Notice::Conflict(_))));
             },
@@ -878,6 +879,7 @@ fn a_title_changed_elsewhere_does_not_rename() {
     let mut ui = Ui::named("題.md", "# 題\n卵");
     ui.typed("と牛乳");
     fs::write(ui.notes().join("題.md"), "# 外の題\n卵").unwrap();
+    set_age(&ui.notes().join("題.md"), true);
     ui.rt.window_focus(false);
     assert!(matches!(ui.rt.state.notice, Some(Notice::Conflict(_))));
     ui.rt.window_focus(false);
@@ -945,6 +947,7 @@ fn a_conflict_with_the_saved_title_still_renames() {
         ui.rt.state.edit.insert("と牛乳");
         ui.rt.state.edit.set_caret(caret);
         fs::write(ui.notes().join("題.md"), "# 買い物\n外").unwrap();
+        set_age(&ui.notes().join("題.md"), true);
         if !leaves_first {
             ui.command('s');
             assert!(matches!(ui.rt.state.notice, Some(Notice::Conflict(_))));
@@ -1710,7 +1713,7 @@ fn outside_edit_reloads_a_clean_note() {
 fn outside_edit_with_local_changes_keeps_both() {
     let mut ui = Ui::with("元");
     ui.typed("+手元");
-    fs::write(ui.note(), "外").unwrap();
+    ui.outside("外");
     ui.rt.state.check_disk();
     assert_eq!((ui.text(), ui.on_disk().as_str()), ("外", "外"));
     let Some(Notice::Conflict(copy)) = &ui.rt.state.notice else { panic!("{:?}", ui.rt.state.notice) };
@@ -1723,7 +1726,7 @@ fn outside_edit_during_composition_waits() {
     let mut ui = Ui::with("元");
     ui.typed("+");
     ui.composing("へん");
-    fs::write(ui.note(), "外").unwrap();
+    ui.outside("外");
     ui.rt.state.check_disk();
     ui.wait(1.0);
     assert!(ui.rt.state.edit.is_composing(), "変換を壊さない");
@@ -5416,6 +5419,8 @@ fn typing_while_the_name_changes_loses_nothing() {
                 ui.rt.state.save_now();
             }
             ui.sync_now();
+            // 届いてから、しばらくたった
+            set_age(&ui.notes().join("買い物.md"), true);
             ui.wait(4.0);
             ui.finish_round();
             ui.sync_now();
