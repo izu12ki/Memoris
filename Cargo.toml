@@ -38,7 +38,9 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded
 rune = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0", features = ["native-file-dialog"] }
 
 # Android の時間帯の一覧は、1 つのファイルにまとまっている。
+# `jni` は、OS の通信を使うため。
 [target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22"
 jiff = { version = "1.1", default-features = false, features = ["tzdb-concatenated"] }
 
 [dev-dependencies]

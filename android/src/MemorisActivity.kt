@@ -1,6 +1,7 @@
 package io.github.izu12ki.memoris
 
 import android.content.Context
+import android.os.Bundle
 import android.view.inputmethod.InputMethodManager
 import dev.rune.RuneActivity
 
@@ -14,6 +15,13 @@ class MemorisActivity : RuneActivity() {
 
     /** 離れたときに、入力欄にカーソルがあったか。 */
     private var wasWriting = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // 画面ができるとすぐに同期が始まることがあるので、その前に通信を使えるようにする。
+        System.loadLibrary("memoris")
+        Http.prepare()
+        super.onCreate(savedInstanceState)
+    }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)

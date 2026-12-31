@@ -19,22 +19,27 @@ const MAX_BYTES: usize = 32_000_000;
 pub const MIN_CURL: (u32, u32) = (7, 75);
 
 /// 答えの大きさの上限。いちばん大きい画像（25,000,000 バイト）より少し大きい。
-const MAX_ANSWER: u32 = 26_000_000;
+pub(super) const MAX_ANSWER: u32 = 26_000_000;
+
+/// つながるまで待つ秒数。
+pub(super) const CONNECT: u32 = 15;
+/// 1 秒にこのバイト数に満たなければ、進んでいないとみなす。
+pub(super) const SLOWEST: u32 = 1000;
 
 /// あきらめるまでの秒数。
 #[derive(Clone, Copy)]
-struct Limits {
+pub(super) struct Limits {
     /// 中身を運ばない要求の、全体。
-    short: u32,
+    pub short: u32,
     /// ファイルの中身を運ぶ要求の、全体。
-    file: u32,
+    pub file: u32,
     /// ファイルの中身が、ほとんど進まないまま待つ長さ。
-    stall: u32,
+    pub stall: u32,
     /// 版を調べる時間。
-    version: u32,
+    pub version: u32,
 }
 
-const LIMITS: Limits = Limits { short: 120, file: 1800, stall: 60, version: 5 };
+pub(super) const LIMITS: Limits = Limits { short: 120, file: 1800, stall: 60, version: 5 };
 
 /// 1 つの要求が、いちばん長くかかる時間。アプリが終わっても、curl はここまで動いていることがある。
 pub const LONGEST: Duration = Duration::from_secs(LIMITS.file as u64);
@@ -48,7 +53,11 @@ struct Running {
     is_cancelled: bool,
     /// 動いている curl。
     child: Option<Child>,
+    /// 答えを待っている、curl を使わない通信を起こす。
+    wake: Option<Wake>,
 }
+
+type Wake = Box<dyn Fn() + Send>;
 
 impl Cancel {
     /// 動いている curl を終わらせる。この後の要求は、すぐに `Offline` になる。
@@ -59,6 +68,15 @@ impl Cancel {
             // もう終わっていれば、することはない
             let _ = child.kill();
         }
+        if let Some(wake) = running.wake.take() {
+            wake();
+        }
+    }
+
+    /// やめたときに `wake` を呼ぶ。もうやめていれば、呼ばない。
+    #[cfg(any(test, target_os = "android"))]
+    pub(super) fn on_cancel(&self, wake: Option<Wake>) {
+        self.lock().wake = wake;
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -129,7 +147,7 @@ impl Curl {
         };
         let section = |(i, request): (usize, &Request)| {
             let mut lines = format!("url = {}\n{place}", quoted(&format!("{}{}", self.url, request.target)));
-            lines += &format!("globoff\nconnect-timeout = 15\nmax-filesize = {MAX_ANSWER}\n");
+            lines += &format!("globoff\nconnect-timeout = {CONNECT}\nmax-filesize = {MAX_ANSWER}\n");
             lines += &self.patience(request);
             lines += &header("Authorization", &format!("Bearer {}", self.key));
             // 100-continue を待たずに、すぐ送る
@@ -152,13 +170,8 @@ impl Curl {
     /// ファイルの中身は、遅くても進んでいる間は待つ。
     fn patience(&self, request: &Request) -> String {
         let Limits { short, file, stall, .. } = self.limits;
-        let has_contents = match request.method {
-            Method::Get => request.target.starts_with("/v1/files/"),
-            Method::Put => true,
-            Method::Delete => false,
-        };
-        if has_contents {
-            format!("max-time = {file}\nspeed-limit = 1000\nspeed-time = {stall}\n")
+        if has_contents(request) {
+            format!("max-time = {file}\nspeed-limit = {SLOWEST}\nspeed-time = {stall}\n")
         } else {
             format!("max-time = {short}\n")
         }
@@ -332,6 +345,15 @@ impl Drop for Folder {
     }
 }
 
+/// ファイルの中身を運ぶか。
+pub(super) fn has_contents(request: &Request) -> bool {
+    match request.method {
+        Method::Get => request.target.starts_with("/v1/files/"),
+        Method::Put => true,
+        Method::Delete => false,
+    }
+}
+
 /// 一緒に送る分に分ける。大きい 1 件は、それだけで送る。
 fn batches(requests: &[Request]) -> Vec<&[Request]> {
     let (mut all, mut start, mut bytes) = (Vec::new(), 0, 0);
@@ -409,94 +431,12 @@ fn headers(head: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::super::fake::PAGE_ROWS;
+    use super::super::test_server::{bodies, get, put, raw, reply, serve, trickle};
     use super::super::{Remote, Stopped};
     use super::*;
-    use std::io::{BufRead as _, BufReader};
-    use std::net::{TcpListener, TcpStream};
-    use std::sync::{Arc, Mutex};
+    use std::net::TcpListener;
 
     const KEY: &str = "test-key-0123456789abcdef0123456789";
-
-    /// 届いた要求。
-    #[derive(Clone)]
-    struct Seen {
-        line: String,
-        headers: Vec<String>,
-        body: Vec<u8>,
-    }
-
-    impl Seen {
-        fn header(&self, name: &str) -> Option<&str> {
-            self.headers.iter().find_map(|h| {
-                let (n, value) = h.split_once(':')?;
-                n.eq_ignore_ascii_case(name).then(|| value.trim())
-            })
-        }
-    }
-
-    /// 手元のサーバー。`answer` が空なら答えずに、`Connection: close` があれば答えてから切る。
-    fn serve(answer: impl Fn(&Seen) -> Vec<u8> + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<Seen>>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let (seen, answer) = (Arc::new(Mutex::new(Vec::new())), Arc::new(answer));
-        let all = seen.clone();
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let (seen, answer) = (seen.clone(), answer.clone());
-                thread::spawn(move || talk(stream.unwrap(), &seen, &*answer));
-            }
-        });
-        (url, all)
-    }
-
-    fn talk(mut stream: TcpStream, all: &Mutex<Vec<Seen>>, answer: &dyn Fn(&Seen) -> Vec<u8>) {
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        loop {
-            let mut lines = Vec::new();
-            loop {
-                let mut line = String::new();
-                if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                    return;
-                }
-                match line.trim_end_matches(['\r', '\n']) {
-                    "" => break,
-                    line => lines.push(line.to_owned()),
-                }
-            }
-            let mut seen = Seen { line: lines.remove(0), headers: lines, body: Vec::new() };
-            let length = seen.header("Content-Length").map_or(0, |n| n.parse().unwrap());
-            seen.body = vec![0; length];
-            reader.read_exact(&mut seen.body).unwrap();
-            all.lock().unwrap().push(seen.clone());
-            let bytes = answer(&seen);
-            let close = bytes.windows(17).any(|part| part == b"Connection: close");
-            if bytes.is_empty() || stream.write_all(&bytes).is_err() || close {
-                return;
-            }
-        }
-    }
-
-    fn reply(status: &str, body: &[u8]) -> Vec<u8> {
-        let head = format!("HTTP/1.1 {status}\r\nMemoris-Api: 1\r\nContent-Length: {}\r\n\r\n", body.len());
-        [head.as_bytes(), body].concat()
-    }
-
-    fn get(target: &str) -> Request {
-        Request { method: Method::Get, target: target.into(), headers: Vec::new(), body: Vec::new() }
-    }
-
-    fn put(target: &str, body: Vec<u8>) -> Request {
-        Request {
-            method: Method::Put,
-            target: target.into(),
-            headers: vec![("Memoris-Base", "7".into())],
-            body,
-        }
-    }
-
-    fn bodies(answers: Vec<Result<Response, Offline>>) -> Vec<Option<Vec<u8>>> {
-        answers.into_iter().map(|a| a.ok().map(|r| r.body)).collect()
-    }
 
     /// 作業用のフォルダを、テストだけの場所に作らせる。
     fn curl(url: &str, key: &str) -> (Curl, tempfile::TempDir) {
@@ -633,37 +573,6 @@ mod tests {
         for s in &seen {
             assert_eq!(s.header("Memoris-Base"), Some("7"));
             assert_eq!((s.header("Expect"), s.header("Transfer-Encoding")), (None, None));
-        }
-    }
-
-    /// 要求の先頭だけを読み、残りの読み書きを `rest` に任せるサーバー。
-    fn raw(rest: impl Fn(&mut BufReader<TcpStream>) + Send + Sync + 'static) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let rest = Arc::new(rest);
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                let rest = rest.clone();
-                thread::spawn(move || {
-                    let mut reader = BufReader::new(stream.unwrap());
-                    let mut line = String::new();
-                    while reader.read_line(&mut line).unwrap_or(0) > 2 {
-                        line.clear();
-                    }
-                    rest(&mut reader);
-                });
-            }
-        });
-        url
-    }
-
-    /// 16 KB を、3 秒あまりかけて返す。
-    fn trickle(reader: &mut BufReader<TcpStream>) {
-        let stream = reader.get_mut();
-        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16000\r\n\r\n");
-        for _ in 0..8 {
-            thread::sleep(Duration::from_millis(400));
-            let _ = stream.write_all(&[b'x'; 2000]);
         }
     }
 

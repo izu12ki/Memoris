@@ -2,6 +2,8 @@
 //! 約束（/v1）は `cloudflare/src/index.ts` と `store.ts` が決める。
 //! 画面には頼らない。`rune` を使うのは、鍵の保管（`account`）だけ。
 mod account;
+#[cfg(target_os = "android")]
+mod android;
 mod bases;
 mod chosen;
 pub mod curl;
@@ -14,10 +16,16 @@ mod moves;
 pub mod record;
 pub mod remote;
 pub mod scan;
+#[cfg(test)]
+mod test_server;
+#[cfg(any(test, target_os = "android"))]
+mod wire;
 
 pub use account::{
     Account, BadUrl, clean_url, forget_key, load_key, load_or_make_key, new_key, save_key, use_system_store,
 };
+#[cfg(target_os = "android")]
+pub use android::phone_line;
 pub(crate) use bases::Bases;
 pub use chosen::Chosen;
 pub use curl::{Cancel, Curl, MIN_CURL, clean_folders};
@@ -44,6 +52,7 @@ pub enum Method {
     Delete,
 }
 
+#[derive(Clone)]
 pub struct Request {
     pub method: Method,
     /// `/v1/…`。パスは % で書き換えてある。
@@ -199,7 +208,8 @@ mod tests {
         assert!(gone.deleted && gone.hash == hex_lower(&sha256(mark.as_bytes())), "{gone:?}");
         assert!(remote.changes(start).unwrap().rows.contains(&gone));
 
-        let other = put(upload("other.txt", 0, b"text"));
+        // 同じ中身は 2 度数えないので、これも前の実行と変える
+        let other = put(upload("other.txt", 0, format!("{folder}3").as_bytes()));
         assert_eq!(other, Err(Failure::Unexpected(200)), "この版は送らないが、サーバーは受け取る");
         let Changes { rows, unknown, next } = remote.changes(start).unwrap();
         log.push(format!("other kinds: {:?}", unknown.iter().map(|row| &row.path).collect::<Vec<_>>()));
@@ -243,15 +253,26 @@ mod tests {
         assert!(log[1].starts_with("add: Ok(Row { path: \"test/a b#?%'(が.md\", seq: 1,"), "{}", log[1]);
     }
 
-    /// `npx wrangler dev` で動かした Worker に、curl で本当に送る。
+    #[cfg(not(target_os = "android"))]
+    fn real_line(url: &str, key: &str) -> impl Transport + use<> {
+        Curl::new(url, key)
+    }
+
+    #[cfg(target_os = "android")]
+    fn real_line(url: &str, key: &str) -> impl Transport + use<> {
+        android::tests::start_java();
+        phone_line(url, key)
+    }
+
+    /// `npx wrangler dev` で動かした Worker に、アプリと同じ通信で本当に送る。
     #[test]
     #[ignore = "MEMORIS_SYNC_URL と MEMORIS_SYNC_KEY が要る"]
     fn speaks_to_a_real_worker() {
         let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} がない"));
         let (url, key) = (var("MEMORIS_SYNC_URL"), var("MEMORIS_SYNC_KEY"));
         let folder = format!("test-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos());
-        assert_eq!(Remote::new(Curl::new(&url, "wrong")).status(), Err(Failure::Unauthorized));
-        let real = contract(Curl::new(&url, &key), &folder);
+        assert_eq!(Remote::new(real_line(&url, "wrong")).status(), Err(Failure::Unauthorized));
+        let real = contract(real_line(&url, &key), &folder);
         let fake = contract(FakeServer::default(), &folder);
         assert_eq!(real, fake);
     }
