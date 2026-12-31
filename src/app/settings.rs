@@ -72,6 +72,7 @@ impl State {
                 s.dated.close();
                 s.sync_focus(Window::Settings, false);
             });
+        let spec = if self.is_phone { spec.poll(State::settings_tick) } else { spec };
         self.settings = Some(tx.open_shared_window(spec));
     }
 

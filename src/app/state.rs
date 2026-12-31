@@ -96,6 +96,8 @@ pub struct State {
     /// 本文を入れ替えた回数。前の本文での位置を、使わないようにする。
     pub(super) swaps: u64,
     pub(super) clock: f64,
+    /// スマホで、本文と設定のページの時計に足す秒数。
+    lags: [f64; 2],
     /// 入力やキャレットの移動があった。
     stirred: bool,
     /// キャレットの点滅を止める時刻。点滅のたびの描き直しをなくし、待機中の CPU を 0 にする。
@@ -207,6 +209,7 @@ impl State {
             leaves: false,
             swaps: 0,
             clock: 0.0,
+            lags: [0.0; 2],
             stirred: true,
             caret_rests: 0.0,
             revisions: (0, 0),
@@ -651,6 +654,24 @@ impl State {
 
     /// 描く前に毎回呼ばれる。`clock` は起動からの秒数。
     pub fn tick(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let clock = if self.is_phone { self.page_clock(0, clock) } else { clock };
+        self.tick_at(clock, tx)
+    }
+
+    /// スマホで設定を開いている間の `tick`。下に隠れた本文の `tick` は呼ばれない。
+    pub(super) fn settings_tick(&mut self, clock: f64, tx: &mut Tx) -> bool {
+        let clock = self.page_clock(1, clock);
+        self.tick_at(clock, tx)
+    }
+
+    /// ページごとの時計を、戻らない 1 つの時刻にする。ページの時計は、作ったときに 0 から始まり、隠れている間は止まる。
+    fn page_clock(&mut self, page: usize, clock: f64) -> f64 {
+        let lag = &mut self.lags[page];
+        *lag = lag.max(self.clock - clock);
+        clock + *lag
+    }
+
+    fn tick_at(&mut self, clock: f64, tx: &mut Tx) -> bool {
         let (blinked, checked) = (self.caret_blinks(), self.checks_spelling());
         self.clock = clock;
         if std::mem::take(&mut self.stirred) {

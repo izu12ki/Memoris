@@ -1457,6 +1457,75 @@ fn connects_with_a_pasted_code() {
     assert!(!shown.contains("アプリを消したときに"), "{shown}");
 }
 
+impl Phone {
+    /// 設定だけを描く。Android では、設定を開いている間、下のメモは描かれず、`poll` も呼ばれない。
+    fn on_settings<R>(&mut self, f: impl FnOnce(&mut Runtime<State>) -> R) -> R {
+        let mut answer = None;
+        self.rt.with_window("settings", |rt: &mut Runtime<State>| answer = Some(f(rt)));
+        answer.expect("設定が開いていない")
+    }
+
+    /// 設定だけを描いて、`seconds` 秒進める。
+    fn stay_in_settings(&mut self, seconds: f64) {
+        self.on_settings(|rt| {
+            for _ in 0..(seconds / 0.05).ceil() as usize {
+                rt.frame(0.05);
+            }
+        });
+    }
+
+    fn open_settings(&mut self) {
+        self.rt.update(|s, tx| s.open_settings(tx));
+        self.stay_in_settings(0.05);
+    }
+}
+
+/// 設定を開いたままでも、つながり、届き、「今すぐ同期」が効く。
+#[test]
+fn sync_goes_on_while_settings_cover_the_note() {
+    let cloud = Cloud::new();
+    cloud.put("PC.md", "PC で書いた");
+    let mut phone = cloud.start();
+    phone.wait(100.0);
+    phone.open_settings();
+    phone.on_settings(|rt| rt.update(|s, _| s.connect(Account { url: SERVER.into(), key: "a".repeat(64) })));
+    let until = |phone: &mut Phone, what: &str, done: &dyn Fn(&Phone) -> bool| {
+        for _ in 0..1000 {
+            if done(phone) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            phone.stay_in_settings(0.05);
+        }
+        panic!("{what}: {:?}", phone.state().syncing.phase);
+    };
+    let first = phone.folder().join("PC.md");
+    until(&mut phone, "つながらない", &|_| first.exists());
+    until(&mut phone, "終わらない", &|phone| !phone.state().syncing.is_busy());
+    cloud.put("後から.md", "PC で書いた");
+    phone.on_settings(|rt| rt.update(|s, _| s.sync_now()));
+    let second = phone.folder().join("後から.md");
+    until(&mut phone, "今すぐ同期が効かない", &|_| second.exists());
+}
+
+/// 設定のページの時計は 0 から始まる。メモの時計と混ぜても、保存を待たせない。
+#[test]
+fn saving_is_not_put_off_by_opening_or_closing_settings() {
+    let mut phone = Phone::writing("本文", 6);
+    phone.wait(100.0);
+    let file = phone.open_file().to_owned();
+    phone.typed("一");
+    phone.rt.frame(0.0);
+    phone.open_settings();
+    phone.stay_in_settings(5.0);
+    assert!(fs::read_to_string(&file).unwrap().contains('一'), "開いている間に保存しない");
+    phone.stay_in_settings(300.0);
+    phone.rt.request_close_window("settings");
+    phone.typed("二");
+    phone.wait(5.0);
+    assert!(fs::read_to_string(&file).unwrap().contains('二'), "閉じた後に保存しない");
+}
+
 /// スマホにないものを、出さない。
 #[test]
 fn the_sync_page_offers_nothing_a_phone_cannot_do() {
