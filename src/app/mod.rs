@@ -10,6 +10,7 @@ mod naming;
 pub mod phone;
 mod phone_settings;
 mod popup;
+mod qr;
 mod renaming;
 pub mod settings;
 mod settings_sync;

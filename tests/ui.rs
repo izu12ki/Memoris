@@ -6545,6 +6545,42 @@ fn starting_sync_makes_one_key_and_opens_the_deploy_page() {
     assert!(settings_text(&mut ui).contains("これを持つ人は、メモを読み書きできます"));
 }
 
+/// 持つ人はメモを読み書きできるので、頼んだときだけ、見ている間だけ出す。
+#[test]
+fn the_qr_code_is_shown_only_when_asked() {
+    let mut ui = Ui::synced("a", &Cloud::new());
+    open_sync_page(&mut ui);
+    assert!(!has_in_settings(&mut ui, "sync-qr"));
+    tap(&mut ui, "show-qr");
+    assert!(has_in_settings(&mut ui, "sync-qr"));
+    let shown = settings_text(&mut ui);
+    assert!(shown.contains("スマホのカメラ") && shown.contains("「接続コードを貼り付け」"), "{shown}");
+    tap(&mut ui, "show-qr");
+    assert!(!has_in_settings(&mut ui, "sync-qr"), "もう一度押すと消える");
+
+    let leaves: [Leave; 3] = [
+        ("ほかのページ", |ui| {
+            in_settings(ui, &mut |rt| press(rt, "tab-general"));
+            in_settings(ui, &mut |rt| press(rt, "tab-sync"));
+        }),
+        ("閉じる", |ui| {
+            ui.rt.request_close_window("settings");
+            ui.poll();
+            open_sync_page(ui);
+        }),
+        ("つなぎ直す", |ui| {
+            ui.rt.update(|s, _| s.connect(Account { url: URL.into(), key: "b".repeat(64) }));
+            ui.finish_round();
+        }),
+    ];
+    for (name, leave) in leaves {
+        tap(&mut ui, "show-qr");
+        assert!(has_in_settings(&mut ui, "sync-qr"), "{name}");
+        leave(&mut ui);
+        assert!(!has_in_settings(&mut ui, "sync-qr"), "{name}");
+    }
+}
+
 #[test]
 fn the_r2_page_can_be_opened_first() {
     let mut ui = Ui::unconnected("a", &Cloud::new());
