@@ -1,6 +1,6 @@
 //! スマホで、メモを消し、戻す。消したメモは、ほかの端末で消されたものと同じ `removed` に移し、30 日残す。
 use super::settings::framed;
-use super::sidebar::{button, touch};
+use super::sidebar::{FINGER, button, touch};
 use super::state::{Notice, State, now};
 use crate::store;
 use crate::sync::{Removed, bring_back, clean_removed, put_away, removed_notes};
@@ -218,7 +218,12 @@ pub(super) fn view(s: &State, trash: &Trash, dark: bool) -> El {
         .on_press(|s: &mut State| {
             s.close_trash();
         });
-    let restore = reading.map(|_| touch(framed("restore", w.restore, dark), s).on_press(State::restore_read));
+    let restore = reading.map(|_| {
+        touch(framed("restore", w.restore, dark), s)
+            .min_w(FINGER)
+            .justify_center()
+            .on_press(State::restore_read)
+    });
     let top = row().w_full().h(48.0).pl(6.0).pr(16.0).gap(8.0).center_y().child(back).children(restore);
     let page = col().w_full().child(top);
     let scroll = |key: &'static str| {
