@@ -25,7 +25,7 @@ pub use account::{
     Account, BadUrl, clean_url, forget_key, load_key, load_or_make_key, new_key, save_key, use_system_store,
 };
 #[cfg(target_os = "android")]
-pub use android::phone_line;
+pub use android::{phone_line, phone_redirect};
 pub(crate) use bases::Bases;
 pub use chosen::Chosen;
 pub use curl::{Cancel, Curl, MIN_CURL, clean_folders};

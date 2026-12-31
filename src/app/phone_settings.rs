@@ -1,10 +1,9 @@
 //! スマホの設定のページ。項目は PC の設定の窓と同じもので、スマホで効くものだけを出す。
-use super::settings::{Tab, appearance, editing, framed, item, language, page, words};
+use super::settings::{Tab, appearance, editing, framed, item, language, page, updates, words};
 use super::settings_sync;
 use super::sidebar::{FINGER, button, touch, touch_field};
 use super::state::State;
 use super::trash;
-use super::update::VERSION;
 use super::view::{hidden, inside};
 use crate::store::is_new_daily_name;
 use rune::tok::{self, type_};
@@ -86,12 +85,11 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
         Tab::Appearance => appearance(s, dark),
         Tab::Editor => editing(s, dark),
         Tab::Sync => settings_sync::rows(s, dark),
-        Tab::General => vec![
-            item(&format!("{} {VERSION}", w.version), "", row(), dark),
-            language(s, dark),
-            daily_folder(s, dark),
-            deleted_notes(s, dark),
-        ],
+        Tab::General => {
+            let mut rows = updates(s, dark);
+            rows.extend([language(s, dark), daily_folder(s, dark), deleted_notes(s, dark)]);
+            rows
+        }
     };
     let page = page(s, rows, dark).w_full().min_h(0.0).padding(16.0);
     let top = row().w_full().h(48.0).px(6.0).center_y().child(back);

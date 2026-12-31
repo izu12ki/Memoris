@@ -1,7 +1,7 @@
 //! Android に入っている通信。TLS の部品を足さず、`android/src/Http.kt` を通して使う。
 use super::curl::{CONNECT, LIMITS};
 use super::wire::{Line, Wire};
-use super::{Method, Request};
+use super::{Method, Request, Transport as _};
 use jni::errors::Result;
 use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString};
 use jni::refs::Global;
@@ -37,6 +37,15 @@ pub fn phone_line(url: &str, key: &str) -> Wire {
     Wire::new(url, key, || Http::new().map(|http| Arc::new(http) as Arc<dyn Line>))
 }
 
+/// 転送には従わず、「状態 転送先」の形で返す。同期のサーバーではないので、鍵は送らない。
+pub fn phone_redirect(url: &str, target: &str) -> Option<String> {
+    let request =
+        Request { method: Method::Get, target: target.to_owned(), headers: Vec::new(), body: Vec::new() };
+    let answer = phone_line(url, "").with_patience(15).send(&[request]).pop()?.ok()?;
+    let to = answer.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("location"));
+    Some(format!("{} {}", answer.status, to.map_or("", |(_, to)| to)))
+}
+
 struct Http {
     ready: &'static Ready,
     /// `open` で作る、Kotlin の `Http`。
@@ -69,8 +78,8 @@ impl Http {
         let signature = jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V");
         let http =
             env.new_object(&self.ready.http, &signature, &[JValue::from(&url), JValue::from(&method)])?;
-        let authorization = ("Authorization", format!("Bearer {key}"));
-        for (name, value) in std::iter::once(&authorization).chain(&request.headers) {
+        let authorization = (!key.is_empty()).then(|| ("Authorization", format!("Bearer {key}")));
+        for (name, value) in authorization.iter().chain(&request.headers) {
             // 改行などは HTTP のヘッダーに入れられない
             let (name, value) =
                 (env.new_string(name)?, env.new_string(value.replace(char::is_control, " "))?);
@@ -143,9 +152,9 @@ impl Line for Http {
 /// 通信のテスト。`scripts/test-android.sh` が、Java を使えるようにして、端末の中で動かす。
 #[cfg(test)]
 pub(super) mod tests {
+    use super::super::Response;
     use super::super::curl::Cancel;
     use super::super::test_server::{bodies, get, put, raw, reply, serve};
-    use super::super::{Response, Transport as _};
     use super::*;
     use std::ffi::{CStr, CString, c_char, c_void};
     use std::net::TcpListener;
@@ -302,6 +311,21 @@ pub(super) mod tests {
         let answer = line(&url, KEY).send(&[get("/")]).remove(0).ok().unwrap();
         assert_eq!(answer.body, b"ok");
         assert!(answer.headers.contains(&("memoris-usage".into(), "1 2".into())), "{:?}", answer.headers);
+    }
+
+    /// 更新の確認。転送先を読むだけで、鍵も送らない。
+    #[test]
+    fn a_redirect_is_read_without_a_key() {
+        start_java();
+        let (url, seen) = serve(|_| {
+            b"HTTP/1.1 302 Found\r\nlocation: https://example.com/releases/tag/v9.0.0\r\nContent-Length: 0\r\n\r\n".to_vec()
+        });
+        let answer = phone_redirect(&url, "/releases/latest");
+        assert_eq!(answer.as_deref(), Some("302 https://example.com/releases/tag/v9.0.0"));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].line, "GET /releases/latest HTTP/1.1");
+        assert_eq!(seen[0].header("Authorization"), None);
     }
 
     #[test]

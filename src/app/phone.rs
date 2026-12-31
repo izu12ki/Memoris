@@ -64,7 +64,6 @@ impl State {
         // 作れなければ、開くときに知らせる。
         let _ = fs::create_dir_all(&folder);
         s.config.folder = Some(folder);
-        s.config.check_updates = false;
         s.sidebar_open = false;
         s.clean_trash();
         s.open_first(|s| {
