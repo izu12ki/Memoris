@@ -66,6 +66,23 @@ impl Moves {
         self.0.retain(|old, _| !reused.contains(old));
     }
 
+    /// `from` に移したものを、`to` に移したことにする。`from` を使い直した別のメモの行は、変えない。
+    pub(super) fn redirect(file: &Path, from: &str, to: &str) -> io::Result<()> {
+        let _keeping = keeping();
+        let mut moves = Moves::load(file);
+        if moves.redirect_here(from, to) { moves.save(file) } else { Ok(()) }
+    }
+
+    /// 読んだものだけを `redirect` する。変わったら true。
+    pub(super) fn redirect_here(&mut self, from: &str, to: &str) -> bool {
+        let mut has_changed = false;
+        for at in self.0.values_mut().filter(|at| *at == from) {
+            to.clone_into(at);
+            has_changed = true;
+        }
+        has_changed
+    }
+
     fn keep(file: &Path, is_kept: impl Fn(&String) -> bool) -> io::Result<()> {
         let _keeping = keeping();
         let before = Moves::load(file);

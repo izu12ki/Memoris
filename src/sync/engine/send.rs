@@ -196,6 +196,11 @@ impl<T: Transport> Round<'_, T> {
                         continue;
                     }
                 };
+                // 前の名前の文章を、別のメモの文章で上書きしない。調べ直せば、どちらも正しい名前で送れる
+                if file.text.is_none() && self.has_just_moved(&file.key) {
+                    (self.work_left, again) = (true, true);
+                    continue;
+                }
                 if body.len() as u64 > max_bytes(file.local.kind) {
                     self.skipped.insert(path.clone(), Skip::TooLarge);
                     continue;

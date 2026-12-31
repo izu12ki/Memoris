@@ -329,6 +329,11 @@ impl<T: Transport> Round<'_, T> {
                 base: 0,
                 text: None,
             });
+            // 置き換えた後に終わっても、移したメモの文章が控えにあると分かるよう、先に書く
+            if let Err(e) = self.moved_to_copy(&file.key, copy) {
+                self.take_back(&file.key, copy, &seen.body);
+                return Err(e.into());
+            }
         }
         let kept = copy.as_ref().map(|copy| copy.local.file.as_path());
         match self.put_over(local, &seen, new, kept, &file.row.path) {
@@ -342,7 +347,7 @@ impl<T: Transport> Round<'_, T> {
             Err(e) => {
                 // 元のファイルに残っているなら、控えは要らない。残すと、次の回にもう 1 つできる
                 if fs::read(&seen.target).is_ok_and(|now| now == seen.body) {
-                    self.take_back(copy, &seen.body);
+                    self.take_back(&file.key, copy, &seen.body);
                 }
                 Err(e)
             }
@@ -452,14 +457,27 @@ impl<T: Transport> Round<'_, T> {
         Ok(Some(path))
     }
 
+    /// `key` の文章を `copy` に写した。
+    fn moved_to_copy(&mut self, key: &str, copy: &Option<Outgoing>) -> io::Result<()> {
+        let Some(copy) = copy else { return Ok(()) };
+        self.redirect(key, &copy.key)?;
+        // 移した先は、調べたときにあったものだけを信じる
+        self.scan.files.insert(copy.key.clone(), copy.local.clone());
+        Ok(())
+    }
+
     /// 要らなくなった控えを消す。消せないか、もう書き足されていれば、ほかの控えと同じように知らせて、送る。
-    fn take_back(&mut self, copy: &mut Option<Outgoing>, ours: &[u8]) {
-        let _writing = writing_after_others();
+    fn take_back(&mut self, key: &str, copy: &mut Option<Outgoing>, ours: &[u8]) {
+        let writing = writing_after_others();
         let is_removed =
             |file: &Path| fs::read(file).is_ok_and(|now| now == ours) && fs::remove_file(file).is_ok();
-        if copy.as_ref().is_some_and(|copy| is_removed(&copy.local.file)) {
+        let taken = copy.take_if(|copy| is_removed(&copy.local.file));
+        drop(writing);
+        if let Some(taken) = taken {
             self.report.conflicts.pop();
-            *copy = None;
+            self.scan.files.remove(&taken.key);
+            // 戻せなければ、移した先のないものとして、ただの削除になる。文章は、今の名前で送られる
+            let _ = self.redirect(&taken.key, key);
         }
     }
 

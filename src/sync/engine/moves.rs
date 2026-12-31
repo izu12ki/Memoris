@@ -12,6 +12,7 @@ use crate::sync::scan::Listings;
 use crate::sync::{Change, Entry, Kind, Local, Mark, Moves, Row, Transport, moved_text};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io;
 use std::path::PathBuf;
 
 impl<T: Transport> Round<'_, T> {
@@ -43,6 +44,20 @@ impl<T: Transport> Round<'_, T> {
     fn reused(&self) -> BTreeSet<String> {
         let is_synced = |(old, hash): &(&String, &String)| self.known_hash(old) == Some(*hash);
         self.reused.iter().filter(is_synced).map(|(old, _)| old.clone()).collect()
+    }
+
+    /// 調べた後に、この名前のメモの名前が変わったか。今この名前にあるのは、別のメモかもしれない。
+    /// 中身を読んだ後に呼ぶ。画面は、名前を変えたことを書き足してから、空いた名前に別のメモを書くので、見落とさない。
+    pub(super) fn has_just_moved(&self, key: &str) -> bool {
+        self.moves.get(key).is_none() && Moves::load(&self.places.moves).get(key).is_some()
+    }
+
+    /// `from` にあった文章は、`to` にある。`from` へ移したメモの行き先も `to` にする。
+    /// そうしないと、`from` に届いたほかのメモを、移した先とみなし、文章が届く前に前の名前を消す。
+    pub(super) fn redirect(&mut self, from: &str, to: &str) -> io::Result<()> {
+        Moves::redirect(&self.places.moves, from, to)?;
+        self.moves.redirect_here(from, to);
+        Ok(())
     }
 
     /// 使い直した名前の行を捨てる。同じ回の後のほうで切れても、残さない。
