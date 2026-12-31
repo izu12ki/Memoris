@@ -58,6 +58,8 @@ impl State {
                 // 打つ欄は、スマホにだけある。
                 if s.is_phone {
                     s.set_daily(tx);
+                    // Android の Rune は、閉じても「閉じた」と記録しない。持ったままだと、二度と開けない。
+                    s.settings = None;
                 }
                 // 変換したまま閉じても、変換中のままにしない。
                 // Rune は窓を片付けるときにも入力欄を使うので、`fonts` は次に開くまで捨てない
@@ -616,4 +618,25 @@ pub(super) fn with_updates(mut s: State) -> State {
     s.updates.repository = REPOSITORY.trim_end_matches('/').to_owned();
     s.updates.target = install::target();
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Android の Rune は、閉じたページの取っ手に「閉じた」と記録しない。持ったままだと、二度と開けない。
+    #[test]
+    fn a_closed_settings_page_is_forgotten_on_a_phone() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = State::start_phone(dir.path().join("cfg"), dir.path().join("memo"), &[]);
+        let mut rt = crate::app::app(state).headless_runtime((412.0, 915.0), rune::Env::new(false, 2.0));
+        for _ in 0..2 {
+            rt.update(State::open_settings);
+            rt.frame(0.0);
+            assert!(rt.state.settings.is_some());
+            rt.request_close_window(KEY);
+            rt.frame(0.0);
+            assert!(rt.state.settings.is_none());
+        }
+    }
 }
