@@ -149,6 +149,7 @@ pub fn capture(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         // Rune の入力欄は Esc でフォーカスを外し、続きの入力が失われる。
         None if ev.key != Key::Escape || !s.takes_key(ev) => false,
+        None if s.is_phone => s.go_back(),
         None => {
             if s.within.open && !s.find.query.focused {
                 s.end_within();

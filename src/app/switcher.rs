@@ -1,6 +1,7 @@
 //! メモを名前で探して開く一覧。なければ、その名前で作る。
 use super::emoji::fold;
 use super::popup::{Kind, Popup, card};
+use super::sidebar::FINGER;
 use super::state::State;
 use crate::store;
 use rune::tok::{self, type_};
@@ -223,6 +224,10 @@ impl State {
     }
 }
 
+fn row_height(s: &State) -> f32 {
+    if s.is_phone { FINGER } else { ROW }
+}
+
 /// `window` は窓の高さ。
 pub(super) fn view(s: &State, switcher: &Switcher, window: f32, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
@@ -249,13 +254,14 @@ pub(super) fn view(s: &State, switcher: &Switcher, window: f32, dark: bool) -> E
         .max_w(480.0)
         .child(row().w_full().h(46.0).px(PAD + 10.0).center_y().child(field));
     if rows > 0 {
+        let height = row_height(s);
         let list = col().key("switcher-rows").w_full().growth(GrowthSpec::default()).virtual_rows(
             rows,
-            ROW,
+            height,
             |_: &State, n| format!("switcher-{n}").into(),
             move |s: &State, n| note_row(s, n, dark),
         );
-        let height = (rows.min(VISIBLE) as f32 * ROW).min(window - top - 80.0);
+        let height = (rows.min(VISIBLE) as f32 * height).min(window - top - 80.0).max(0.0);
         card =
             card.child(el().w_full().h(1.0).fill(t.separator)).child(col().w_full().padding(PAD).child(
                 col().key(LIST).w_full().h(height).min_h(0.0).scroll(ScrollSpec::default()).child(list),
@@ -266,7 +272,7 @@ pub(super) fn view(s: &State, switcher: &Switcher, window: f32, dark: bool) -> E
 
 fn note_row(s: &State, n: usize, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
-    let line = row().w_full().h(ROW).px(10.0).gap(12.0).center_y();
+    let line = row().w_full().h(row_height(s)).px(10.0).gap(12.0).center_y();
     let Some(Popup { kind: Kind::Switcher(switcher), .. }) = &s.popup else { return line };
     let (title, side) = match switcher.shown.get(n).and_then(|&n| switcher.notes.get(n)) {
         Some(note) => (note.title.as_str(), note.place.as_str()),

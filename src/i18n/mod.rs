@@ -62,6 +62,10 @@ pub struct Words {
     pub shortcuts: &'static str,
     /// キーと動き。README の表と同じ。
     pub shortcut_list: [(&'static str, &'static str); 29],
+    /// スマホで、キーの一覧の代わりに出すもの。
+    pub writing: &'static str,
+    /// 打つ記号と、そのとおりに書くとなるもの。
+    pub writing_list: [(&'static str, &'static str); 7],
     pub menu_file: &'static str,
     pub search: &'static str,
     /// 開いているメモの中の検索。
@@ -447,6 +451,10 @@ mod tests {
                     *keys == want || ([16, 25].contains(&n) && symbol(keys) == symbol(want)),
                     "{lang:?} {keys}"
                 );
+            }
+            for ((mark, _), (want, _)) in w.writing_list.iter().zip(Lang::En.words().writing_list) {
+                // 「太字」の見本だけは訳す。
+                assert!(*mark == want || want == "**bold**" && mark.starts_with("**"), "{lang:?} {mark}");
             }
             assert!(w.config_template.contains(&codes), "{lang:?}");
             assert_eq!(w.many_gone.matches("{n}").count(), 1, "{lang:?}");

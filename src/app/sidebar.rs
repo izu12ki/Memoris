@@ -17,6 +17,10 @@ const SEARCH_KEY: &str = if cfg!(target_os = "macos") { "⇧⌘F" } else { "Ctrl
 
 /// 上端の帯の高さ。
 const BAR: f32 = 36.0;
+/// スマホの、上端の帯の高さ。
+const PHONE_BAR: f32 = 48.0;
+/// 指で押せる高さ。
+pub(super) const FINGER: f32 = 44.0;
 /// サイドバーの幅。
 pub(super) const SIDE: f32 = 210.0;
 const BAR_KEY: &str = "title-bar";
@@ -56,8 +60,16 @@ pub fn button(key: impl Into<String>, label: &str, on: bool, dark: bool) -> El {
         )
 }
 
-/// 右クリックで、ファイルのメニューを出す。
-pub fn with_file_menu(el: El, path: &Path) -> El {
+/// スマホでは、指で押せる高さにする。
+pub(super) fn touch(el: El, s: &State) -> El {
+    if s.is_phone { el.h(FINGER) } else { el }
+}
+
+/// 右クリックで、ファイルのメニューを出す。スマホには、メモのファイルを見せる場所がない。
+pub fn with_file_menu(el: El, path: &Path, s: &State) -> El {
+    if s.is_phone {
+        return el;
+    }
     let path = path.to_owned();
     el.on_secondary_press(move |s: &mut State, press: PointerPress, tx: &mut Tx| {
         let (w, path) = (s.words(), path.clone());
@@ -75,6 +87,20 @@ pub fn with_file_menu(el: El, path: &Path) -> El {
 /// 窓の上端の帯。つかんで窓を動かせる。`toggle` は信号ボタンの右端で、あればその右に開閉のボタンを置く。
 pub fn bar(s: &State, toggle: Option<f32>, dark: bool) -> El {
     let t = tok::theme(dark);
+    let button = row()
+        .key("toggle-sidebar")
+        .role("button")
+        .label(s.words().toggle_sidebar)
+        .center()
+        .radius(6.0)
+        .hover(t.hover)
+        .child(icon(&SIDEBAR, 16.0).color(t.text_secondary))
+        .on_press(State::toggle_sidebar);
+    if s.is_phone {
+        // 絵が、本文の左端にそろう。
+        let bar = row().key(BAR_KEY).w_full().h(PHONE_BAR).center_y().pl(4.0);
+        return if toggle.is_some() { bar.child(button.size(48.0, FINGER)) } else { bar };
+    }
     let bar = row().key(BAR_KEY).w_full().h(BAR).center_y().window_drag().on_secondary_press(
         |s: &mut State, press: PointerPress, tx: &mut Tx| {
             tx.popup_menu(PopupMenu::new().item(s.float_item()), press, |s: &mut State, picked, tx| {
@@ -85,25 +111,16 @@ pub fn bar(s: &State, toggle: Option<f32>, dark: bool) -> El {
         },
     );
     let Some(inset) = toggle else { return bar };
-    bar.pl(inset.max(4.0) + 8.0).child(
-        row()
-            .key("toggle-sidebar")
-            .role("button")
-            .label(s.words().toggle_sidebar)
-            .size(28.0, 26.0)
-            .center()
-            .radius(6.0)
-            .hover(t.hover)
-            .child(icon(&SIDEBAR, 16.0).color(t.text_secondary))
-            .on_press(State::toggle_sidebar),
-    )
+    bar.pl(inset.max(4.0) + 8.0).child(button.size(28.0, 26.0))
 }
 
-pub fn sidebar(s: &State, inset: f32, dark: bool) -> El {
+/// `strips` は、上端の帯のすぐ下に出す知らせ。
+pub fn sidebar(s: &State, inset: f32, strips: Vec<El>, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
     let command = |key: &str, label: &str, shortcut: &str, command: Command| {
-        let label = if shortcut.is_empty() { label.to_owned() } else { format!("{label}  {shortcut}") };
-        button(key, &label, false, dark)
+        let label =
+            if shortcut.is_empty() || s.is_phone { label.to_owned() } else { format!("{label}  {shortcut}") };
+        touch(button(key, &label, false, dark), s)
             .w_full()
             .on_press(move |s: &mut State, tx: &mut Tx| command.run(s, tx))
     };
@@ -115,16 +132,16 @@ pub fn sidebar(s: &State, inset: f32, dark: bool) -> El {
             .child(command("new", w.new_note, &format!("{COMMAND}N"), Command::New))
             .child(command("open", w.open, &format!("{COMMAND}O"), Command::GoToNote))
             .child(lists(s, dark))
-            .child(folder_button(s, dark))
+            // スマホでは、メモの場所は決まっている。
+            .children((!s.is_phone).then(|| folder_button(s, dark)))
             .children(update_button(s, dark))
             .child(command("settings", w.settings, "", Command::Settings))
     };
-    col()
-        .key("side")
-        .w(SIDE)
-        .h_full()
+    let side = col().key("side").h_full();
+    (if s.is_phone { side.w_full() } else { side.w(SIDE) })
         .fill(t.card)
         .child(bar(s, Some(inset), dark).key("side-title-bar"))
+        .children(strips)
         .child(body)
 }
 
@@ -169,11 +186,12 @@ fn folder_button(s: &State, dark: bool) -> El {
 
 fn search_box(s: &State, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
+    let hint = if s.is_phone { w.search.to_owned() } else { format!("{}  {SEARCH_KEY}", w.search) };
     let field = text_input(&s.find.query, type_::LABEL)
         .key("search")
         .label(w.search)
         .single_line()
-        .placeholder(format!("{}  {SEARCH_KEY}", w.search), t.text_secondary)
+        .placeholder(hint, t.text_secondary)
         .color(t.text)
         .grow(1.0)
         .min_w(0.0)
@@ -185,7 +203,14 @@ fn search_box(s: &State, dark: bool) -> El {
         .on_input_selection(|s: &mut State, _| s.stirred())
         .on_submit(|s: &mut State, tx: &mut Tx| s.open_first_hit(tx))
         .caret_blink(s.caret_blinks());
-    row().w_full().h(30.0).px(10.0).mb(6.0).center_y().radius(6.0).fill(t.text.alpha(0.06)).child(field)
+    touch(row().h(30.0), s)
+        .w_full()
+        .px(10.0)
+        .mb(6.0)
+        .center_y()
+        .radius(6.0)
+        .fill(t.text.alpha(0.06))
+        .child(field)
 }
 
 /// 検索の結果。同じメモの行は、題名の下にまとめる。
@@ -210,6 +235,7 @@ fn hits(s: &State, dark: bool) -> El {
             .gap(3.0)
             .radius(6.0)
             .hover(t.hover)
+            .min_h(if s.is_phone { FINGER } else { 0.0 })
             .on_press(move |s: &mut State, tx: &mut Tx| s.open_hit(n, tx));
         if last.replace(&hit.path) != Some(&hit.path) {
             item = item.child(text(hit.title.clone()).font(type_::LABEL).color(t.text).truncate());
@@ -217,7 +243,7 @@ fn hits(s: &State, dark: bool) -> El {
         let (line, at) = excerpt(&hit.text, &hit.range);
         let mark = Span::new(at.start, at.end).color(t.text).bold();
         let line = rich(line, vec![mark]).font(type_::LABEL).color(t.text_secondary).truncate();
-        list = list.child(with_file_menu(item.child(line), &hit.path));
+        list = list.child(with_file_menu(item.child(line), &hit.path, s));
     }
     if found.more { list.child(note(w.more_hits)) } else { list }
 }
@@ -256,30 +282,28 @@ fn note_row(s: &State, kind: &str, n: usize, (path, title): &(PathBuf, String), 
     let pinned = kind == "pinned";
     let (open, pin) = (path.clone(), path.clone());
     let mark = icon(if pinned { &PINNED } else { &PIN }, 14.0).color(t.text_secondary);
-    with_file_menu(row(), path)
-        .w_full()
-        .h(30.0)
-        .hover_group()
-        .child(
-            button(format!("{kind}-{n}"), title, current, dark)
-                .w_full()
-                .pr(30.0)
-                .on_press(move |s: &mut State| s.open_path(&open)),
-        )
-        .child(
-            row()
-                .key(format!("pin-{kind}-{n}"))
-                .role("button")
-                .label(format!("{} {title}", if pinned { w.unpin } else { w.pin }))
-                .absolute(158.0, 3.0)
-                .size(24.0, 24.0)
-                .center()
-                .radius(5.0)
-                .hover(t.hover)
-                .group_opacity(if pinned { 1.0 } else { 0.0 }, 1.0)
-                .child(mark)
-                .on_press(move |s: &mut State| s.toggle_pin(&pin)),
-        )
+    let title_button =
+        button(format!("{kind}-{n}"), title, current, dark).on_press(move |s: &mut State| s.open_path(&open));
+    let pin_button = row()
+        .key(format!("pin-{kind}-{n}"))
+        .role("button")
+        .label(format!("{} {title}", if pinned { w.unpin } else { w.pin }))
+        .center()
+        .radius(5.0)
+        .hover(t.hover)
+        .child(mark)
+        .on_press(move |s: &mut State| s.toggle_pin(&pin));
+    if s.is_phone {
+        // マウスを乗せられないので、ピンはいつも見せる。
+        return row()
+            .w_full()
+            .h(FINGER)
+            .child(title_button.h(FINGER).grow(1.0).min_w(0.0))
+            .child(pin_button.size(FINGER, FINGER));
+    }
+    with_file_menu(row(), path, s).w_full().h(30.0).hover_group().child(title_button.w_full().pr(30.0)).child(
+        pin_button.absolute(158.0, 3.0).size(24.0, 24.0).group_opacity(if pinned { 1.0 } else { 0.0 }, 1.0),
+    )
 }
 
 #[cfg(test)]
