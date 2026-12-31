@@ -51,6 +51,8 @@ pub fn app(mut state: State) -> App<State> {
     let handle = app.handle();
     state.set_handle(handle.clone());
     let floating = state.config.float_on_top;
+    // PC では、リンクを受け取らない。
+    let app = if state.is_phone { app.on_open_url(|s, link, tx| s.scanned(link, tx)) } else { app };
     keys::menus(state.lang, floating)
         .into_iter()
         .fold(app, App::menu_item)

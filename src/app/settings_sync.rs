@@ -40,6 +40,8 @@ pub(super) struct SyncPage {
     is_for_folder: bool,
     /// スマホで読み取る QR コードを出している。
     shows_qr: bool,
+    /// リンクで受け取った接続先。つなぐかどうかを尋ねている。
+    offer: Option<Account>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -54,6 +56,8 @@ pub(super) enum Failure {
     NotStarted(Option<KeyProblem>),
     Url(BadUrl),
     NotACode,
+    /// 開いたリンクが、接続コードでない。
+    NotALink,
     NotConnected(NotConnected),
 }
 
@@ -78,6 +82,26 @@ impl SyncPage {
 }
 
 impl State {
+    /// QR コードを読み取ったカメラから、リンクが来た。ほかのアプリやページも同じリンクを開けるので、つなぐ前に尋ねる。
+    pub fn scanned(&mut self, link: &str, tx: &mut Tx) {
+        (self.trash, self.choosing) = (None, None);
+        self.open_sync_page(tx);
+        (self.sync_page.offer, self.sync_page.failure) = (None, None);
+        match Account::from_code(link) {
+            None => self.sync_page.failure = Some(Failure::NotALink),
+            Some(account) if self.syncing.account() == Some(&account) && !self.needs_key() => {}
+            Some(account) => self.sync_page.offer = Some(account),
+        }
+    }
+
+    fn accept_offer(&mut self) {
+        if self.syncing.phase != Phase::Connecting
+            && let Some(account) = self.sync_page.offer.take()
+        {
+            self.connect_by_code(account);
+        }
+    }
+
     fn is_connected(&self) -> bool {
         self.config.sync_url.is_some()
     }
@@ -89,6 +113,7 @@ impl State {
             && self.fonts.is_none();
         if !is_open {
             (self.sync_page.copied, self.sync_page.shows_qr) = (None, false);
+            self.sync_page.offer = None;
         }
         if self.sync_page.is_composing() && !(is_open && self.asks_address()) {
             self.sync_page.finish_typing();
@@ -210,11 +235,34 @@ impl State {
 
 /// ページの中の、線で区切るまとまり。
 pub(super) fn rows(s: &State, dark: bool) -> Vec<El> {
+    if let Some(account) = &s.sync_page.offer {
+        // 下まで送っていても見えるように、問いだけを出す
+        return vec![offer(s, account, dark)];
+    }
     match (s.is_connected(), s.is_phone) {
         (true, _) => connected(s, dark),
         (false, false) => unconnected(s, dark),
         (false, true) => unconnected_phone(s, dark),
     }
+}
+
+/// リンクで受け取った接続先に、つなぐかどうかの問い。
+fn offer(s: &State, account: &Account, dark: bool) -> El {
+    let (t, w) = (tok::theme(dark), &s.words().sync);
+    let connect = touch(framed("offer-connect", w.connect, dark), s)
+        .disabled(s.syncing.phase == Phase::Connecting)
+        .on_press(State::accept_offer);
+    let dismiss = touch(framed("offer-dismiss", w.offer_dismiss, dark), s)
+        .on_press(|s: &mut State| s.sync_page.offer = None);
+    let title = |words: &str| text(words.to_owned()).font(type_::BODY).color(t.text).wrap();
+    let old = s.config.sync_url.as_ref().filter(|old| **old != account.url);
+    block("sync-offer")
+        .role("alert")
+        .child(title(w.offer))
+        .child(title(&account.url))
+        .children(old.map(|old| quiet(&w.offer_replaces.replace("{url}", old), dark)))
+        .child(quiet(w.offer_detail, dark))
+        .child(row().w_full().flex_wrap().gap(8.0).child(connect).child(dismiss))
 }
 
 /// Cloudflare の用意は PC で行い、スマホでは接続コードを貼り付けるだけにする。
@@ -594,6 +642,7 @@ fn failure(s: &State, retry: &str) -> Option<String> {
     let why = match s.sync_page.failure.as_ref()? {
         Failure::NotStarted(_) => return None,
         Failure::NotACode => w.not_a_code,
+        Failure::NotALink => return Some(w.bad_link.replace("{show}", w.show_qr)),
         Failure::Url(BadUrl::NotHttps) => w.not_https,
         Failure::Url(BadUrl::Dashboard) => w.dashboard,
         Failure::Url(BadUrl::NotAUrl) => w.not_a_url,
