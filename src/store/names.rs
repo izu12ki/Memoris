@@ -158,7 +158,7 @@ impl<'a> Listing<'a> {
     }
 
     /// `stem.md` か、それに番号を付けた、空いている名前。
-    fn free_name(&self, stem: &str) -> io::Result<String> {
+    pub(crate) fn free_name(&self, stem: &str) -> io::Result<String> {
         let mut name = fit_name(stem, ".md");
         let mut n = 2;
         while !self.is_free(&name)? {

@@ -1,6 +1,6 @@
 //! 同期で使う、ファイルとフォルダの操作。通信にも記録にも触らない。
-use super::key;
-use crate::store::{fit_name, wait_for_disk};
+use super::{Kind, key};
+use crate::store::{Listing, fit_name, wait_for_disk};
 use jiff::ToSpan as _;
 use jiff::civil::DateTime;
 use std::collections::BTreeMap;
@@ -188,15 +188,77 @@ pub fn is_inside(file: &Path, folder: &Path) -> bool {
     real(file).starts_with(real(folder))
 }
 
+/// `removed` にあるメモ。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Removed {
+    pub file: PathBuf,
+    /// 外す前の、メモのフォルダから見た、`/` で区切ったパス。長すぎて縮めた名前は、縮めたまま。
+    pub path: String,
+    pub at: DateTime,
+}
+
+/// メモを `removed` に移す。`path` は、メモのフォルダから見たもの。`store::writing()` を持って呼ぶ。
+pub(crate) fn put_away(file: &Path, path: &str, removed: &Path, now: DateTime) -> io::Result<Removed> {
+    let to = removed_path(removed, path, now)?;
+    fs::rename(file, &to)?;
+    // もう移してある。停電で前の名前に戻っても、文章はなくならない
+    let _ = [&to, file].into_iter().filter_map(|at| at.parent()).try_for_each(flush);
+    Ok(Removed { file: to, path: path.to_owned(), at: now })
+}
+
+/// `removed` にあるメモを、新しい順に返す。画像と、人が置いたものは入れない。
+pub(crate) fn removed_notes(removed: &Path) -> Vec<Removed> {
+    let mut notes = vec![];
+    let mut folders = vec![(removed.to_owned(), String::new())];
+    while let Some((at, above)) = folders.pop() {
+        for entry in fs::read_dir(&at).into_iter().flatten().flatten() {
+            let (Ok(kind), Ok(name)) = (entry.file_type(), entry.file_name().into_string()) else { continue };
+            if kind.is_dir() {
+                folders.push((entry.path(), join(&above, &name)));
+            } else if kind.is_file()
+                && Kind::of(&name) == Some(Kind::Note)
+                && let Some((before, at)) = before_removed(&name)
+            {
+                notes.push(Removed { file: entry.path(), path: join(&above, &before), at });
+            }
+        }
+    }
+    notes.sort_unstable_by(|a, b| b.at.cmp(&a.at).then_with(|| a.file.cmp(&b.file)));
+    notes
+}
+
+/// 元の場所に戻し、そのパスを返す。同じ名前があれば番号を付ける。`store::writing()` を持って呼ぶ。
+pub(crate) fn bring_back(note: &Removed, folder: &Path) -> io::Result<PathBuf> {
+    let folder = folder.join(parent(&note.path));
+    fs::create_dir_all(&folder)?;
+    let name = file_name(&note.path);
+    let listing = Listing::read(&folder, None)?;
+    let to = if listing.is_free(name)? {
+        folder.join(name)
+    } else {
+        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+        folder.join(listing.free_name(stem)?)
+    };
+    fs::rename(&note.file, &to)?;
+    let _ = [&to, &note.file].into_iter().filter_map(|at| at.parent()).try_for_each(flush);
+    Ok(to)
+}
+
 /// 名前に付けた日時。同期が付けた形の名前でなければ None。ファイルの更新日時は、メモを書いた時刻なので使わない。
 fn removed_at(name: &str) -> Option<DateTime> {
-    let (stem, _) = name.rsplit_once('.')?;
-    let mark = stem.rsplit_once(REMOVED_MARK)?.1.strip_suffix(')')?;
+    before_removed(name).map(|(_, at)| at)
+}
+
+/// 外す前の名前と、外した日時。
+fn before_removed(name: &str) -> Option<(String, DateTime)> {
+    let (stem, extension) = name.rsplit_once('.')?;
+    let (before, mark) = stem.rsplit_once(REMOVED_MARK)?;
+    let mark = mark.strip_suffix(')')?;
     let (time, number) = mark.split_at_checked("2026-12-28 153045".len())?;
     let is_number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
     (number.is_empty() || number.strip_prefix('-').is_some_and(is_number)).then_some(())?;
     let at = DateTime::strptime(REMOVED_TIME, time).ok()?;
-    (at.strftime(REMOVED_TIME).to_string() == time).then_some(at)
+    (at.strftime(REMOVED_TIME).to_string() == time).then(|| (format!("{before}.{extension}"), at))
 }
 
 /// 同期が移してから 30 日を過ぎたファイルを消す。人が置いたものと、リンクの先には触らない。消したら true。
@@ -278,5 +340,56 @@ mod tests {
         // 先にあるファイルには書かない
         assert!(write_durably(&file, b"other").is_err());
         assert_eq!(fs::read(&file).unwrap(), b"text");
+    }
+
+    /// メモのフォルダと、`removed`。
+    fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, removed) = (dir.path().join("memo"), dir.path().join("cfg/removed"));
+        fs::create_dir_all(folder.join("仕事")).unwrap();
+        (dir, folder, removed)
+    }
+
+    #[test]
+    fn a_removed_note_goes_back_to_its_folder() {
+        let (_dir, folder, removed) = folders();
+        let file = folder.join("仕事/会議.md");
+        fs::write(&file, "議題").unwrap();
+        let put = put_away(&file, "仕事/会議.md", &removed, NOW).unwrap();
+        assert!(!file.exists() && put.file.starts_with(&removed));
+        assert_eq!(removed_notes(&removed), [put.clone()]);
+        assert_eq!((put.path.as_str(), put.at), ("仕事/会議.md", NOW));
+        fs::remove_dir(folder.join("仕事")).unwrap();
+        assert_eq!(bring_back(&put, &folder).unwrap(), file);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "議題");
+        assert_eq!(removed_notes(&removed), []);
+    }
+
+    #[test]
+    fn bringing_back_never_writes_over_another_note() {
+        let (_dir, folder, removed) = folders();
+        fs::write(folder.join("a.md"), "前").unwrap();
+        let put = put_away(&folder.join("a.md"), "a.md", &removed, NOW).unwrap();
+        fs::write(folder.join("A.md"), "後").unwrap();
+        let back = bring_back(&put, &folder).unwrap();
+        assert_eq!(back, folder.join("a 2.md"));
+        let read = |path: &Path| fs::read_to_string(path).unwrap();
+        assert_eq!((read(&back).as_str(), read(&folder.join("A.md")).as_str()), ("前", "後"));
+    }
+
+    #[test]
+    fn only_removed_notes_are_listed() {
+        let (_dir, _, removed) = folders();
+        assert_eq!(removed_notes(&removed), []);
+        fs::create_dir_all(removed.join("x")).unwrap();
+        let names = [
+            "a (removed 2026-12-28 153045).png",
+            "b.md",
+            "x/c (removed 2026-12-28 153045-2).md",
+            "d (removed 2026-12-29 000000).md",
+        ];
+        names.iter().for_each(|name| fs::write(removed.join(name), "").unwrap());
+        let paths: Vec<_> = removed_notes(&removed).into_iter().map(|note| note.path).collect();
+        assert_eq!(paths, ["d.md", "x/c.md"]);
     }
 }
