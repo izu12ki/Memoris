@@ -131,6 +131,8 @@ pub struct State {
     /// 開いたことのある設定の窓。
     pub(super) settings: Option<WindowHandle>,
     pub(super) handle: Option<AppHandle<State>>,
+    /// スマホで、アプリを離れた時刻。
+    pub(super) away_since: Option<SystemTime>,
     /// 本体の窓。できたときに入る。
     pub(super) window: Option<WindowHandle>,
 }
@@ -216,6 +218,7 @@ impl State {
             dated: Dated::default(),
             settings: None,
             handle: None,
+            away_since: None,
             window: None,
         }
     }
