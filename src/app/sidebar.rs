@@ -61,9 +61,9 @@ pub fn button(key: impl Into<String>, label: &str, on: bool, dark: bool) -> El {
         )
 }
 
-/// スマホでは、指で押せる高さにする。
+/// スマホでは、指で押せる大きさにする。
 pub(super) fn touch(el: El, s: &State) -> El {
-    if s.is_phone { el.h(FINGER) } else { el }
+    if s.is_phone { el.h(FINGER).min_w(FINGER) } else { el }
 }
 
 /// 枠の高さいっぱいを押しても、1 行の入力欄に入れるようにする。
