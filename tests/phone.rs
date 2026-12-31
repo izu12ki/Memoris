@@ -1530,6 +1530,185 @@ fn saving_is_not_put_off_by_opening_or_closing_settings() {
     assert!(fs::read_to_string(&file).unwrap().contains('二'), "閉じた後に保存しない");
 }
 
+impl Phone {
+    /// カメラで QR コードを読み取った。
+    fn scan(&mut self, link: &str) {
+        self.rt.update(|s, tx| s.scanned(link, tx));
+        self.rt.frame(0.05);
+        self.stay_in_settings(0.3);
+    }
+    /// 設定に出ている文字すべて。
+    fn in_settings(&mut self) -> String {
+        self.on_settings(|rt| {
+            rt.elements()
+                .iter()
+                .filter_map(|e| e.text.clone().map(|t| t.to_string()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+    }
+    fn settings_have(&mut self, key: &str) -> bool {
+        self.on_settings(|rt| rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key)))
+    }
+    fn tap_settings(&mut self, key: &str) {
+        self.on_settings(|rt| {
+            let found = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key));
+            let r = found.unwrap_or_else(|| panic!("{key} がない")).rect;
+            let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+        });
+        self.stay_in_settings(0.3);
+    }
+}
+
+fn code(url: &str) -> String {
+    Account { url: url.into(), key: "a".repeat(64) }.code()
+}
+
+/// ほかのアプリやページも、リンクを開かせられる。押すまで、何も送らない。
+#[test]
+fn a_link_connects_only_after_asking() {
+    let cloud = Cloud::new();
+    cloud.put("PC.md", "PC で書いた");
+    let mut phone = cloud.start();
+    phone.scan(&Cloud::code());
+    let shown = phone.in_settings();
+    for words in ["このサーバーにつなぎますか", SERVER, "自分の PC に出した QR コード"]
+    {
+        assert!(shown.contains(words), "{words}: {shown}");
+    }
+    assert!(!shown.contains(&"a".repeat(64)) && !shown.contains("替わります"), "{shown}");
+    phone.stay_in_settings(5.0);
+    assert_eq!((cloud.rounds(), phone.saved().sync_url), (0, None));
+
+    phone.tap_settings("offer-dismiss");
+    assert!(!phone.settings_have("sync-offer"));
+    assert_eq!((cloud.rounds(), phone.saved().sync_url), (0, None));
+
+    phone.scan(&Cloud::code());
+    phone.tap_settings("offer-connect");
+    let file = phone.folder().join("PC.md");
+    phone.until("届かない", |_| file.exists());
+    phone.settle();
+    assert_eq!(phone.saved().sync_url.as_deref(), Some(SERVER));
+    phone.stay_in_settings(0.3);
+    assert!(!phone.settings_have("sync-offer") && phone.settings_have("sync-now"));
+}
+
+#[test]
+fn a_link_says_when_it_replaces_a_server() {
+    let cloud = Cloud::connected();
+    let mut phone = cloud.start();
+    phone.wait(3.0);
+    phone.settle();
+    phone.scan(&code("https://other.example.workers.dev"));
+    let shown = phone.in_settings();
+    assert!(shown.contains("https://other.example.workers.dev"), "{shown}");
+    assert!(shown.contains(&format!("{SERVER} から替わります")), "{shown}");
+    phone.tap_settings("offer-connect");
+    phone.until("替わらない", |phone| {
+        phone.saved().sync_url.as_deref() == Some("https://other.example.workers.dev")
+    });
+}
+
+/// もうつながっているコードなら、問わずに今の様子を見せる。
+#[test]
+fn a_link_to_the_same_server_asks_nothing() {
+    let cloud = Cloud::connected();
+    let mut phone = cloud.start();
+    phone.wait(3.0);
+    phone.settle();
+    phone.scan(&Cloud::code());
+    assert!(!phone.settings_have("sync-offer") && phone.settings_have("sync-now"));
+
+    // 鍵が替わっていれば、同じサーバーでも問う
+    let new = Account { url: SERVER.into(), key: "b".repeat(64) };
+    phone.scan(&new.code());
+    let shown = phone.in_settings();
+    assert!(phone.settings_have("sync-offer") && !shown.contains("替わります"), "{shown}");
+}
+
+#[test]
+fn a_broken_link_is_explained() {
+    let cloud = Cloud::new();
+    let mut phone = cloud.start();
+    let whole = Cloud::code();
+    let links =
+        [&whole[..whole.len() - 1], "memoris-sync:", "memoris-sync:hello", &code("http://example.com")];
+    for link in links {
+        phone.scan(link);
+        let shown = phone.in_settings();
+        assert!(!phone.settings_have("sync-offer"), "{link}");
+        assert!(
+            shown.contains("接続コードとして読めません") && shown.contains("「スマホをつなぐ」"),
+            "{shown}"
+        );
+    }
+    // 読み直せたら、前の失敗は消える
+    phone.scan(&whole);
+    assert!(!phone.in_settings().contains("接続コードとして読めません"));
+    assert_eq!(cloud.rounds(), 0);
+}
+
+/// 消したメモや、ほかのページを見ていても、問いが見える。閉じたら、問いも消える。
+#[test]
+fn a_link_is_seen_over_other_settings() {
+    let mut phone = Cloud::new().start();
+    phone.open_settings();
+    phone.on_settings(|rt| rt.update(|s, tx| s.open_trash(tx)));
+    phone.stay_in_settings(0.3);
+    phone.scan(&Cloud::code());
+    assert!(phone.settings_have("sync-offer"));
+    phone.rt.request_close_window("settings");
+    phone.wait(0.3);
+    phone.open_settings();
+    phone.stay_in_settings(0.3);
+    assert!(!phone.settings_have("sync-offer"));
+}
+
+/// 変換しているところにリンクが来ても、書いた文は残り、つながる。
+#[test]
+fn a_link_does_not_lose_text_being_converted() {
+    let cloud = Cloud::new();
+    let mut phone = cloud.start();
+    phone.rt.ime(Ime::Preedit("かいぎ".into(), Some((9, 9)), vec![]));
+    phone.rt.frame(0.0);
+    let file = phone.open_file().to_owned();
+    phone.leave(SystemTime::now());
+    phone.come_back(SystemTime::now());
+    phone.scan(&Cloud::code());
+    phone.tap_settings("offer-connect");
+    phone.until("つながらない", |phone| phone.saved().sync_url.is_some());
+    phone.settle();
+    assert!(fs::read_to_string(file).unwrap().contains("かいぎ"));
+    assert!(phone.text().contains("かいぎ"));
+}
+
+#[test]
+fn the_question_about_a_link_fits_a_phone_in_every_language() {
+    let cloud = Cloud::connected();
+    let long = format!("https://{}.example.workers.dev", "memoris-notes".repeat(4));
+    let mut phone = sync_page(&cloud, 360.0);
+    phone.settle();
+    for lang in LANGS {
+        phone.rt.update(|s, tx| s.configure(tx, |c| c.language = Some(lang.to_owned())));
+        for link in [code(&long), "memoris-sync:?".to_owned()] {
+            phone.rt.update(|s, tx| s.scanned(&link, tx));
+            phone.wait(0.3);
+            let shown = phone.shown();
+            assert!(!shown.contains('{'), "{lang} {shown}");
+            for e in phone.rt.elements() {
+                let [x, _, w, h] = e.rect;
+                assert!(x >= 0.0 && x + w <= 360.5, "{lang} {:?} {:?} {:?}", e.key, e.text, e.rect);
+                let is_button = e.role == "button" && e.key.is_some();
+                assert!(!is_button || h >= FINGER && w >= FINGER, "{lang} {:?} {w} {h}", e.key);
+            }
+        }
+    }
+}
+
 /// スマホにないものを、出さない。
 #[test]
 fn the_sync_page_offers_nothing_a_phone_cannot_do() {
@@ -1546,9 +1725,16 @@ fn the_sync_page_offers_nothing_a_phone_cannot_do() {
     for key in ["paste-code", "sync-now", "copy-code", "sync-stop", "sync-reconnect"] {
         assert!(keys.iter().any(|k| k == key), "{key} がない");
     }
-    for key in
-        ["sync-start", "open-r2", "copy-key", "set-up-again", "open-removed", "sync-url", "sync-connect"]
-    {
+    for key in [
+        "sync-start",
+        "open-r2",
+        "copy-key",
+        "set-up-again",
+        "open-removed",
+        "sync-url",
+        "sync-connect",
+        "show-qr",
+    ] {
         assert!(!keys.iter().any(|k| k == key), "{key} がある");
     }
 }
