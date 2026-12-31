@@ -1368,8 +1368,12 @@ impl Cloud {
     }
 
     fn open(&self, dir: TempDir) -> Phone {
+        self.open_wide(dir, 412.0)
+    }
+
+    fn open_wide(&self, dir: TempDir, width: f32) -> Phone {
         let app = app::app(self.state(&dir));
-        let mut rt = app.headless_runtime((412.0, 915.0), Env::new(false, 2.0));
+        let mut rt = app.headless_runtime((width, 915.0), Env::new(false, 2.0));
         rt.verify_memos(rune::memo::MemoVerifyMode::STRICT);
         rt.set_safe_area(BARS);
         rt.frame(0.0);
@@ -1613,6 +1617,45 @@ fn every_sync_button_is_large_enough_in_every_language() {
                 assert!(!is_button || h >= FINGER && w >= FINGER, "{lang} {name} {:?} {w} {h}", e.key);
             }
         }
+    }
+}
+
+/// 答えるまで同期が止まるので、細い画面でも、どの言葉でも押せる。
+#[test]
+fn the_question_about_many_missing_notes_can_be_answered() {
+    for (answer, left) in [("restore-from-server", 20), ("delete-everywhere", 5)] {
+        let cloud = Cloud::connected();
+        for n in 0..20 {
+            cloud.put(&format!("m{n}.md"), &format!("本文 {n}"));
+        }
+        let mut phone = cloud.open_wide(tempfile::tempdir().unwrap(), 360.0);
+        let note = |phone: &Phone, n: usize| phone.folder().join(format!("m{n}.md"));
+        phone.until("届かない", |phone| (0..20).all(|n| note(phone, n).exists()));
+        phone.settle();
+        for n in 0..15 {
+            fs::remove_file(note(&phone, n)).unwrap();
+        }
+        phone.rt.update(|s, _| s.sync_now());
+        phone.until("尋ねない", |phone| phone.has("many-gone"));
+        phone.settle();
+        for lang in LANGS {
+            phone.rt.update(|s, tx| s.configure(tx, |c| c.language = Some(lang.to_owned())));
+            phone.wait(0.1);
+            assert!(phone.shown().contains("15"), "{lang} {}", phone.shown());
+            for key in ["restore-from-server", "delete-everywhere", "many-gone-close"] {
+                let [x, y, w, h] = phone.rect(key);
+                assert!(x >= 0.0 && x + w <= 360.5 && y + h <= 915.0, "{lang} {key} {x} {y} {w} {h}");
+                assert!(w >= FINGER && h >= FINGER, "{lang} {key} {w} {h}");
+            }
+        }
+        phone.tap(answer);
+        let on_server = |cloud: &Cloud| (0..20).filter(|n| cloud.text(&format!("m{n}.md")).is_some()).count();
+        phone.until("答えても続かない", |phone| {
+            let here = (0..20).filter(|&n| note(phone, n).exists()).count();
+            (here, on_server(&cloud)) == (left, left)
+        });
+        phone.settle();
+        assert!(!phone.has("many-gone") && phone.state().syncing.phase == Phase::Ready);
     }
 }
 
