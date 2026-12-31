@@ -34,6 +34,8 @@ pub enum Notice {
     PageNotOpened(String),
     NotUtf8,
     Conflict(PathBuf),
+    /// ファイルに保存できないまま離れたので、手元の内容をこの控えに残した。
+    Kept(PathBuf),
     /// 同期が、手元の内容をこの控えに残した。
     SyncConflict(PathBuf),
     Deleted,
@@ -310,7 +312,12 @@ impl State {
                 // 控えを残した知らせと、離れたメモの名前の知らせは、読んで閉じるまで出しておく。
                 if !matches!(
                     self.notice,
-                    Some(Notice::Conflict(_) | Notice::SyncConflict(_) | Notice::RenameFailed(_))
+                    Some(
+                        Notice::Conflict(_)
+                            | Notice::Kept(_)
+                            | Notice::SyncConflict(_)
+                            | Notice::RenameFailed(_)
+                    )
                 ) {
                     self.notice = None;
                 }
@@ -765,6 +772,8 @@ impl State {
         match Document::open(&path) {
             Ok(mut doc) => {
                 doc.conflict_label = self.words().conflict_label;
+                let time = SystemTime::now();
+                doc.doubt_after(self.doc.as_mut().and_then(|old| old.text_before(time)), time);
                 let shown = self.shown_title();
                 self.replace_text(&doc.text);
                 self.doc = Some(doc);
@@ -851,7 +860,7 @@ impl State {
             }
         };
         let saved = doc.save_while(&writing, now(), &options, &mut keep_base);
-        let has_file = doc.has_file();
+        let (has_file, is_kept) = (doc.has_file(), doc.has_kept());
         // 外の変更に手元の変更がすべて入っていたら、読んだだけで、書いていない
         let has_written = match &saved {
             Ok(SaveOutcome::Saved) => true,
@@ -879,7 +888,8 @@ impl State {
                 if matches!(self.notice, Some(Notice::SaveFailed(_))) {
                     self.notice = None;
                 }
-                true
+                // 控えにあるだけなら、ファイルは前のまま
+                !is_kept
             }
             Ok(saved @ (SaveOutcome::Saved | SaveOutcome::Merged)) => {
                 if saved == SaveOutcome::Merged {
@@ -905,6 +915,13 @@ impl State {
                 let _ = self.recent.touch(&copy);
                 self.remember();
                 self.notice = Some(Notice::Conflict(copy));
+                false
+            }
+            Ok(SaveOutcome::Kept { copy }) => {
+                self.syncing.saved();
+                let _ = self.recent.touch(&copy);
+                self.remember();
+                self.notice = Some(Notice::Kept(copy));
                 false
             }
             Err(e) => {
@@ -1043,6 +1060,37 @@ mod tests {
                 2
             );
         }
+    }
+
+    /// ファイルを読めないか、書けないまま終わっても、打った文字を控えに残す。
+    #[cfg(unix)]
+    #[test]
+    fn the_last_save_keeps_the_text_when_the_file_is_locked() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mut lost = Vec::new();
+        for mode in [0o000, 0o200, 0o444] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut s = State::start(dir.path().join("cfg"), &["ja".to_owned()]);
+            s.config.folder = Some(dir.path().to_owned());
+            let note = dir.path().join("t.md");
+            fs::write(&note, "元\n").unwrap();
+            s.open_path(&note);
+            s.edit.insert("手元");
+            fs::set_permissions(&note, fs::Permissions::from_mode(mode)).unwrap();
+            if fs::read(&note).is_ok() && mode != 0o444 {
+                return; // root
+            }
+            for _ in 0..2 {
+                s.while_leaving(State::flush);
+            }
+            fs::set_permissions(&note, fs::Permissions::from_mode(0o644)).unwrap();
+            let files = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().path());
+            let kept = files.filter(|p| fs::read_to_string(p).is_ok_and(|text| text == "元\n手元"));
+            if kept.count() != 1 {
+                lost.push(format!("{mode:o} {:?}", s.notice));
+            }
+        }
+        assert!(lost.is_empty(), "控えがない: {lost:?}");
     }
 
     #[test]

@@ -1283,7 +1283,10 @@ impl State {
 
     /// 控えを作ったことを知らせる。ほかの知らせは隠さずに、閉じるのを待つ。
     fn show_copies(&mut self) -> bool {
-        if !matches!(self.notice, None | Some(Notice::Conflict(_) | Notice::SyncConflict(_))) {
+        if !matches!(
+            self.notice,
+            None | Some(Notice::Conflict(_) | Notice::Kept(_) | Notice::SyncConflict(_))
+        ) {
             return false;
         }
         let Some(last) = self.syncing.copies.last().cloned() else { return false };

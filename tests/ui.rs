@@ -586,7 +586,7 @@ fn pasted_lines_get_a_title_even_after_saving() {
         }
         if outside {
             body = "外の行\n二行目";
-            fs::write(ui.notes().join("無題 1.md"), body).unwrap();
+            ui.outside(body);
             ui.rt.state.check_disk();
         }
         ui.rt.window_focus(false);
@@ -1694,7 +1694,7 @@ fn modified_click_opens_only_safe_links() {
 #[test]
 fn outside_edit_reloads_a_clean_note() {
     let mut ui = Ui::with("一行目\n二行目\n");
-    fs::write(ui.note(), "外で直した\n").unwrap();
+    ui.outside("外で直した\n");
     ui.rt.state.check_disk();
     assert_eq!(ui.text(), "外で直した\n");
     assert!(ui.rt.state.notice.is_none());
@@ -1905,6 +1905,63 @@ fn a_note_cut_inside_a_character_is_merged_when_it_is_done() {
     ui.outside("一\n二\n三\n外\n");
     ui.wait(0.6);
     assert_eq!((ui.on_disk().as_str(), ui.text()), ("一\n二\n三\n外\n手元", "一\n二\n三\n外\n手元"));
+    assert_eq!((ui.files_there(), &ui.rt.state.notice), (vec!["t.md".into()], &None));
+}
+
+/// 読めないか書けないファイルでも、尋ねずに離れて、打った文字を控えに 1 つ残す。題名を直していても同じ。
+#[cfg(unix)]
+#[test]
+fn a_locked_note_can_be_left() {
+    for mode in [0o000, 0o444] {
+        for (name, leave) in LEAVES {
+            for title in ["題", "買い物"] {
+                let mut ui = Ui::named("題.md", "# 題\n卵\n");
+                let note = ui.notes().join("題.md");
+                set_mode(&note, mode);
+                if mode == 0 && fs::read(&note).is_ok() {
+                    return; // root
+                }
+                if title != "題" {
+                    ui.retitle(title);
+                }
+                let end = ui.text().len();
+                ui.rt.state.edit.set_caret(end);
+                ui.typed("手元");
+                ui.wait(1.0);
+                assert!(
+                    matches!(ui.rt.state.notice, Some(Notice::SaveFailed(_))),
+                    "{:?}",
+                    ui.rt.state.notice
+                );
+                leave(&mut ui);
+                let case = format!("{mode:o} {name} {title}");
+                let Some(Notice::Kept(copy)) = &ui.rt.state.notice else {
+                    panic!("{case} {:?}", ui.rt.state.notice)
+                };
+                assert_eq!(fs::read_to_string(copy).unwrap(), format!("# {title}\n卵\n手元"), "{case}");
+                assert!(ui.rt.state.recent.entries().contains(copy), "{case}");
+                assert_eq!(ui.files_there().len(), 2, "{case} {:?}", ui.files_there());
+                set_mode(&note, 0o644);
+                assert_eq!(ui.read("題.md"), "# 題\n卵\n", "{case}");
+            }
+        }
+    }
+}
+
+/// 読み直したばかりのファイルに書き足しても、ほかのアプリが書き終わるまで置き換えない。
+#[test]
+fn typing_after_a_half_written_reload_waits() {
+    let mut ui = Ui::with("一\n二\n三\n");
+    fs::write(ui.note(), "一\n").unwrap();
+    set_age(&ui.note(), false);
+    ui.rt.state.check_disk();
+    assert_eq!(ui.text(), "一\n");
+    ui.typed("手元");
+    ui.wait(5.0);
+    assert_eq!((ui.on_disk().as_str(), ui.text(), &ui.rt.state.notice), ("一\n", "一\n手元", &None));
+    ui.outside("一\n二\n三\n外\n");
+    ui.wait(1.0);
+    assert_eq!(ui.on_disk(), "一\n二\n三\n外\n手元");
     assert_eq!((ui.files_there(), &ui.rt.state.notice), (vec!["t.md".into()], &None));
 }
 
@@ -5860,7 +5917,8 @@ fn quitting_waits_two_seconds_at_most() {
         ui.typed("b");
         let start = Instant::now();
         ui.rt.request_quit(rune::QuitReason::User);
-        assert!(start.elapsed() < Duration::from_millis(500), "画面を止めない");
+        let blocked = start.elapsed();
+        assert!(blocked < Duration::from_millis(500), "画面を止めない: {blocked:?}");
         wait_for("終了", || {
             ui.rt.frame(0.0);
             ui.rt.quit_cleanup_status() == rune::QuitCleanupStatus::Completed
@@ -6204,11 +6262,13 @@ fn a_field_that_goes_away_while_composing_does_not_stop_sync() {
         ("settings", |ui| ui.rt.update(|s, tx| s.open_settings(tx))),
         ("blur", |ui| ui.focus(false)),
         ("cannot quit", |ui| {
-            // 保存できず、終了してよいか尋ねる
+            // 控えも作れず、終了してよいか尋ねる
             ui.rt.update(|s, _| s.edit.insert("x"));
-            ui.block_saving();
+            let (notes, away) = (ui.notes(), ui.notes().with_file_name("away"));
+            fs::rename(&notes, &away).unwrap();
             ui.rt.request_quit(rune::QuitReason::User);
             ui.rt.frame(0.0);
+            fs::rename(&away, &notes).unwrap();
             assert!(ui.has("quit-question"));
             ui.click("go-back");
         }),

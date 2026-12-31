@@ -171,6 +171,7 @@ impl Notice {
             Notice::PageNotOpened(url) => format!("{} {url}", w.page_not_opened),
             Notice::NotUtf8 => w.not_utf8.to_owned(),
             Notice::Conflict(copy) => with(w.conflict, &name(copy)),
+            Notice::Kept(copy) => with(w.kept, &name(copy)),
             Notice::SyncConflict(copy) => with(w.sync_conflict, &name(copy)),
             Notice::Deleted => w.deleted.to_owned(),
             Notice::FolderMissing(folder) => with(w.folder_missing, &folder.display().to_string()),

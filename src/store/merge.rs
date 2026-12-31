@@ -83,7 +83,7 @@ fn is_same_note(base: &[u8], other: &[u8]) -> bool {
 
 /// `other` は、`base` のメモをほかのアプリが書いている途中で、終わりがまだないものかもしれないか。
 /// まとめると、まだ書かれていない行を、消したことにしてしまう。迷えば true で、控えが残る。
-fn is_cut(base: &[u8], other: &[u8]) -> bool {
+pub(super) fn is_cut(base: &[u8], other: &[u8]) -> bool {
     // CRLF の間で切れていると、改行コードの違いで、すべての行が違って見える。
     let other = other.strip_suffix(b"\r").unwrap_or(other);
     let (Some((base, ..)), Some((other, ..))) = (decode(base), decode(other)) else { return false };

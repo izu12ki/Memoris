@@ -258,8 +258,10 @@ impl State {
 
     /// 名前を変えられなかったと知らせる。競合や保存の失敗のほうが大事なので、その知らせは消さない。
     pub(super) fn tell_rename_failed(&mut self, e: &io::Error) {
-        if !matches!(self.notice, Some(Notice::Conflict(_) | Notice::SyncConflict(_) | Notice::SaveFailed(_)))
-        {
+        if !matches!(
+            self.notice,
+            Some(Notice::Conflict(_) | Notice::Kept(_) | Notice::SyncConflict(_) | Notice::SaveFailed(_))
+        ) {
             self.notice = Some(Notice::RenameFailed(e.to_string()));
         }
     }
