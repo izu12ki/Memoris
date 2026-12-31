@@ -1103,6 +1103,7 @@ fn todays_note_is_gone_until_it_is_brought_back() {
     let (today, text) = (phone.today(), phone.text().to_owned());
     let title = phone.titles().into_iter().find(|title| *title != "ほか").unwrap().to_owned();
     phone.delete(&title);
+    assert_eq!(phone.titles(), ["ほか"]);
     phone.wait(6.0);
     assert!(!today.exists() && phone.open_file() != today && phone.has("side"));
     phone.tap("undo-delete");

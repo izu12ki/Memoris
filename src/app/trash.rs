@@ -77,9 +77,8 @@ impl State {
             self.leave_deleted(&path);
             self.sidebar_open = in_list;
             self.stop_writing();
-        } else {
-            self.prune_list();
         }
+        self.prune_list();
         self.undo = Some(put);
         self.syncing.saved();
     }
