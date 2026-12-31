@@ -1,6 +1,6 @@
 # Memoris
 
-A small, fast Markdown notepad for macOS, Linux and Windows. [日本語](README.ja.md)
+A small, fast Markdown notepad for macOS, Linux, Windows and Android. [日本語](README.ja.md)
 
 **[Download](https://izu12ki.github.io/Memoris/)** | [See what it can do](https://izu12ki.github.io/Memoris/features.html)
 
@@ -13,7 +13,7 @@ A small, fast Markdown notepad for macOS, Linux and Windows. [日本語](README.
 - **Search.** Find text in every note in your folder, and jump to the line.
 - **Pinned notes.** Keep the notes you use most at the top of the sidebar.
 - **Your files stay yours.** Notes are plain `.md` files in a folder you choose, and an Obsidian vault works too. Memoris never writes to a file you only opened, and when another app changed the same note, it keeps the changes from both.
-- **Sync, if you want it.** Use the same notes on several computers through [your own Cloudflare](#sync).
+- **Sync, if you want it.** Use the same notes on your computers and phone through [your own Cloudflare](#sync).
 - **Private.** No Memoris account and no telemetry. If you don't use sync, Memoris never sends your notes, and its only connection is to ask GitHub whether there is a new version. You can turn that off.
 
 ## Status
@@ -25,6 +25,7 @@ Developed and checked on macOS. On Linux, Japanese input was checked in a virtua
 | macOS (Apple silicon) | yes | yes | yes | Google Japanese Input |
 | Linux (x86_64, arm64 container) | yes | yes | no | X11 with fcitx5 and ibus, Wayland with fcitx5 |
 | Windows (x86_64) | yes | yes | no | no |
+| Android 12 or later (arm64) | yes | yes | yes, on Android 17 | Gboard |
 
 On Linux with X11, text being converted appears in the input method's window, not in the note.
 
@@ -86,6 +87,19 @@ Or download the file for your system from the [latest release](https://github.co
 - **macOS:** open the disk image, drag Memoris to Applications and open it from there. Then choose Open. For v0.2.0 and earlier, which Apple has not checked, open the app once, then go to System Settings → Privacy & Security and choose Open Anyway.
 - **Windows:** choose More info → Run anyway.
 
+### Android
+
+From v0.13.0, on Android 12 or later (arm64):
+
+1. On the phone, download `memoris-android-arm64.apk` from the [latest release](https://github.com/izu12ki/Memoris/releases/latest) and open it.
+2. Android asks before it installs an app from outside Google Play. Allow it for the browser or file app you opened the file with.
+
+Memoris opens in today's note, ready to type. To use the same notes as on your computer, [connect the phone](#connect-a-phone).
+
+To update, download the new file and open it in the same way; your notes and settings stay as they are. When there is a new version, Memoris says so in the list of notes and in Settings.
+
+**Removing the app deletes the notes on the phone.** They are kept inside the app, where other apps cannot see them, and Android does not back them up. Unless you sync, there is no other copy.
+
 ## Keys
 
 Most keyboard shortcuts are the same as Obsidian's, except for a few such as ⌘E (emoji), ⌘G (next match), ⌘/ (list of keys) and ⇧⌘T (keep on top).
@@ -146,7 +160,7 @@ You can use the same notes on several computers, through a server in your own Cl
 
 ### Set it up
 
-You need a Cloudflare account and a GitHub or GitLab account. Sync also uses your system's `curl`, version 7.75 or later. If it is missing or too old, Memoris says so, and syncs again by itself once you install or update it.
+You need a Cloudflare account and a GitHub or GitLab account. Sync also uses your system's `curl`, version 7.75 or later. If it is missing or too old, Memoris says so, and syncs again by itself once you install or update it. Android does not need `curl`.
 
 1. Open Settings (⌘,) → **Sync**.
 2. Press **Open R2** and sign up for R2, Cloudflare's file storage, which holds your pictures. It is free up to 10 GB, but Cloudflare asks for a payment method.
@@ -161,6 +175,12 @@ Memoris syncs while it is open: shortly after launch, when you come back to the 
 If two devices changed the same note, Memoris combines the changes line by line. Lines added in the same place are all kept, with the ones that reached Cloudflare first on top. If both changed the same line, less than half of the earlier note is left, the note was empty or had only its title before, or Memoris cannot tell what it said before, as when another app edited it, the version that reached Cloudflare first keeps the name, and the other is saved beside it as `name (conflict date time).md`. Daily notes are combined even if little is left or there was only a title. When you connect a folder for the first time, notes that differ are kept side by side in the same way, except daily notes, which are combined when possible.
 
 If you change a note's title on one computer, its file is renamed on the others too. Update Memoris on all of them together. Version 0.11.1 and older do not follow the new name: they get a new note, and the old one moves to `removed`. Until then, the old one may briefly show the text `Memoris moved this note: …`.
+
+### Connect a phone
+
+Set up sync on your computer first. Then open Settings → Sync there, press **Connect a phone**, and scan the QR code with the phone's camera. Memoris opens on the phone and shows the server's address; press **Connect**. If the camera does not open Memoris, send the connection code to the phone and use **Paste connection code**. All pictures are downloaded too, also over mobile data.
+
+If you changed the folder for daily notes on your computer, enter the same name on the phone in Settings → General.
 
 ### Deleting
 
@@ -206,7 +226,7 @@ The computers that receive a deletion are not asked. They move the file to the `
 
 Notes travel over HTTPS. They are **not encrypted inside your Cloudflare account**. Anyone who has the key or the connection code can read and change them, so treat both like a password.
 
-The key is kept in the system's credential store (Keychain, Credential Manager or Secret Service), never in `config.toml`. If there is no store to use, as on some Linux systems, it is saved in a file named `sync-key` in the settings folder; on macOS and Linux only you can read it.
+The key is kept in the system's credential store (Keychain, Credential Manager, Secret Service or, on Android, one that uses the Android Keystore), never in `config.toml`. If there is no store to use, as on some Linux systems, it is saved in a file named `sync-key` in the settings folder; on macOS and Linux only you can read it.
 
 ## Settings
 
@@ -214,7 +234,7 @@ The key is kept in the system's credential store (Keychain, Credential Manager o
 
 ```toml
 folder = "~/Documents/memo"  # where notes are
-daily = "daily"              # daily notes, inside that folder (only in this file)
+daily = "daily"              # daily notes, inside that folder (on a computer, only in this file)
 language = "en"              # en, ja, zh-Hans, zh-Hant, ko, es, fr, de or pt-BR; follows the system if left out
 check_updates = true         # look for a new version at launch
 appearance = "system"        # "system", "light" or "dark"
@@ -231,7 +251,7 @@ indent_width = 4             # how many spaces wide a tab looks, 1 to 8
 url = "https://memoris-sync.example.workers.dev"
 ```
 
-The update check only asks GitHub whether there is a new version. On macOS, if Memoris is in Applications, choose Update in Settings to install it: Memoris downloads it, checks its signature, saves your note and reopens. Elsewhere the button opens the download page. The check is inactive in builds where `repository` in `Cargo.toml` is empty. It needs `curl`, which macOS and Windows include.
+The update check only asks GitHub whether there is a new version. On macOS, if Memoris is in Applications, choose Update in Settings to install it: Memoris downloads it, checks its signature, saves your note and reopens. Elsewhere, Android included, the button opens the download page. The check is inactive in builds where `repository` in `Cargo.toml` is empty. It needs `curl`, which macOS and Windows include, except on Android.
 
 Spellcheck uses the system's checker on macOS and Windows, and installed Hunspell dictionaries on Linux. Code, URLs and tags are skipped.
 
@@ -261,6 +281,15 @@ cargo build --release --locked &&
   rm -rf /Applications/Memoris.app &&
   mv dist/Memoris.app /Applications/ &&
   open /Applications/Memoris.app
+```
+
+### Build for Android
+
+You need the Android SDK and NDK (from Android Studio's SDK Manager), a JDK, `kotlinc` (`brew install kotlin`) and `rustup target add aarch64-linux-android`. This makes a separate app called Memoris dev, so it does not touch the notes in the released one:
+
+```bash
+scripts/package-android.sh
+adb install -r dist/memoris-android-dev.apk
 ```
 
 ### Add a language
