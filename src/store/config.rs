@@ -99,7 +99,8 @@ pub fn is_new_daily_name(name: &str) -> bool {
         Component::Normal(part) => part.to_str().is_some_and(|part| stem_for(part).as_deref() == Some(part)),
         part => part == Component::CurDir,
     };
-    !name.is_empty() && Path::new(name).components().all(portable)
+    // `\` は、Windows でだけ区切りになる。
+    !name.is_empty() && !name.contains('\\') && Path::new(name).components().all(portable)
 }
 
 impl Config {
@@ -418,7 +419,8 @@ mod tests {
             ("a/.x", true, false),
             ("../x", false, false),
             ("/x", false, false),
-            ("a:b", true, false),
+            // Windows では、ドライブの指定になる。
+            ("a:b", !cfg!(windows), false),
             ("a\\nb", true, false),
         ] {
             assert_eq!(is_daily_name(name), by_hand, "{name:?}");

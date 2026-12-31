@@ -46,6 +46,10 @@ impl Phone {
     fn has(&self, key: &str) -> bool {
         self.rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
     }
+    fn path(&self, key: &str) -> String {
+        let found = self.rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key));
+        found.unwrap_or_else(|| panic!("{key} がない")).path.to_string()
+    }
     fn is_focused(&self, key: &str) -> bool {
         self.rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some(key))
     }
@@ -319,17 +323,54 @@ fn nothing_hides_under_the_system_bars_or_the_keyboard() {
     assert!(phone.span("settings").1 <= 915.0 - BARS[2]);
 }
 
-/// 横に向けてキーボードを出しても、書いている行が見える。
+/// 横に向けてキーボードを出しても、書いている行が見える。知らせが出ていても同じ。
 #[test]
 fn a_low_screen_still_shows_the_line_being_written() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut phone = Phone::sized(dir, (915.0, 412.0));
-    phone.typed(&"長いノート\n".repeat(60));
-    phone.rt.set_keyboard_inset(220.0);
-    phone.wait(1.0);
-    let (page, editor) = (phone.span("page"), phone.span("editor"));
-    assert!(page.1 - page.0 >= 27.0, "{page:?}");
-    assert!(editor.1 <= page.1 + 1.0 && editor.1 - 20.0 >= page.0, "{page:?} {editor:?}");
+    for (size, keyboard) in [((915.0, 412.0), 220.0), ((915.0, 412.0), 280.0), ((800.0, 360.0), 230.0)] {
+        for has_notice in [false, true] {
+            let mut phone = Phone::sized(tempfile::tempdir().unwrap(), size);
+            phone.typed(&"長いノート\n".repeat(60));
+            phone.rt.update(|s, _| {
+                s.notice = has_notice.then(|| Notice::ImageFailed("とても長い理由".repeat(30)))
+            });
+            phone.rt.set_keyboard_inset(keyboard);
+            phone.wait(1.0);
+            let (page, editor) = (phone.span("page"), phone.span("editor"));
+            let at = format!("{size:?} {keyboard} {page:?} {editor:?}");
+            assert!(
+                page.0 >= BARS[0] && page.1 <= size.1 - keyboard + 0.5 && page.1 - page.0 >= 27.0,
+                "{at}"
+            );
+            assert!(editor.1 <= page.1 + 1.0 && editor.1 - 20.0 >= page.0, "{at}");
+            assert_eq!(phone.has("notice"), has_notice, "{at}");
+            assert!(phone.is_focused("editor"), "{at}");
+            phone.typed("続き");
+            assert!(phone.text().ends_with("続き"), "{at}");
+            let path = phone.path("editor");
+            phone.rt.set_keyboard_inset(0.0);
+            phone.wait(0.5);
+            assert_eq!(phone.path("editor"), path, "入力欄が作り直されると、閉じたキーボードがまた出る");
+            assert!(phone.has("toggle-sidebar") && phone.has("status"), "キーボードを閉じたら戻る: {at}");
+        }
+    }
+}
+
+/// 書いている途中で知らせが出ても、入力欄は作り直さない。
+#[test]
+fn a_notice_does_not_disturb_writing() {
+    let mut phone = Phone::start();
+    let path = phone.path("editor");
+    phone.rt.update(|s, _| s.notice = Some(Notice::ImageFailed("x".to_owned())));
+    phone.wait(0.5);
+    assert!(phone.has("notice") && phone.is_focused("editor"));
+    assert_eq!(phone.path("editor"), path);
+}
+
+/// 画面を分けて低くなっただけなら、一覧を開けるようにしておく。
+#[test]
+fn a_low_window_without_the_keyboard_keeps_its_buttons() {
+    let phone = Phone::sized(tempfile::tempdir().unwrap(), (412.0, 220.0));
+    assert!(phone.has("toggle-sidebar") && phone.has("status"));
 }
 
 #[test]
@@ -848,4 +889,14 @@ fn choices_can_be_closed_without_choosing() {
     phone.tap("tab-general");
     assert!(!phone.has("language-en"));
     assert_eq!(phone.state().config.language, None);
+}
+
+/// 知らせは、出てすぐに押しても閉じられる。
+#[test]
+fn a_notice_can_be_closed_right_away() {
+    let mut phone = Phone::start();
+    phone.rt.update(|s, _| s.notice = Some(Notice::ImageFailed("x".to_owned())));
+    phone.rt.frame(0.0);
+    phone.tap("notice-close");
+    assert!(!phone.has("notice"));
 }

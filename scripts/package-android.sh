@@ -1,6 +1,7 @@
 #!/bin/bash
 # Android の APK を作る。使い方: scripts/package-android.sh [出力先]（なければ dist/memoris-android-arm64.apk）
-# 今は手元で試すためのもので、手元だけの debug の鍵で署名する。
+# 今は手元で試すためのもので、Android Studio と同じ ~/.android の debug の鍵で署名する。本物の鍵に替えると
+# 上書きできず、アプリを消すとメモも消えるので、後で配るものとは別のアプリ（.dev）にする。
 # Android SDK（ANDROID_HOME）と NDK、kotlinc、JDK、rustup の aarch64-linux-android が要る。
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -30,8 +31,18 @@ rm -rf "$WORK"
 mkdir -p "$WORK/apk" "$(dirname "$OUT")"
 sed -e "s/android:versionCode=\"0\"/android:versionCode=\"$CODE\"/" \
   -e "s/android:versionName=\"0.0.0\"/android:versionName=\"$VERSION\"/" \
+  -e 's/package="io.github.izu12ki.memoris"/package="io.github.izu12ki.memoris.dev"/' \
+  -e 's/"io.github.izu12ki.memoris.rune.clipboard"/"io.github.izu12ki.memoris.dev.rune.clipboard"/' \
+  -e 's/android:label="Memoris"/android:label="Memoris dev"/' \
   android/AndroidManifest.xml > "$WORK/AndroidManifest.xml"
+KEY=$HOME/.android/debug.keystore
+if [ ! -f "$KEY" ]; then
+  mkdir -p "$(dirname "$KEY")"
+  keytool -genkeypair -keystore "$KEY" -storepass android -keypass android -alias androiddebugkey \
+    -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+fi
 "$TOOLS/bin/rune" android build --release --abi arm64-v8a --strip symbols \
-  --android-manifest "$WORK/AndroidManifest.xml" --res android/res --source android/src -o "$WORK/apk"
+  --android-manifest "$WORK/AndroidManifest.xml" --res android/res --source android/src -o "$WORK/apk" \
+  --keystore "$KEY" --key-alias androiddebugkey --store-pass android --key-pass android
 cp "$WORK"/apk/*.apk "$OUT"
 echo "$OUT ($VERSION, $CODE)"
