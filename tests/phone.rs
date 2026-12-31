@@ -1,11 +1,15 @@
 //! スマホの配置を、窓を出さずに確かめる。
 use memoris::app::phone::{Place, STAYS};
+use memoris::app::sync::{Keys, Outside, Phase};
 use memoris::app::{self, Notice, State};
 use memoris::store::Config;
+use memoris::sync::fake::FakeServer;
+use memoris::sync::{Account, Cancel, Offline, Remote, Request, Response, Stopped, Transport, Upload};
 use rune::{App, AppSpec, BackGestureEvent, Env, Ime, Key, KeyEvent, Mods, Runtime};
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+use std::{fs, io};
 use tempfile::TempDir;
 
 /// ステータスバーと、下の帯の高さ。
@@ -693,7 +697,8 @@ fn settings(width: f32) -> Phone {
     Phone { rt, dir }
 }
 
-const TABS: [&str; 3] = ["tab-general", "tab-appearance", "tab-editor"];
+const LANGS: [&str; 9] = ["en", "ja", "zh-Hans", "zh-Hant", "ko", "es", "fr", "de", "pt-BR"];
+const TABS: [&str; 4] = ["tab-general", "tab-appearance", "tab-editor", "tab-sync"];
 
 impl Phone {
     /// 中心から `dx`、`dy` ずれたところを押す。
@@ -724,12 +729,13 @@ impl Phone {
 
 #[test]
 fn settings_fit_a_phone() {
-    for lang in ["ja", "en", "de", "fr"] {
+    for lang in LANGS {
         let mut phone = settings(360.0);
         phone.rt.update(|s, tx| s.configure(tx, |c| c.language = Some(lang.to_owned())));
         phone.wait(0.1);
         let tops = TABS.map(|tab| phone.rect(tab)[1]);
-        assert!(tops[0] >= BARS[0] && tops.iter().all(|top| *top == tops[0]), "{tops:?}");
+        // 1 行に入らない言葉でも、2 行まで
+        assert!(tops[0] >= BARS[0] && tops[3] <= tops[0] + 50.0, "{lang} {tops:?}");
         for tab in TABS {
             phone.tap(tab);
             for e in phone.rt.elements() {
@@ -774,7 +780,6 @@ fn settings_show_only_what_works_on_a_phone() {
         assert!(has(key), "{key} がない");
     }
     for key in [
-        "tab-sync",
         "change-folder",
         "open-file",
         "check-now",
@@ -1235,7 +1240,7 @@ fn a_note_that_cannot_be_restored_is_reported() {
 fn deleted_notes_fit_a_phone_in_every_language() {
     let long = "とても長い題名".repeat(20);
     let mut phone = deleted_notes(&[MEETING, ("b (removed 2126-12-27 000000).md", &long)]);
-    for lang in ["en", "ja", "zh-Hans", "zh-Hant", "ko", "es", "fr", "de", "pt-BR"] {
+    for lang in LANGS {
         phone.rt.update(|s, tx| s.configure(tx, |c| c.language = Some(lang.to_owned())));
         phone.wait(0.1);
         for (page, next) in [("list", "trash-1"), ("note", "settings-back"), ("list", "settings-back")] {
@@ -1249,5 +1254,295 @@ fn deleted_notes_fit_a_phone_in_every_language() {
         }
         phone.rt.update(|s, tx| s.open_trash(tx));
         phone.wait(0.1);
+    }
+}
+
+/// 本物の代わりのサーバーと、スマホの鍵の保管場所。
+#[derive(Clone)]
+struct Cloud {
+    server: FakeServer,
+    key: Arc<Mutex<Option<String>>>,
+    /// サーバーが返す状態。None なら、ふつうに答える。
+    status: Arc<Mutex<Option<u16>>>,
+    /// 通信を始めた回数。
+    rounds: Arc<Mutex<usize>>,
+}
+
+struct Line(Cloud);
+
+impl Transport for Line {
+    fn send(&self, requests: &[Request]) -> Vec<Result<Response, Offline>> {
+        match *self.0.status.lock().unwrap() {
+            None => self.0.server.send(requests),
+            Some(0) => requests.iter().map(|_| Err(Offline)).collect(),
+            Some(status) => {
+                let headers = vec![("Memoris-Api".into(), "1".into())];
+                let body = br#"{"error":"unauthorized"}"#.to_vec();
+                requests
+                    .iter()
+                    .map(|_| Ok(Response { status, headers: headers.clone(), body: body.clone() }))
+                    .collect()
+            }
+        }
+    }
+}
+
+impl Keys for Cloud {
+    fn load(&self, _: &Path) -> io::Result<Option<String>> {
+        Ok(self.key.lock().unwrap().clone())
+    }
+    fn load_or_make(&self, _: &Path) -> io::Result<String> {
+        panic!("スマホでは鍵を作らない")
+    }
+    fn save(&self, _: &Path, key: &str) -> io::Result<()> {
+        *self.key.lock().unwrap() = Some(key.to_owned());
+        Ok(())
+    }
+    fn forget(&self, _: &Path) -> io::Result<()> {
+        *self.key.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+const SERVER: &str = "https://memoris.example.workers.dev";
+
+impl Cloud {
+    fn new() -> Cloud {
+        Cloud {
+            server: FakeServer::default(),
+            key: Arc::default(),
+            status: Arc::default(),
+            rounds: Arc::default(),
+        }
+    }
+
+    fn outside(&self) -> Outside {
+        let line = self.clone();
+        let transport = move |_: &Account, _: &Cancel| -> Box<dyn Transport> {
+            *line.rounds.lock().unwrap() += 1;
+            Box::new(Line(line.clone()))
+        };
+        Outside {
+            transport: Arc::new(transport),
+            keys: Arc::new(self.clone()),
+            time: Arc::new(SystemTime::now),
+        }
+    }
+
+    fn code() -> String {
+        Account { url: SERVER.into(), key: "a".repeat(64) }.code()
+    }
+
+    fn rounds(&self) -> usize {
+        *self.rounds.lock().unwrap()
+    }
+
+    fn text(&self, path: &str) -> Option<String> {
+        self.server.body(path).map(|body| String::from_utf8(body).unwrap())
+    }
+
+    /// PC が書く。
+    fn put(&self, path: &str, body: &str) {
+        let row = self.server.rows().into_iter().find(|row| row.path == path);
+        let upload = Upload {
+            path: path.into(),
+            base: row.map_or(0, |row| row.seq),
+            hash: rune_sha::hex_lower(&rune_sha::sha256(body.as_bytes())),
+            modified: None,
+            body: body.into(),
+        };
+        Remote::new(self.server.clone()).put(vec![upload]).remove(0).unwrap();
+    }
+
+    /// つないだことのあるスマホで、アプリを開く。
+    fn state(&self, dir: &TempDir) -> State {
+        let (config, folder) = (dir.path().join("cfg"), dir.path().join("memo"));
+        if self.key.lock().unwrap().is_some() {
+            fs::create_dir_all(&config).unwrap();
+            let file = config.join("config.toml");
+            Config::set_sync_url(&file, Some(SERVER)).unwrap();
+        }
+        let mut state = State::start_phone(config, folder, &["ja-JP".to_owned()]);
+        state.syncing.outside = self.outside();
+        state
+    }
+
+    fn open(&self, dir: TempDir) -> Phone {
+        let app = app::app(self.state(&dir));
+        let mut rt = app.headless_runtime((412.0, 915.0), Env::new(false, 2.0));
+        rt.verify_memos(rune::memo::MemoVerifyMode::STRICT);
+        rt.set_safe_area(BARS);
+        rt.frame(0.0);
+        Phone { rt, dir }
+    }
+
+    fn connected() -> Cloud {
+        let cloud = Cloud::new();
+        *cloud.key.lock().unwrap() = Some("a".repeat(64));
+        cloud
+    }
+
+    fn start(&self) -> Phone {
+        self.open(tempfile::tempdir().unwrap())
+    }
+}
+
+impl Phone {
+    /// 別のスレッドの同期が進むのを待つ。
+    fn until(&mut self, what: &str, done: impl Fn(&Phone) -> bool) {
+        for _ in 0..1000 {
+            if done(self) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            self.wait(0.05);
+        }
+        panic!("{what}: {:?} {:?}", self.state().syncing.phase, self.text());
+    }
+
+    /// 始まっている同期が終わるのを待つ。
+    fn settle(&mut self) {
+        self.until("同期が終わらない", |phone| {
+            !phone.state().syncing.is_busy() && phone.state().syncing.phase != Phase::Syncing
+        });
+    }
+}
+
+/// 設定の「同期」のページだけを、同じ状態で動かす。
+fn sync_page(cloud: &Cloud, width: f32) -> Phone {
+    let dir = tempfile::tempdir().unwrap();
+    let state = cloud.state(&dir);
+    let spec = AppSpec::new("settings", (width, 780.0), || unreachable!(), app::settings::view);
+    let spec = AppSpec { poll: Some(State::tick), ..spec };
+    let app = App::new(spec).init(move || state);
+    let mut rt = app.headless_runtime((width, 780.0), Env::new(false, 2.0));
+    rt.set_safe_area(BARS);
+    rt.frame(0.0);
+    let mut phone = Phone { rt, dir };
+    phone.tap("tab-sync");
+    phone
+}
+
+impl Phone {
+    /// `text` をコピーしてから、「接続コードを貼り付け」を押す。
+    fn paste_code(&mut self, text: &str) {
+        self.tap("paste-code");
+        let asked = self.rt.take_clipboard_read_requests();
+        self.rt.complete_clipboard_read(asked[0].id, rune::ClipboardContent::new(text));
+        self.wait(0.05);
+    }
+}
+
+#[test]
+fn connects_with_a_pasted_code() {
+    let cloud = Cloud::new();
+    cloud.put("PC.md", "PC で書いた");
+    let mut phone = sync_page(&cloud, 412.0);
+    let shown = phone.shown();
+    // 始める前に、知っておくこと
+    for words in ["接続コードをコピー", "アプリを消したときに", "画像もすべて", "暗号化されません"]
+    {
+        assert!(shown.contains(words), "{words}: {shown}");
+    }
+    assert!(!shown.contains('{'), "{shown}");
+    phone.paste_code("買い物");
+    assert!(phone.shown().contains("クリップボードに接続コードがありません"));
+    phone.paste_code(&Cloud::code());
+    let file = phone.folder().join("PC.md");
+    phone.until("届かない", |_| file.exists());
+    phone.settle();
+    assert_eq!(phone.saved().sync_url.as_deref(), Some(SERVER));
+    let shown = phone.shown();
+    assert!(phone.has("sync-now") && !phone.has("paste-code") && shown.contains("最後の同期"), "{shown}");
+    assert!(!shown.contains("アプリを消したときに"), "{shown}");
+}
+
+/// スマホにないものを、出さない。
+#[test]
+fn the_sync_page_offers_nothing_a_phone_cannot_do() {
+    let mut keys = vec![];
+    let mut look = |phone: &Phone| {
+        keys.extend(phone.rt.elements().into_iter().filter_map(|e| e.key.map(|key| key.to_string())));
+    };
+    look(&sync_page(&Cloud::new(), 412.0));
+    let mut phone = sync_page(&Cloud::connected(), 412.0);
+    phone.settle();
+    look(&phone);
+    phone.tap("sync-reconnect");
+    look(&phone);
+    for key in ["paste-code", "sync-now", "copy-code", "sync-stop", "sync-reconnect"] {
+        assert!(keys.iter().any(|k| k == key), "{key} がない");
+    }
+    for key in
+        ["sync-start", "open-r2", "copy-key", "set-up-again", "open-removed", "sync-url", "sync-connect"]
+    {
+        assert!(!keys.iter().any(|k| k == key), "{key} がある");
+    }
+}
+
+/// PC で鍵を替えたら、接続コードを貼り直してもらう。
+#[test]
+fn a_changed_key_asks_for_the_code_again() {
+    let cloud = Cloud::connected();
+    let mut phone = sync_page(&cloud, 412.0);
+    phone.settle();
+    *cloud.status.lock().unwrap() = Some(401);
+    phone.tap("sync-now");
+    phone.until("止まらない", |phone| {
+        phone.state().syncing.phase == Phase::Stopped(Stopped::Unauthorized)
+    });
+    phone.wait(0.1);
+    let shown = phone.shown();
+    assert!(shown.contains("鍵が違います。同期している端末で") && phone.has("paste-code"), "{shown}");
+    assert!(!shown.contains("鍵をコピー") && !shown.contains("MEMORIS_KEY"), "{shown}");
+    phone.paste_code(&Cloud::code());
+    phone.settle();
+    let shown = phone.shown();
+    assert!(!shown.contains("鍵をコピー") && !shown.contains("MEMORIS_KEY"), "{shown}");
+    *cloud.status.lock().unwrap() = None;
+    phone.paste_code(&Cloud::code());
+    phone.settle();
+    phone.until("直らない", |phone| phone.state().syncing.phase == Phase::Ready);
+    phone.wait(0.1);
+    assert!(!phone.has("paste-code"));
+}
+
+/// 鍵が端末から消えていても、作れとは言わない。
+#[test]
+fn a_lost_key_asks_for_the_code_again() {
+    let cloud = Cloud::connected();
+    let mut phone = sync_page(&cloud, 412.0);
+    // 初めての同期は、起動の 2 秒後
+    *cloud.key.lock().unwrap() = None;
+    phone.until("止まらない", |phone| matches!(phone.state().syncing.phase, Phase::NoKey(_)));
+    phone.wait(0.1);
+    let shown = phone.shown();
+    assert!(shown.contains("同期している端末で") && !shown.contains("新しい鍵"), "{shown}");
+    assert!(phone.has("paste-code"));
+}
+
+#[test]
+fn every_sync_button_is_large_enough_in_every_language() {
+    let cloud = Cloud::connected();
+    let mut connected = sync_page(&cloud, 360.0);
+    connected.settle();
+    connected.tap("sync-reconnect");
+    let mut wrong = sync_page(&cloud, 360.0);
+    wrong.settle();
+    *cloud.status.lock().unwrap() = Some(401);
+    wrong.tap("sync-now");
+    wrong.settle();
+    for (name, mut phone) in [("off", sync_page(&Cloud::new(), 360.0)), ("on", connected), ("wrong", wrong)] {
+        for lang in LANGS {
+            phone.rt.update(|s, tx| s.configure(tx, |c| c.language = Some(lang.to_owned())));
+            phone.wait(0.1);
+            assert!(!phone.shown().contains('{'), "{lang} {name} {}", phone.shown());
+            for e in phone.rt.elements() {
+                let [x, _, w, h] = e.rect;
+                assert!(x >= 0.0 && x + w <= 360.5, "{lang} {name} {:?} {:?} {:?}", e.key, e.text, e.rect);
+                let is_button = e.role == "button" && e.key.is_some();
+                assert!(!is_button || h >= FINGER && w >= FINGER, "{lang} {name} {:?} {w} {h}", e.key);
+            }
+        }
     }
 }

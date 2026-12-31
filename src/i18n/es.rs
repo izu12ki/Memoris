@@ -310,5 +310,9 @@ pub(super) const WORDS: Words = Words {
         fix_key: "Si tienes otro dispositivo conectado, copia su código de conexión y pulsa aquí «{paste}». Si no, pulsa «{copy}», pega la clave en MEMORIS_KEY del Worker en Cloudflare y luego pulsa «{retry}».",
         no_key_yet: "Primero pulsa «Empezar a sincronizar» para crear una clave, o pega un código de conexión.",
         stop_first: "Si sigue sin conectar, pulsa primero «Dejar de sincronizar» y vuelve a conectar.",
+        phone_start: "Primero configura la sincronización en Memoris en tu ordenador. Allí, abre «Sincronización» en los ajustes y pulsa «{copy}». Envía el código a este teléfono, cópialo y pulsa el botón de abajo.",
+        only_here: "Sin sincronización, al eliminar la app también se eliminan las notas de este teléfono.",
+        all_images: "También se descargan todas las imágenes, que consumen datos móviles si no usas Wi-Fi.",
+        phone_fix_key: "En un dispositivo sincronizado, pulsa «{copy}». Envía el código a este teléfono, cópialo y pulsa «{paste}».",
     },
 };

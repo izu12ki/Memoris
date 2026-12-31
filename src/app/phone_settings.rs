@@ -1,5 +1,6 @@
 //! スマホの設定のページ。項目は PC の設定の窓と同じもので、スマホで効くものだけを出す。
 use super::settings::{Tab, appearance, editing, framed, item, language, page, words};
+use super::settings_sync;
 use super::sidebar::{FINGER, button, touch, touch_field};
 use super::state::State;
 use super::trash;
@@ -65,14 +66,16 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     let back = touch(button("settings-back", &format!("‹  {}", w.settings_title), false, dark), s)
         .label(w.close)
         .on_press(|_: &mut State, tx: &mut Tx| tx.close_window());
-    let mut tabs = row().w_full().px(16.0).gap(4.0);
+    // ドイツ語などでは、1 行に並ばない
+    let mut tabs = row().w_full().flex_wrap().px(16.0).gap(4.0);
     for (key, label, tab) in [
         ("tab-general", w.general, Tab::General),
         ("tab-appearance", w.appearance, Tab::Appearance),
         ("tab-editor", w.editor, Tab::Editor),
+        ("tab-sync", w.sync.tab, Tab::Sync),
     ] {
         let is_on = s.settings_tab == tab;
-        tabs = tabs.child(touch(button(key, label, is_on, dark), s).min_w(0.0).on_press(
+        tabs = tabs.child(touch(button(key, label, is_on, dark), s).min_w(FINGER).justify_center().on_press(
             move |s: &mut State| {
                 s.settings_tab = tab;
                 s.choosing = None;
@@ -82,7 +85,8 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     let rows = match s.settings_tab {
         Tab::Appearance => appearance(s, dark),
         Tab::Editor => editing(s, dark),
-        Tab::General | Tab::Sync => vec![
+        Tab::Sync => settings_sync::rows(s, dark),
+        Tab::General => vec![
             item(&format!("{} {VERSION}", w.version), "", row(), dark),
             language(s, dark),
             daily_folder(s, dark),

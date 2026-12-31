@@ -310,5 +310,9 @@ pub(super) const WORDS: Words = Words {
         fix_key: "If another device is connected, copy its connection code and press “{paste}” here. If not, press “{copy}”, paste the key into the Worker's MEMORIS_KEY in Cloudflare, then press “{retry}”.",
         no_key_yet: "First press “Start syncing” to make a key, or paste a connection code.",
         stop_first: "If it still doesn't connect, press “Stop syncing” first, then connect again.",
+        phone_start: "Set up sync in Memoris on your computer first. There, open Sync in Settings and press “{copy}”. Send the code to this phone, copy it, and press the button below.",
+        only_here: "Without sync, deleting the app also deletes the notes on this phone.",
+        all_images: "All images are downloaded too, and use mobile data when you're not on Wi-Fi.",
+        phone_fix_key: "On a device that syncs, press “{copy}”. Send the code to this phone, copy it, and press “{paste}”.",
     },
 };

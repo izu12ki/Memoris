@@ -310,5 +310,9 @@ pub(super) const WORDS: Words = Words {
         fix_key: "如果其他裝置已連線，請拷貝那台裝置的連線碼，然後在這裡按「{paste}」。如果沒有，請按「{copy}」，在 Cloudflare 中貼到 Worker 的 MEMORIS_KEY，再按「{retry}」。",
         no_key_yet: "請先按「開始同步」產生金鑰，或貼上連線碼。",
         stop_first: "如果仍無法連線，請先按「停止同步」，再重新連線。",
+        phone_start: "請先在電腦的 Memoris 上設定同步。在電腦設定的「同步」中按「{copy}」，把連線碼傳送到此手機並拷貝，然後按下面的按鈕。",
+        only_here: "不同步時，刪除 App 也會刪除此手機上的筆記。",
+        all_images: "圖片也會全部下載。使用行動網路時會消耗相應的流量。",
+        phone_fix_key: "在已同步的裝置上按「{copy}」，把連線碼傳送到此手機並拷貝，然後按「{paste}」。",
     },
 };
