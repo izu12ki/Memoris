@@ -13,21 +13,28 @@ use rune::tok::{self, type_};
 use rune::{BackGestureEvent, Color, Cx, DragAutoScroll, El, ScrollSpec, Tx, col, el, row, text};
 use std::path::Path;
 
+/// スマホで、上下の帯を出しても本文を読める高さ。
+const ROOM_FOR_BARS: f32 = 200.0;
+
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.dark(cx.system_dark());
     let t = tok::theme(dark);
     let side = s.doc.is_some() && s.sidebar_open;
     let hidden = hidden(s, cx);
     let [top, right, bottom, left] = hidden;
-    let notice = s.notice.as_ref().map(|notice| banner(s, notice, dark));
-    let question = s.syncing.question().map(|count| many_gone(s, count, dark));
+    // 横に向けてキーボードを出したときなど。書いている行を見せるために、上下の帯をしまう。
+    let is_low = s.is_phone && cx.keyboard_inset() > 0.0 && cx.window_height() - top - bottom < ROOM_FOR_BARS;
+    let notice = s.notice.as_ref().map(|notice| banner(s, notice, is_low, dark));
+    let question = s.syncing.question().filter(|_| !is_low).map(|count| many_gone(s, count, dark));
     let strips = notice.into_iter().chain(question).collect();
     let mut root = row().w_full().h_full().fill(t.bg);
     if s.is_phone && side {
         root = root.child(sidebar(s, 0.0, strips, dark));
     } else {
         let main = match &s.doc {
-            Some(_) => page(s, cx.window_width() - left - right - if side { SIDE } else { 0.0 }, dark),
+            Some(_) => {
+                page(s, cx.window_width() - left - right - if side { SIDE } else { 0.0 }, is_low, dark)
+            }
             // フォルダを作れなかった。選び直せないので、知らせだけを出す。
             None if s.is_phone => el().grow(1.0),
             None => welcome(s, dark),
@@ -36,8 +43,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             root = root.child(sidebar(s, cx.titlebar_inset(), vec![], dark));
         }
         let toggle = s.doc.is_some() && !side;
-        let top = bar(s, toggle.then(|| cx.titlebar_inset()), dark);
-        root = root.child(col().grow(1.0).min_w(0.0).h_full().child(top).children(strips).child(main));
+        let top = (!is_low).then(|| bar(s, toggle.then(|| cx.titlebar_inset()), dark));
+        root = root.child(col().grow(1.0).min_w(0.0).h_full().children(top).children(strips).child(main));
     }
     if let Some(popup) = &s.popup {
         root = root.child(popup.view(s, cx.window_height() - top - bottom, dark));
@@ -114,7 +121,7 @@ fn quit_question(s: &State, dark: bool) -> El {
 }
 
 /// `width` は、サイドバーを除いた幅。
-fn page(s: &State, width: f32, dark: bool) -> El {
+fn page(s: &State, width: f32, is_low: bool, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
     let name = s.doc.as_ref().and_then(|d| d.path.file_name()).unwrap_or_default().to_string_lossy();
     let saved = if s.is_saved() { w.saved } else { w.unsaved };
@@ -142,11 +149,19 @@ fn page(s: &State, width: f32, dark: bool) -> El {
         .scroll_drag_auto_scroll(edge);
     // 本文より下の余白。押すと、本文の最後に移る。
     let below = el().key("below").w_full().grow(1.0).min_h(28.0).on_press(State::press_below);
+    // 名前がないと、上に帯や知らせが増減するたびに入力欄が作り直され、閉じたキーボードがまた出る。
     let mut page = col().grow(1.0).min_h(0.0).w_full();
+    if s.is_phone {
+        page = page.key("main");
+    }
     if s.within.open {
         page = page.child(find_bar(s, dark));
     }
-    page.child(scroll.child(editor(s, dark)).child(below)).child(
+    let page = page.child(scroll.child(editor(s, dark)).child(below));
+    if is_low {
+        return page;
+    }
+    page.child(
         row()
             .w_full()
             .h(height)
@@ -222,23 +237,25 @@ pub(super) fn with(message: &str, detail: &str) -> String {
     format!("{message}（{detail}）")
 }
 
-fn banner(s: &State, notice: &Notice, dark: bool) -> El {
+/// `is_low` なら、1 行に収める。
+fn banner(s: &State, notice: &Notice, is_low: bool, dark: bool) -> El {
     let w = s.words();
     let close = touch(button("notice-close", w.close, false, dark), s).on_press(State::dismiss);
-    strip(s, "notice", notice.message(w), close, dark)
+    strip(s, "notice", notice.message(w), is_low, close, dark)
 }
 
 /// 本文の上に出す、閉じられる 1 行。
-fn strip(s: &State, key: &'static str, message: String, close: El, dark: bool) -> El {
+fn strip(s: &State, key: &'static str, message: String, is_low: bool, close: El, dark: bool) -> El {
     let t = tok::theme(dark);
-    let message = text(message).font(type_::LABEL).color(t.text).wrap().grow(1.0).min_w(0.0);
+    let message = text(message).font(type_::LABEL).color(t.text).grow(1.0).min_w(0.0);
+    let message = if is_low { message.truncate() } else { message.wrap() };
     let line = row().w_full().gap(12.0).center_y().child(message).child(close);
     col()
         .key(key)
         .role("alert")
         .w_full()
         .px(if s.is_phone { 20.0 } else { 48.0 })
-        .py(8.0)
+        .py(if is_low { 0.0 } else { 8.0 })
         .gap(8.0)
         .fill(t.press)
         .child(line)
@@ -262,5 +279,5 @@ fn many_gone(s: &State, count: usize, dark: bool) -> El {
         .child(choice("restore-from-server", w.restore_from_server, Answer::RestoreFromServer))
         .child(choice("delete-everywhere", w.delete_everywhere, delete));
     let close = touch(button("many-gone-close", w.close, false, dark), s).on_press(State::close_question);
-    strip(s, "many-gone", w.many_gone.replace("{n}", &count.to_string()), close, dark).child(answers)
+    strip(s, "many-gone", w.many_gone.replace("{n}", &count.to_string()), false, close, dark).child(answers)
 }

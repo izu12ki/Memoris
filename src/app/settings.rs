@@ -55,7 +55,10 @@ impl State {
             .on_key(on_key)
             .on_focus(|s: &mut State, focused, _| s.sync_focus(Window::Settings, focused))
             .on_close(|s: &mut State, tx| {
-                s.set_daily(tx);
+                // 打つ欄は、スマホにだけある。
+                if s.is_phone {
+                    s.set_daily(tx);
+                }
                 // 変換したまま閉じても、変換中のままにしない。
                 // Rune は窓を片付けるときにも入力欄を使うので、`fonts` は次に開くまで捨てない
                 if let Some(page) = &mut s.fonts {

@@ -2407,6 +2407,18 @@ fn every_build_can_show_the_file_dialogs() {
     assert_eq!(seen, 2, "macOS と、それ以外");
 }
 
+/// 設定の窓を開いて閉じるだけで、手で書いた今日のノートのフォルダを変えない。
+#[test]
+fn closing_settings_keeps_the_daily_folder() {
+    let mut ui = Ui::with("本文");
+    ui.rt.state.config.daily = " 日記".to_owned();
+    ui.rt.update(|s, tx| s.open_settings(tx));
+    ui.rt.frame(0.0);
+    ui.rt.request_close_window("settings");
+    ui.rt.frame(0.0);
+    assert_eq!(ui.rt.state.config.daily, " 日記");
+}
+
 // ---- ピン留め ----
 
 #[test]
