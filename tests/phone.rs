@@ -900,3 +900,61 @@ fn a_notice_can_be_closed_right_away() {
     phone.tap("notice-close");
     assert!(!phone.has("notice"));
 }
+
+/// 今日のノートが題名だけなら、行を足して、題名の下から書けるようにする。
+#[test]
+fn a_note_with_only_its_title_starts_below_it() {
+    let today = jiff::ZonedDateTime::now().date();
+    for text in [format!("# {today}"), format!("# {today}\n"), format!("# {today}\n\n")] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(format!("memo/daily/{today}.md"));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, &text).unwrap();
+        let mut phone = Phone::start_in(dir);
+        assert!(phone.is_at_the_end_of_today(), "{text:?}");
+        phone.typed("あ");
+        assert_eq!(phone.text(), format!("# {today}\n\nあ"), "{text:?}");
+    }
+}
+
+/// 題名にカーソルを置いたままでも、開き直したり戻ったりしたら、題名の下から書ける。
+#[test]
+fn an_unwritten_note_never_leaves_the_caret_in_its_title() {
+    let in_title = || {
+        let mut phone = Phone::start();
+        phone.rt.update(|s, _| s.edit.set_caret(4));
+        phone.wait(0.1);
+        phone
+    };
+    let mut phone = in_title();
+    phone.tap("toggle-sidebar");
+    phone.tap("today");
+    assert!(phone.is_at_the_end_of_today(), "一覧から開く");
+
+    let mut phone = in_title();
+    let now = SystemTime::now();
+    phone.leave(now);
+    phone.come_back(now + SECOND);
+    assert!(phone.is_at_the_end_of_today(), "すぐに戻る");
+
+    let mut phone = in_title();
+    phone.leave(SystemTime::now());
+    assert!(phone.killed().is_at_the_end_of_today(), "終わらされた後に開く");
+}
+
+/// 本文があるノートと、ほかのメモでは、題名に置いたカーソルを動かさない。
+#[test]
+fn the_caret_stays_in_the_title_of_a_written_note() {
+    let mut phone = Phone::start();
+    phone.typed("書いた");
+    phone.rt.update(|s, _| s.edit.set_caret(4));
+    let now = SystemTime::now();
+    phone.leave(now);
+    phone.come_back(now + SECOND);
+    assert_eq!(phone.state().edit.focus, 4);
+
+    let mut phone = Phone::writing("# ほか", 5);
+    phone.leave(now);
+    phone.come_back(now + SECOND);
+    assert_eq!((phone.text(), phone.state().edit.focus), ("# ほか", 5));
+}

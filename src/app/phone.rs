@@ -71,6 +71,7 @@ impl State {
             if s.doc.is_none() {
                 s.open_today(now_local().date());
             }
+            s.start_below_title();
             if s.doc.is_none() {
                 // 読めなかった理由を残し、新しいメモに書けるようにする。
                 let why = s.notice.take();
@@ -133,18 +134,38 @@ impl State {
     /// アプリに戻った。しばらく離れていたら、今日のノートの末尾に移る。
     pub fn came_back(&mut self, now: SystemTime) {
         let Some(since) = self.away_since.take() else { return };
-        if stays(since, now) || self.is_composing_anywhere() {
+        if self.is_composing_anywhere() {
             return;
+        }
+        if stays(since, now) {
+            return self.start_below_title();
         }
         self.close_popup();
         self.end_search();
         self.within.open = false;
-        let today = now_local().date();
-        self.open_today(today);
-        let name = format!("{today}.md");
-        if self.doc.as_ref().is_some_and(|d| d.path.file_name().is_some_and(|n| n == name.as_str())) {
+        self.open_today(now_local().date());
+        if self.is_in_today() {
             // もう開いていたノートは、前のカーソルのまま残っている。
             self.go_to(self.edit.text.len());
+        }
+    }
+
+    fn is_in_today(&self) -> bool {
+        let name = format!("{}.md", now_local().date());
+        self.doc.as_ref().is_some_and(|d| d.path.file_name().is_some_and(|n| n == name.as_str()))
+    }
+
+    /// 今日のノートに題名しかなければ、カーソルを題名の下に置く。行がなければ足す。
+    pub(super) fn start_below_title(&mut self) {
+        let title = self.edit.text.trim_end();
+        if !self.is_in_today() || !title.starts_with("# ") || title.contains('\n') {
+            return;
+        }
+        let missing = 2_usize.saturating_sub(self.edit.text[title.len()..].matches('\n').count());
+        self.edit.set_caret(self.edit.text.len());
+        if missing > 0 {
+            self.edit.insert(&"\n".repeat(missing));
+            self.touched();
         }
     }
 

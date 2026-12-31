@@ -268,6 +268,9 @@ impl State {
     pub fn open_today(&mut self, date: Date) {
         let Some(folder) = self.config.folder.clone() else { return };
         self.switch(|s| store::daily_note(&folder, &s.config.daily, date));
+        if self.is_phone {
+            self.start_below_title();
+        }
     }
 
     pub fn new_note(&mut self) {
