@@ -367,7 +367,7 @@ mod tests {
         fs::write(&file, "議題").unwrap();
         let put = put_away(&file, "仕事/会議.md", &removed, NOW).unwrap();
         assert!(!file.exists() && put.file.starts_with(&removed));
-        assert_eq!(removed_notes(&removed), [put.clone()]);
+        assert_eq!(removed_notes(&removed), std::slice::from_ref(&put));
         assert_eq!((put.path.as_str(), put.at), ("仕事/会議.md", NOW));
         fs::remove_dir(folder.join("仕事")).unwrap();
         assert_eq!(bring_back(&put, &folder).unwrap(), file);

@@ -1,9 +1,13 @@
 //! スマホで、メモを消し、戻す。消したメモは、ほかの端末で消されたものと同じ `removed` に移し、30 日残す。
+use super::settings::framed;
+use super::sidebar::{button, touch};
 use super::state::{Notice, State, now};
 use crate::store;
-use crate::sync::{Removed, bring_back, clean_removed, put_away};
+use crate::sync::{Removed, bring_back, clean_removed, put_away, removed_notes};
+use rune::tok::{self, type_};
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, row, text};
 use std::path::{Path, PathBuf};
-use std::{io, thread};
+use std::{fs, io, thread};
 
 /// 長押しして「消す」を出している行。
 #[derive(Debug, Clone, PartialEq)]
@@ -11,6 +15,31 @@ pub(super) struct Picked {
     pub(super) path: PathBuf,
     /// 検索の結果なら、その番号。同じメモの行がいくつもある。
     pub(super) hit: Option<usize>,
+}
+
+/// 中身を見せる文字の数。長いメモで、画面を待たせない。
+const SHOWN: usize = 20_000;
+const ROW: f32 = 60.0;
+
+/// 設定の「消したメモ」のページ。
+pub(super) struct Trash {
+    /// 消したメモと、その題名。
+    notes: Vec<(Removed, String)>,
+    /// 中身を見ているメモの番号と、その中身。
+    reading: Option<(usize, String)>,
+}
+
+impl Trash {
+    fn load(removed: &Path) -> Trash {
+        let titled = |note: Removed| {
+            // 題名がないときは、`removed` の中の名前でなく、消す前の名前を出す。
+            let title = store::title(&note.file);
+            let is_named = title == store::name(&note.file);
+            let title = if is_named { store::name(Path::new(&note.path)) } else { title };
+            (note, title)
+        };
+        Trash { notes: removed_notes(removed).into_iter().map(titled).collect(), reading: None }
+    }
 }
 
 impl State {
@@ -123,10 +152,107 @@ impl State {
         }
     }
 
+    /// 設定で「消したメモ」を開く。
+    pub fn open_trash(&mut self, tx: &mut Tx) {
+        // 打つ欄がなくなる前に決める。
+        self.set_daily(tx);
+        self.choosing = None;
+        self.trash = Some(Trash::load(&self.removed_dir()));
+    }
+
+    /// 中身、一覧の順に閉じる。閉じるものがなければ false。
+    pub(super) fn close_trash(&mut self) -> bool {
+        let Some(trash) = &mut self.trash else { return false };
+        if trash.reading.take().is_none() {
+            self.trash = None;
+        }
+        true
+    }
+
+    fn read_deleted(&mut self, n: usize) {
+        let Some(trash) = &mut self.trash else { return };
+        let Some((note, _)) = trash.notes.get(n) else { return };
+        let text = String::from_utf8_lossy(&fs::read(&note.file).unwrap_or_default()).into_owned();
+        let text = match text.char_indices().nth(SHOWN) {
+            Some((end, _)) => format!("{}…", &text[..end]),
+            None => text,
+        };
+        trash.reading = Some((n, text));
+    }
+
+    /// 中身を見ているメモを戻し、一覧に戻る。
+    fn restore_read(&mut self) {
+        let Some(trash) = &self.trash else { return };
+        let Some((note, _)) = trash.reading.as_ref().and_then(|(n, _)| trash.notes.get(*n)) else { return };
+        self.restore(&note.clone());
+        self.trash = Some(Trash::load(&self.removed_dir()));
+    }
+
     /// 30 日を過ぎたものを、裏で片付ける。同期していれば、同期も片付ける。
     pub(super) fn clean_trash(&self) {
         let removed = self.removed_dir();
         // 片付けられなくても、次の機会にまた試す。
         let _ = thread::Builder::new().spawn(move || clean_removed(&removed, now()));
     }
+}
+
+/// 「消したメモ」の一覧か、選んだメモの中身。
+pub(super) fn view(s: &State, trash: &Trash, dark: bool) -> El {
+    let (t, w) = (tok::theme(dark), s.words());
+    let reading = trash.reading.as_ref().and_then(|(n, body)| Some((trash.notes.get(*n)?, body)));
+    let heading = reading.map_or(w.deleted_notes, |((_, title), _)| title);
+    let back = touch(button("settings-back", &format!("‹  {heading}"), false, dark), s)
+        .grow(1.0)
+        .min_w(0.0)
+        .on_press(|s: &mut State| {
+            s.close_trash();
+        });
+    let restore = reading.map(|_| touch(framed("restore", w.restore, dark), s).on_press(State::restore_read));
+    let top = row().w_full().h(48.0).pl(6.0).pr(16.0).gap(8.0).center_y().child(back).children(restore);
+    let page = col().w_full().child(top);
+    let scroll = |key: &'static str| {
+        col().key(key).w_full().grow(1.0).min_h(0.0).px(16.0).pb(16.0).gap(8.0).scroll(ScrollSpec::default())
+    };
+    if let Some((_, body)) = reading {
+        let body = text(body.clone()).font(type_::BODY).color(t.text).wrap().w_full();
+        return page.child(scroll("trash-note").child(body));
+    }
+    let mut list = scroll("trash-list");
+    if let Some(notice @ Notice::NotRestored(_)) = &s.notice {
+        let why = text(notice.message(w)).role("alert").font(type_::LABEL).color(t.text).wrap();
+        list = list.child(why);
+    }
+    let detail = if trash.notes.is_empty() { w.no_deleted_notes } else { w.deleted_notes_detail };
+    let detail = text(detail).font(type_::LABEL).color(t.text_secondary).wrap();
+    // 見えている行だけを作る。
+    let rows = col().key("trash").w_full().growth(GrowthSpec::default()).virtual_rows(
+        trash.notes.len(),
+        ROW,
+        |_: &State, n| format!("trash-{n}").into(),
+        move |s: &State, n| trash_row(s, n, dark),
+    );
+    page.child(list.child(detail).child(rows))
+}
+
+/// 題名の下に、消した日と、入っていたフォルダ。
+fn trash_row(s: &State, n: usize, dark: bool) -> El {
+    let t = tok::theme(dark);
+    let Some((note, title)) = s.trash.as_ref().and_then(|trash| trash.notes.get(n)) else {
+        return row().h(ROW);
+    };
+    let day = note.at.date().to_string();
+    let below = note.path.rsplit_once('/').map_or(day.clone(), |(folder, _)| format!("{day}  ·  {folder}"));
+    col()
+        .role("button")
+        .label(format!("{title}  {below}"))
+        .w_full()
+        .h(ROW)
+        .px(10.0)
+        .gap(3.0)
+        .radius(6.0)
+        .justify_center()
+        .hover(t.hover)
+        .child(text(title.clone()).font(type_::BODY).color(t.text).truncate())
+        .child(text(below).font(type_::LABEL).color(t.text_secondary).truncate())
+        .on_press(move |s: &mut State| s.read_deleted(n))
 }

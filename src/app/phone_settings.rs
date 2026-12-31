@@ -1,7 +1,8 @@
 //! スマホの設定のページ。項目は PC の設定の窓と同じもので、スマホで効くものだけを出す。
-use super::settings::{Tab, appearance, editing, item, language, page, words};
+use super::settings::{Tab, appearance, editing, framed, item, language, page, words};
 use super::sidebar::{FINGER, button, touch, touch_field};
 use super::state::State;
+use super::trash;
 use super::update::VERSION;
 use super::view::{hidden, inside};
 use crate::store::is_new_daily_name;
@@ -58,6 +59,9 @@ fn tidy(name: &str) -> String {
 
 pub(super) fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
+    if let Some(open) = &s.trash {
+        return inside(trash::view(s, open, dark), hidden(s, cx), t.bg);
+    }
     let back = touch(button("settings-back", &format!("‹  {}", w.settings_title), false, dark), s)
         .label(w.close)
         .on_press(|_: &mut State, tx: &mut Tx| tx.close_window());
@@ -82,11 +86,18 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
             item(&format!("{} {VERSION}", w.version), "", row(), dark),
             language(s, dark),
             daily_folder(s, dark),
+            deleted_notes(s, dark),
         ],
     };
     let page = page(s, rows, dark).w_full().min_h(0.0).padding(16.0);
     let top = row().w_full().h(48.0).px(6.0).center_y().child(back);
     inside(col().w_full().child(top).child(tabs).child(page), hidden(s, cx), t.bg)
+}
+
+fn deleted_notes(s: &State, dark: bool) -> El {
+    let w = s.words();
+    let open = touch(framed("open-trash", w.open_file, dark), s).on_press(State::open_trash);
+    item(w.deleted_notes, w.deleted_notes_detail, open, dark)
 }
 
 fn daily_folder(s: &State, dark: bool) -> El {

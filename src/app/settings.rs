@@ -44,6 +44,7 @@ impl State {
         }
         self.fonts = None;
         self.choosing = None;
+        self.trash = None;
         self.daily_field = DailyField::new(&self.config.daily);
         self.look_for_dated();
         let title = self.words().settings_title;
@@ -60,6 +61,7 @@ impl State {
                     s.set_daily(tx);
                     // Android の Rune は、閉じても「閉じた」と記録しない。持ったままだと、二度と開けない。
                     s.settings = None;
+                    s.trash = None;
                 }
                 // 変換したまま閉じても、変換中のままにしない。
                 // Rune は窓を片付けるときにも入力欄を使うので、`fonts` は次に開くまで捨てない
@@ -250,7 +252,7 @@ fn scheme_label(s: &State, v: Scheme) -> &'static str {
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape
-        && (s.fonts.take().is_some() || s.choosing.take().is_some() || s.cancel_dated(tx))
+        && (s.fonts.take().is_some() || s.choosing.take().is_some() || s.cancel_dated(tx) || s.close_trash())
     {
         return true;
     }

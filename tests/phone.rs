@@ -1169,3 +1169,86 @@ fn old_deleted_notes_are_cleaned_without_syncing() {
     }
     assert!(!old.exists() && new.exists());
 }
+
+/// 設定の「消したメモ」を開く。`notes` は、`removed` の中の名前と中身。
+fn deleted_notes(notes: &[(&str, &str)]) -> Phone {
+    let mut phone = settings(360.0);
+    for (name, text) in notes {
+        let file = phone.dir.path().join("cfg/removed").join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    phone.tap("open-trash");
+    phone
+}
+
+const MEETING: (&str, &str) = ("仕事/会議 (removed 2126-12-28 153045).md", "# 会議の題\n\n決めたこと");
+
+#[test]
+fn a_deleted_note_is_read_and_restored_in_settings() {
+    let mut phone = deleted_notes(&[MEETING, ("空 (removed 2126-12-27 000000).md", "")]);
+    let shown = phone.shown();
+    assert!(shown.contains("会議の題") && shown.contains("2126-12-28"), "{shown}");
+    // 題名がなければ、消す前のファイルの名前
+    assert!(shown.contains("空") && !shown.contains("removed"), "{shown}");
+    assert!(phone.rect("trash-0")[3] >= FINGER);
+    phone.tap("trash-0");
+    assert!(phone.shown().contains("決めたこと"));
+    phone.tap("restore");
+    assert_eq!(fs::read_to_string(phone.folder().join("仕事/会議.md")).unwrap(), MEETING.1);
+    assert!(phone.has("trash-0") && !phone.has("trash-1") && !phone.has("restore"));
+    phone.tap("trash-0");
+    phone.tap("restore");
+    assert!(phone.shown().contains("消したメモはありません"));
+}
+
+#[test]
+fn restoring_keeps_a_note_with_the_same_name() {
+    let mut phone = deleted_notes(&[MEETING]);
+    fs::create_dir_all(phone.folder().join("仕事")).unwrap();
+    fs::write(phone.folder().join("仕事/会議.md"), "今の").unwrap();
+    phone.tap("trash-0");
+    phone.tap("restore");
+    let read = |name: &str| fs::read_to_string(phone.folder().join("仕事").join(name)).unwrap();
+    assert_eq!((read("会議.md").as_str(), read("会議 2.md").as_str()), ("今の", MEETING.1));
+}
+
+#[test]
+fn back_leaves_deleted_notes_one_page_at_a_time() {
+    let mut phone = deleted_notes(&[MEETING]);
+    phone.tap("trash-0");
+    phone.tap("settings-back");
+    assert!(phone.has("trash-0") && !phone.has("restore"));
+    phone.tap("settings-back");
+    assert!(phone.has("open-trash") && !phone.has("trash-0"));
+}
+
+#[test]
+fn a_note_that_cannot_be_restored_is_reported() {
+    let mut phone = deleted_notes(&[MEETING]);
+    phone.tap("trash-0");
+    fs::remove_file(phone.dir.path().join("cfg/removed").join(MEETING.0)).unwrap();
+    phone.tap("restore");
+    assert!(phone.shown().contains("メモを戻せません") && !phone.has("trash-0"));
+}
+
+#[test]
+fn deleted_notes_fit_a_phone_in_every_language() {
+    let long = "とても長い題名".repeat(20);
+    let mut phone = deleted_notes(&[MEETING, ("b (removed 2126-12-27 000000).md", &long)]);
+    for lang in ["en", "ja", "zh-Hans", "zh-Hant", "ko", "es", "fr", "de", "pt-BR"] {
+        phone.rt.update(|s, tx| s.configure(tx, |c| c.language = Some(lang.to_owned())));
+        phone.wait(0.1);
+        for (page, next) in [("list", "trash-1"), ("note", "settings-back"), ("list", "settings-back")] {
+            for e in phone.rt.elements() {
+                let [x, _, w, h] = e.rect;
+                assert!(x >= 0.0 && x + w <= 360.5, "{lang} {page} {:?} {:?} {:?}", e.key, e.text, e.rect);
+                let is_button = e.role == "button" && e.key.is_some();
+                assert!(!is_button || h >= FINGER, "{lang} {page} {:?} {h}", e.key);
+            }
+            phone.tap(next);
+        }
+        phone.rt.update(|s, tx| s.open_trash(tx));
+        phone.wait(0.1);
+    }
+}
