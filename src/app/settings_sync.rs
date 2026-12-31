@@ -1,4 +1,5 @@
 //! 設定の「同期」のページと、本文の右下に出す同期の様子。
+use super::qr;
 use super::settings::{Tab, framed, item};
 use super::sidebar::touch;
 use super::state::{Notice, State};
@@ -37,6 +38,8 @@ pub(super) struct SyncPage {
     is_reconnecting: bool,
     /// つなごうとしたのは、「このフォルダで同期する」のため。
     is_for_folder: bool,
+    /// スマホで読み取る QR コードを出している。
+    shows_qr: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -70,7 +73,7 @@ impl SyncPage {
     }
 
     pub(super) fn start_connecting(&mut self) {
-        (self.failure, self.is_for_folder) = (None, false);
+        (self.failure, self.is_for_folder, self.shows_qr) = (None, false, false);
     }
 }
 
@@ -85,7 +88,7 @@ impl State {
             && self.settings_tab == Tab::Sync
             && self.fonts.is_none();
         if !is_open {
-            self.sync_page.copied = None;
+            (self.sync_page.copied, self.sync_page.shows_qr) = (None, false);
         }
         if self.sync_page.is_composing() && !(is_open && self.asks_address()) {
             self.sync_page.finish_typing();
@@ -231,7 +234,7 @@ fn paste(s: &State, dark: bool) -> El {
     let w = &s.words().sync;
     let paste = touch(framed("paste-code", w.paste_code, dark), s).on_press(State::paste_code);
     let mut rows = block("sync-address")
-        .child(quiet(&w.phone_start.replace("{copy}", w.copy_code), dark))
+        .child(quiet(&w.phone_start.replace("{show}", w.show_qr).replace("{copy}", w.copy_code), dark))
         .child(row().child(paste));
     if let Some(why) = failure(s, w.connect) {
         rows = rows.child(said("sync-failure", why, dark));
@@ -341,6 +344,9 @@ fn connected(s: &State, dark: bool) -> Vec<El> {
         code = code.child(said("sync-copied", w.copied.to_owned(), dark));
     }
     rows.push(code);
+    if !s.is_phone {
+        rows.push(phone(s, dark));
+    }
 
     // スマホでは、「一般」の「消したメモ」から戻す
     if !s.is_phone {
@@ -368,6 +374,24 @@ fn connected(s: &State, dark: bool) -> Vec<El> {
         }
     }
     rows
+}
+
+/// スマホで読み取る QR コード。持つ人はメモを読み書きできるので、押したときだけ出す。
+fn phone(s: &State, dark: bool) -> El {
+    let (words, page) = (s.words(), &s.sync_page);
+    let w = &words.sync;
+    let show = framed("show-qr", if page.shows_qr { words.close } else { w.show_qr }, dark)
+        .disabled(s.syncing.account().is_none())
+        .on_press(|s: &mut State| s.sync_page.shows_qr ^= true);
+    let block = block("sync-phone").child(beside(show, w.show_qr_detail, dark));
+    // 出したまま鍵が替わっても、古い鍵を見せない
+    let code = s.syncing.account().filter(|_| page.shows_qr).and_then(|a| qr::view(&a.code(), w.show_qr));
+    match code {
+        Some(code) => block
+            .child(row().child(code.key("sync-qr")))
+            .child(quiet(&w.scan_qr.replace("{paste}", w.paste_code), dark)),
+        None => block,
+    }
 }
 
 /// 接続先を入れる欄。うまくいかなかった理由は、その下に出す。

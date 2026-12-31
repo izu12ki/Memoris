@@ -256,6 +256,10 @@ pub struct SyncWords {
     pub only_memoris: &'static str,
     pub copy_code: &'static str,
     pub code_detail: &'static str,
+    pub show_qr: &'static str,
+    pub show_qr_detail: &'static str,
+    /// `{paste}` は、スマホにあるボタンの名前。
+    pub scan_qr: &'static str,
     pub copied: &'static str,
     pub open_removed: &'static str,
     pub removed_detail: &'static str,
@@ -325,11 +329,17 @@ pub struct SyncWords {
     pub no_key_yet: &'static str,
     /// 前の接続があり、鍵を扱えないためにつなげなかったとき、理由の後に続ける。
     pub stop_first: &'static str,
-    /// ここから、スマホだけの言葉。`{copy}` と `{paste}` は、接続コードのボタンの名前。
+    /// ここから、スマホだけの言葉。`{copy}` と `{paste}` は接続コードの、`{show}` は QR コードのボタンの名前。
     pub phone_start: &'static str,
     pub only_here: &'static str,
     pub all_images: &'static str,
     pub phone_fix_key: &'static str,
+    /// リンクを開いたときの問い。`{url}` は、今のサーバー。
+    pub offer: &'static str,
+    pub offer_detail: &'static str,
+    pub offer_replaces: &'static str,
+    pub offer_dismiss: &'static str,
+    pub bad_link: &'static str,
 }
 
 impl Lang {
@@ -494,6 +504,11 @@ mod tests {
                 (sync.fix_key, "{paste}"),
                 (sync.fix_key, "{copy}"),
                 (sync.fix_key, "{retry}"),
+                (sync.scan_qr, "{paste}"),
+                (sync.phone_start, "{show}"),
+                (sync.phone_start, "{copy}"),
+                (sync.offer_replaces, "{url}"),
+                (sync.bad_link, "{show}"),
             ] {
                 assert_eq!(text.matches(hole).count(), 1, "{lang:?} {text}");
             }
