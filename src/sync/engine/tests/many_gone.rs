@@ -539,3 +539,18 @@ fn a_note_brought_back_is_not_removed_again() {
         assert_eq!((a.files(), b.files(), live(&server)), (map(&files), map(&files), map(&files)), "{case}");
     }
 }
+
+/// 消した後に、同じ名前のメモをまた作った。同期が終わりまで進まなくても、前に消したことは忘れる。
+#[test]
+fn a_new_note_with_a_deleted_name_is_counted_when_it_is_lost() {
+    let files = numbered(4);
+    let (server, a, _) = pair(&borrowed(&files));
+    for (path, _) in &files {
+        a.choose(path);
+        a.write(path, "新しい");
+    }
+    server.fail_next(1);
+    assert_eq!(a.run(server.clone(), None).stopped, Some(Stopped::Offline));
+    files.iter().for_each(|(path, _)| a.delete(path));
+    assert_eq!(a.run(only_looks(&server), None).stopped, Some(Stopped::ManyGone(4)));
+}

@@ -94,8 +94,12 @@ impl State {
         Ok(put)
     }
 
-    /// 消したメモから、今日のノートに移る。
+    /// 消したメモから、今日のノートに移る。消したのが今日のノートなら、新しいメモに移る。空の今日のノートを作り直すと、
+    /// 同期では書き換えになり、ほかの端末に控えが残らない。
     fn leave_deleted(&mut self, path: &Path) {
+        if self.is_in_today() {
+            return self.new_note();
+        }
         self.open_today_quietly(now().date());
         if self.doc.as_ref().is_some_and(|doc| doc.path == path && !path.is_file()) {
             // 今日のノートを開けない。消したメモの続きを書かせず、新しいメモにする。
@@ -107,14 +111,22 @@ impl State {
 
     /// 消したばかりのメモを戻す。
     pub fn undo_delete(&mut self) {
-        if let Some(note) = self.undo.take() {
-            self.restore(&note);
+        let Some(note) = self.undo.take() else { return };
+        let (in_list, was_new) = (self.sidebar_open, self.is_new_note());
+        // 今日のノートを消して移った、まだ何も書いていない新しいメモからは、今日のノートに戻る。
+        if let Some(path) = self.restore(&note)
+            && was_new
+            && self.is_new_note()
+            && path.file_stem().is_some_and(|stem| stem == now().date().to_string().as_str())
+        {
+            self.open_path(&path);
+            self.sidebar_open = in_list;
         }
     }
 
-    /// 元のフォルダと名前に戻す。できたら true。
-    pub fn restore(&mut self, note: &Removed) -> bool {
-        let Some(folder) = self.config.folder.clone() else { return false };
+    /// 元のフォルダと名前に戻し、そのパスを返す。できなければ、知らせを出して None。
+    pub fn restore(&mut self, note: &Removed) -> Option<PathBuf> {
+        let folder = self.config.folder.clone()?;
         // 戻す先を開いていて、まだ保存していない文章があれば、先に書く。
         self.without_waiting(State::flush);
         let back = {
@@ -143,11 +155,11 @@ impl State {
                 if matches!(self.notice, Some(Notice::NotRestored(_))) {
                     self.notice = None;
                 }
-                true
+                Some(path)
             }
             Err(e) => {
                 self.notice = Some(Notice::NotRestored(e.to_string()));
-                false
+                None
             }
         }
     }
