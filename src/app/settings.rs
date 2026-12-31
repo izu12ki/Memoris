@@ -341,9 +341,9 @@ pub(super) fn page(s: &State, rows: Vec<El>, dark: bool) -> El {
     page.child(card)
 }
 
-fn general(s: &State, dark: bool) -> Vec<El> {
+/// 版の情報と、更新の確認。
+pub(super) fn updates(s: &State, dark: bool) -> Vec<El> {
     let w = s.words();
-    let folder = s.config.folder.as_ref().map_or(String::new(), |f| f.display().to_string());
     let published = !s.updates.repository.is_empty();
     let state = match &s.updates.status {
         _ if !published => w.not_published.to_owned(),
@@ -357,10 +357,11 @@ fn general(s: &State, dark: bool) -> Vec<El> {
     };
     let mut buttons = row().gap(8.0);
     if published {
-        let check =
-            framed("check-now", w.check_now, dark).on_press(|s: &mut State| s.updates.check(Duration::ZERO));
+        let check = touch(framed("check-now", w.check_now, dark), s)
+            .on_press(|s: &mut State| s.updates.check(Duration::ZERO));
         let page = |label| {
-            framed("releases", label, dark).on_press(|s: &mut State, tx: &mut Tx| s.open_releases(tx))
+            touch(framed("releases", label, dark), s)
+                .on_press(|s: &mut State, tx: &mut Tx| s.open_releases(tx))
         };
         let update = framed("install", w.update, dark).on_press(|s: &mut State| s.updates.install());
         buttons = match &s.updates.status {
@@ -370,12 +371,26 @@ fn general(s: &State, dark: bool) -> Vec<El> {
             _ => buttons.child(check).child(page(w.changelog)),
         };
     }
-    let mut rows = vec![item(&format!("{} {VERSION}", w.version), &state, buttons, dark)];
+    let version = words(&format!("{} {VERSION}", w.version), &state, dark);
+    let version = if s.is_phone {
+        // ボタンが 2 つ並ぶので、下に置く。
+        col().w_full().py(12.0).gap(8.0).child(version).child(buttons.w_full().flex_wrap())
+    } else {
+        beside(version, buttons)
+    };
+    let mut rows = vec![version];
     if published {
         rows.push(switch(s, "check-updates", [w.check_updates, w.check_updates_detail], dark, |c| {
             &mut c.check_updates
         }));
     }
+    rows
+}
+
+fn general(s: &State, dark: bool) -> Vec<El> {
+    let w = s.words();
+    let folder = s.config.folder.as_ref().map_or(String::new(), |f| f.display().to_string());
+    let mut rows = updates(s, dark);
     rows.push(language(s, dark));
     let folder = item(
         w.notes_folder,

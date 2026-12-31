@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 版は、scripts/package-android.sh が Cargo.toml から入れる。通信は、自分で用意したサーバーとの同期だけに使う。 -->
+<!-- 版は、scripts/package-android.sh が Cargo.toml から入れる。通信は、自分で用意したサーバーとの同期と、新しい版の確認だけに使う。 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.izu12ki.memoris"
     android:versionCode="0"

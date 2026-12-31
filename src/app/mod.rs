@@ -126,7 +126,8 @@ pub(crate) fn start_on_android() {
         panic!("Android gave no folder for the app's files");
     };
     let languages = rune::system_languages();
-    let state = State::start_phone(files.join("config"), files.join("memo"), &languages);
+    let state =
+        settings::with_updates(State::start_phone(files.join("config"), files.join("memo"), &languages));
     rune::text::set_language(state.lang.han(&languages));
     app(state).run();
 }

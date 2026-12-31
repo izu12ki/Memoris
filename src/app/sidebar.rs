@@ -179,9 +179,8 @@ fn update_button(s: &State, dark: bool) -> Option<El> {
         s.settings_tab = Tab::General;
         s.open_settings(tx);
     };
-    Some(
-        button("update", &format!("{} {version}", s.words().new_version), true, dark).w_full().on_press(open),
-    )
+    let label = format!("{} {version}", s.words().new_version);
+    Some(touch(button("update", &label, true, dark), s).w_full().on_press(open))
 }
 
 /// 保存先を変えるボタン。今のフォルダの名前を添え、場所の全体はマウスを乗せると出す。

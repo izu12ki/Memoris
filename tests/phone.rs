@@ -1,7 +1,7 @@
 //! スマホの配置を、窓を出さずに確かめる。
 use memoris::app::phone::{Place, STAYS};
 use memoris::app::sync::{Keys, Outside, Phase};
-use memoris::app::{self, Notice, State};
+use memoris::app::{self, Notice, State, Status};
 use memoris::store::Config;
 use memoris::sync::fake::FakeServer;
 use memoris::sync::{Account, Cancel, Offline, Remote, Request, Response, Stopped, Transport, Upload};
@@ -168,12 +168,6 @@ fn the_folder_in_the_settings_file_is_not_used() {
     assert_eq!(phone.state().config.folder, Some(phone.folder()));
     assert_eq!(fs::read_dir(other).unwrap().count(), 0);
     assert_eq!(fs::read_to_string(file).unwrap(), config);
-}
-
-/// 更新の確認は、通信のしかたが違うので、まだしない。
-#[test]
-fn updates_are_not_looked_for() {
-    assert!(!Phone::start().state().config.check_updates);
 }
 
 #[test]
@@ -782,9 +776,7 @@ fn settings_show_only_what_works_on_a_phone() {
     for key in [
         "change-folder",
         "open-file",
-        "check-now",
-        "check-updates",
-        "releases",
+        "install",
         "text-font",
         "mono-font",
         "interface-font",
@@ -794,7 +786,53 @@ fn settings_show_only_what_works_on_a_phone() {
         assert!(!has(key), "{key} がある");
     }
     assert!(shown.contains(env!("CARGO_PKG_VERSION")));
-    assert!(!shown.contains(phone.state().words().not_published));
+}
+
+/// 新しい版があるときの、設定のページ。ダウンロードのページを開くだけで、自分では入れ替えない。
+#[test]
+fn a_new_version_leads_to_the_download_page() {
+    for lang in LANGS {
+        let mut phone = settings(360.0);
+        phone.rt.update(|s, tx| {
+            s.configure(tx, |c| c.language = Some(lang.to_owned()));
+            s.updates.repository = "https://example.invalid/r".into();
+            s.updates.status = Status::Found("10.20.30".into());
+        });
+        phone.wait(0.5);
+        let w = phone.state().words();
+        let shown = phone.shown();
+        assert!(shown.contains("10.20.30") && shown.contains(w.download), "{lang}: {shown}");
+        assert!(!phone.has("install"));
+        for key in ["check-now", "releases", "check-updates"] {
+            let [x, _, width, height] = phone.rect(key);
+            assert!(x >= 0.0 && x + width <= 360.5, "{lang} {key}");
+            assert!(key == "check-updates" || height >= FINGER, "{lang} {key} {height}");
+        }
+    }
+}
+
+#[test]
+fn the_check_for_updates_can_be_turned_off() {
+    let mut phone = settings(412.0);
+    phone.rt.update(|s, _| s.updates.repository = "https://example.invalid/r".into());
+    phone.wait(0.1);
+    assert!(phone.state().config.check_updates);
+    phone.tap("check-updates");
+    assert!(!phone.saved().check_updates);
+}
+
+/// 一覧の知らせから、設定の「一般」に移る。
+#[test]
+fn the_list_tells_about_a_new_version() {
+    let mut phone = Phone::start();
+    phone.rt.update(|s, _| s.updates.status = Status::Found("10.20.30".into()));
+    phone.tap("toggle-sidebar");
+    assert!(phone.shown().contains("10.20.30"));
+    assert!(phone.rect("update")[3] >= FINGER);
+    phone.tap("update");
+    let mut is_open = false;
+    phone.rt.with_window("settings", |_: &mut Runtime<State>| is_open = true);
+    assert!(is_open);
 }
 
 #[test]

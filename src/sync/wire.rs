@@ -55,6 +55,12 @@ impl Wire {
         Wire { cancel, ..self }
     }
 
+    /// 中身を運ばない要求を、`seconds` 秒であきらめる。
+    #[cfg(target_os = "android")]
+    pub fn with_patience(self, seconds: u32) -> Wire {
+        Wire { limits: Limits { short: seconds, ..self.limits }, ..self }
+    }
+
     /// 別のスレッドで始める。終わると、`done` に番号と答えを送る。
     fn start(&self, number: usize, request: &Request, done: &mpsc::Sender<News>) -> Option<Running> {
         let line = (self.dial)()?;

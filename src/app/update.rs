@@ -3,6 +3,7 @@ use super::install::{self, Staged};
 use super::state::State;
 use rune::{QuitReason, Tx, Waker};
 use std::path::PathBuf;
+#[cfg(not(target_os = "android"))]
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -112,6 +113,7 @@ impl Updates {
 
 /// GitHub の `releases/latest` は、最新の版のページに転送する。その行き先だけを見る。
 /// OS に入っている curl を使い、通信の仕組みを常駐させない。
+#[cfg(not(target_os = "android"))]
 fn ask(repository: &str) -> Status {
     let mut curl = Command::new("curl");
     curl.args(["--silent", "--head", "--proto", "=https", "--max-time", "15"])
@@ -132,7 +134,14 @@ fn ask(repository: &str) -> Status {
     }
 }
 
-/// curl の答えを、今の版と比べる。
+/// 同じことを、同期と同じ OS の通信で行う。鍵は送らない。
+#[cfg(target_os = "android")]
+fn ask(repository: &str) -> Status {
+    crate::sync::phone_redirect(repository, "/releases/latest")
+        .map_or(Status::Failed, |answer| read(&answer, VERSION))
+}
+
+/// 「状態 転送先」の形の答えを、今の版と比べる。
 fn read(answer: &str, current: &str) -> Status {
     let Some(("301" | "302", to)) = answer.trim().split_once(' ') else { return Status::Failed };
     let Some((_, tag)) = to.split_once("/releases/tag/") else {
