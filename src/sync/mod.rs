@@ -3,6 +3,7 @@
 //! 画面には頼らない。`rune` を使うのは、鍵の保管（`account`）だけ。
 mod account;
 mod bases;
+mod chosen;
 pub mod curl;
 pub mod decide;
 pub mod engine;
@@ -18,6 +19,7 @@ pub use account::{
     Account, BadUrl, clean_url, forget_key, load_key, load_or_make_key, new_key, save_key, use_system_store,
 };
 pub(crate) use bases::Bases;
+pub use chosen::Chosen;
 pub use curl::{Cancel, Curl, MIN_CURL, clean_folders};
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
 pub use engine::{Answer, Hooks, Places, Refused, Report, Skip, Stopped, sync};

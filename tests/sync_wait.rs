@@ -19,6 +19,7 @@ fn saving_does_not_wait_for_sync() {
         record: config.join("sync.json"),
         removed: config.join("removed"),
         moves: config.join("renames.txt"),
+        chosen: config.join("deletions.txt"),
         bases: config.join("bases"),
         windows: false,
     };

@@ -9,18 +9,19 @@ use crate::store::writing_after_others;
 use crate::sync::files::{file_name, join, parent};
 use crate::sync::moves::{mark_text, moved_text_over};
 use crate::sync::scan::Listings;
-use crate::sync::{Change, Entry, Kind, Local, Mark, Moves, Row, Transport, moved_text};
+use crate::sync::{Change, Chosen, Entry, Kind, Local, Mark, Moves, Row, Transport, key, moved_text};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 
 impl<T: Transport> Round<'_, T> {
-    /// `renames.txt` を読む。画面は、名前を変えてから書き足すまで鍵を持つ。フォルダを調べた後に、同じ鍵を取って読めば、
-    /// 前の名前がないのに移動を知らない、ということがない。
+    /// `renames.txt` と `deletions.txt` を読む。画面は、ファイルを変えてから書き足すまで鍵を持つ。フォルダを調べた後に、
+    /// 同じ鍵を取って読めば、前の名前がないのに移動を知らない、ということがない。
     pub(super) fn load_moves(&mut self) {
         let _writing = writing_after_others();
         self.moves = Moves::load(&self.places.moves);
+        self.chosen = Chosen::load(&self.places.chosen);
         for (old, _) in self.moves.iter() {
             // 前の名前のファイルがまたあるなら、その名前は、もう別のメモのもの
             let there = self.scan.files.get(old).filter(|local| fs::symlink_metadata(&local.file).is_ok());
@@ -28,6 +29,28 @@ impl<T: Transport> Round<'_, T> {
                 self.reused.insert(old.clone(), local.hash.clone());
             }
         }
+    }
+
+    /// 端末にない `key` のメモは、使う人がアプリの中で消したものか。名前を変えてから消したものも含む。
+    pub(super) fn is_chosen(&self, key: &str) -> bool {
+        self.chosen.has(key) || self.moves.get(key).is_some_and(|to| self.chosen.has(to))
+    }
+
+    /// 送り終えたものと、またファイルがあるものを忘れる。残すと、後でなくなったときに、理由が分からなくても尋ねない。
+    pub(super) fn prune_chosen(&self) {
+        if self.chosen == Chosen::default() {
+            return;
+        }
+        let _writing = writing_after_others();
+        let moves = Moves::load(&self.places.moves);
+        let is_known =
+            |key: &str| self.record.files.contains_key(key) || self.record.doubts.contains_key(key);
+        // 消せなくても、次の回にまた試す
+        let _ = Chosen::keep(&self.places.chosen, |path| {
+            let key = key(path);
+            let is_there = fs::symlink_metadata(self.places.folder.join(path)).is_ok();
+            !is_there && (is_known(&key) || moves.iter().any(|(old, to)| *to == key && is_known(old)))
+        });
     }
 
     /// 調べている間に名前が変わると、前の名前も新しい名前も見つからないことがある。もう 1 度調べれば分かる。

@@ -38,6 +38,8 @@ pub(super) const LAST_CHANCE: Duration = Duration::from_secs(2);
 const CLEAN_UP: Duration = Duration::from_millis(200);
 /// 名前を変えたメモを覚える、設定フォルダのファイル。
 const MOVES_FILE: &str = "renames.txt";
+/// アプリの中で消したメモを覚える、設定フォルダのファイル。
+const DELETIONS_FILE: &str = "deletions.txt";
 /// 書き換える前の中身を取っておく、設定フォルダの中のフォルダ。
 pub(super) const BASES: &str = "bases";
 
@@ -905,6 +907,7 @@ impl Worker {
             record: self.record_file(),
             removed: self.config_dir.join("removed"),
             moves: self.config_dir.join(MOVES_FILE),
+            chosen: self.config_dir.join(DELETIONS_FILE),
             bases: self.config_dir.join(BASES),
             windows: cfg!(windows),
         };

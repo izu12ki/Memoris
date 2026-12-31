@@ -98,7 +98,8 @@ impl<T: Transport> Round<'_, T> {
     pub(super) fn forget_to_restore(&mut self) -> Result<(), Halted> {
         for key in self.gone() {
             // 名前を変えたメモは、なくなっていない。前の名前で戻すと、2 つになる
-            if self.moved_to(&key).is_some() {
+            // 自分で消したものも、戻さない
+            if self.moved_to(&key).is_some() || self.is_chosen(&key) {
                 continue;
             }
             self.record.files.remove(&key);

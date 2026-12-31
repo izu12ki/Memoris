@@ -9,7 +9,7 @@ mod table;
 
 use super::super::fake::FakeServer;
 use super::super::files::join;
-use super::super::{Bases, Method, Moves, Offline, Request, Response, Upload};
+use super::super::{Bases, Chosen, Method, Moves, Offline, Request, Response, Upload};
 use super::*;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,6 +39,7 @@ impl Device {
         Device {
             places: Places {
                 moves: moves_file(&folder),
+                chosen: folder.with_file_name("config").join("deletions.txt"),
                 bases: bases_folder(&folder),
                 folder,
                 record,
@@ -92,6 +93,12 @@ impl Device {
 
     fn delete(&self, path: &str) {
         fs::remove_file(self.at(path)).unwrap();
+    }
+
+    /// 使う人が、アプリの中で消した。
+    fn choose(&self, path: &str) {
+        Chosen::add(&self.places.chosen, path).unwrap();
+        self.delete(path);
     }
 
     /// 画面で題名を直したときと同じ。名前を変えて覚え、`text` を保存する。
