@@ -1,8 +1,8 @@
 //! 同期で使う、ファイルとフォルダの操作。通信にも記録にも触らない。
 use super::{Kind, key};
-use crate::store::{Listing, fit_name, wait_for_disk};
+use crate::store::{Listing, daily_start, fit_name, wait_for_disk};
 use jiff::ToSpan as _;
-use jiff::civil::DateTime;
+use jiff::civil::{Date, DateTime};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
@@ -227,13 +227,14 @@ pub(crate) fn removed_notes(removed: &Path) -> Vec<Removed> {
     notes
 }
 
-/// 元の場所に戻し、そのパスを返す。同じ名前があれば番号を付ける。`store::writing()` を持って呼ぶ。
+/// 元の場所に戻し、そのパスを返す。同じ名前があれば番号を付ける。まだ何も書いていないデイリーノートとは入れ替える。
+/// `store::writing()` を持って呼ぶ。
 pub(crate) fn bring_back(note: &Removed, folder: &Path) -> io::Result<PathBuf> {
     let folder = folder.join(parent(&note.path));
     fs::create_dir_all(&folder)?;
     let name = file_name(&note.path);
     let listing = Listing::read(&folder, None)?;
-    let to = if listing.is_free(name)? {
+    let to = if listing.is_free(name)? || is_unwritten_daily(&folder.join(name)) {
         folder.join(name)
     } else {
         let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
@@ -242,6 +243,15 @@ pub(crate) fn bring_back(note: &Removed, folder: &Path) -> io::Result<PathBuf> {
     fs::rename(&note.file, &to)?;
     let _ = [&to, &note.file].into_iter().filter_map(|at| at.parent()).try_for_each(flush);
     Ok(to)
+}
+
+/// 開いただけの、日付の題名しかないデイリーノートか。
+fn is_unwritten_daily(file: &Path) -> bool {
+    let date = file.file_stem().and_then(|stem| stem.to_str()?.parse::<Date>().ok());
+    let is_file = fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file());
+    date.filter(|_| is_file)
+        .zip(fs::read_to_string(file).ok())
+        .is_some_and(|(date, text)| text.trim_end() == daily_start(date).trim_end())
 }
 
 /// 名前に付けた日時。同期が付けた形の名前でなければ None。ファイルの更新日時は、メモを書いた時刻なので使わない。

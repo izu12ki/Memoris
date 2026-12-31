@@ -5814,6 +5814,40 @@ fn many_missing_notes_are_deleted_or_restored_as_chosen() {
     assert_eq!((ui.phase(), cloud.text("b.md").is_some()), (&Phase::Stopped(Stopped::ManyGone(3)), true));
 }
 
+/// アプリの中で消したメモは、すべてでも、尋ねずにほかの端末からも消す。戻せば、また届く。
+#[test]
+fn notes_deleted_in_the_app_leave_the_server_without_a_question() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    let folder = ui.notes();
+    fs::write(folder.join("b.md"), "b").unwrap();
+    ui.sync_now();
+    for name in ["b.md", "t.md"] {
+        ui.rt.update(|s, _| s.delete_note(&folder.join(name)));
+    }
+    ui.sync_now();
+    assert_eq!((ui.phase(), ui.has("many-gone")), (&Phase::Ready, false));
+    assert_eq!((cloud.text("t.md"), cloud.text("b.md")), (None, None));
+    ui.rt.update(|s, _| s.undo_delete());
+    ui.sync_now();
+    ui.sync_now();
+    assert_eq!((cloud.text("t.md").as_deref(), cloud.text("b.md")), (Some("a"), None));
+    assert!(folder.join("t.md").exists());
+}
+
+/// PC では Finder などで消せるので、出さない。
+#[test]
+fn a_long_press_does_nothing_on_a_pc() {
+    let mut ui = Ui::with("a");
+    let r = ui.rect("recent-0");
+    ui.rt.pointer_move(r[0] + 20.0, r[1] + 10.0);
+    ui.rt.pointer_down(r[0] + 20.0, r[1] + 10.0);
+    ui.wait(1.0);
+    ui.rt.pointer_up(r[0] + 20.0, r[1] + 10.0);
+    ui.wait(0.1);
+    assert!(!ui.has("delete"));
+}
+
 /// つながらない間は、尋ねずに「つながらない」と出す。その間の答えは、つながったときに、尋ねたものにだけ使う。
 #[test]
 fn an_answer_given_offline_is_used_once_online() {

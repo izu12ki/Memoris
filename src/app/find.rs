@@ -105,6 +105,7 @@ impl State {
 
     /// 検索をやめて、一覧と本文に戻る。
     pub fn end_search(&mut self) {
+        self.picked = None;
         self.find.stop();
         self.find.query = TextEdit::new("");
         self.focus_editor();
@@ -125,6 +126,7 @@ impl State {
         self.find.entered = false;
         self.find.changed |= query != self.find.asked;
         self.find.asked.clone_from(&query);
+        self.picked = None;
         let (turn, searcher) = (self.find.turn.clone(), self.find.searcher.clone());
         let mine = turn.fetch_add(1, Ordering::Relaxed) + 1;
         self.find.answer.request_opt((folder, query), move |(folder, query)| {

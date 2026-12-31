@@ -26,7 +26,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let is_low = s.is_phone && cx.keyboard_inset() > 0.0 && cx.window_height() - top - bottom < ROOM_FOR_BARS;
     let notice = s.notice.as_ref().map(|notice| banner(s, notice, is_low, dark));
     let question = s.syncing.question().filter(|_| !is_low).map(|count| many_gone(s, count, dark));
-    let strips = notice.into_iter().chain(question).collect();
+    let deleted = s.undo.as_ref().filter(|_| !is_low).map(|_| note_deleted(s, dark));
+    let strips = notice.into_iter().chain(question).chain(deleted).collect();
     let mut root = row().w_full().h_full().fill(t.bg);
     if s.is_phone && side {
         root = root.child(sidebar(s, 0.0, strips, dark));
@@ -217,6 +218,8 @@ impl Notice {
             Notice::Kept(copy) => with(w.kept, &name(copy)),
             Notice::SyncConflict(copy) => with(w.sync_conflict, &name(copy)),
             Notice::Deleted => w.deleted.to_owned(),
+            Notice::NotDeleted(e) => with(w.not_deleted, e),
+            Notice::NotRestored(e) => with(w.not_restored, e),
             Notice::FolderMissing(folder) => with(w.folder_missing, &folder.display().to_string()),
             Notice::ConfigError(e) => with(w.config_error, e),
             Notice::ConfigNotSaved(e) => with(w.config_not_saved, e),
@@ -259,6 +262,16 @@ fn strip(s: &State, key: &'static str, message: String, is_low: bool, close: El,
         .gap(8.0)
         .fill(t.press)
         .child(line)
+}
+
+/// 消したばかりのメモを、元に戻せるようにする。ほかの知らせとは別に出すので、互いに隠さない。
+fn note_deleted(s: &State, dark: bool) -> El {
+    let w = s.words();
+    let undo = touch(button("undo-delete", w.undo, true, dark), s).on_press(State::undo_delete);
+    let close =
+        touch(button("note-deleted-close", w.close, false, dark), s).on_press(|s: &mut State| s.undo = None);
+    let buttons = row().gap(4.0).child(undo).child(close);
+    strip(s, "note-deleted", w.note_deleted.to_owned(), false, buttons, dark)
 }
 
 /// 消えたメモをどうするかの問い。ほかの知らせとは別に出すので、互いに隠さない。

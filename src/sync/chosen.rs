@@ -29,7 +29,9 @@ impl Chosen {
         if path.contains(char::is_control) {
             return Ok(());
         }
-        change(file, |paths| drop(paths.insert(path.to_owned())))
+        change(file, |paths| {
+            paths.insert(path.to_owned());
+        })
     }
 
     /// 戻したので、もう消したものではない。

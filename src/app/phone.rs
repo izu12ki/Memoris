@@ -66,6 +66,7 @@ impl State {
         s.config.folder = Some(folder);
         s.config.check_updates = false;
         s.sidebar_open = false;
+        s.clean_trash();
         s.open_first(|s| {
             s.go_to_place();
             if s.doc.is_none() {
@@ -85,6 +86,7 @@ impl State {
     /// 本文と一覧を入れ替える。開いたままかどうかは覚えず、どちらでもキーボードを出さない。
     pub(super) fn toggle_list(&mut self) {
         self.finish_typing();
+        self.picked = None;
         self.sidebar_open = !self.sidebar_open;
         self.focus_editor();
         self.stop_writing();
@@ -93,6 +95,7 @@ impl State {
 
     /// 一覧から本文に移る。PC では、並んで見えている。
     pub(super) fn show_page(&mut self) {
+        self.picked = None;
         self.sidebar_open &= !self.is_phone;
     }
 
@@ -108,7 +111,9 @@ impl State {
 
     /// 戻るボタン。見えているものを 1 つ閉じる。何もなければ false で、アプリを離れる。
     pub(super) fn go_back(&mut self) -> bool {
-        if self.sidebar_open {
+        if self.picked.take().is_some() {
+            // 「消す」だけをしまう
+        } else if self.sidebar_open {
             if self.find.is_on() { self.end_search() } else { self.toggle_list() }
         } else if self.within.open {
             self.end_within();
@@ -140,6 +145,7 @@ impl State {
         if stays(since, now) {
             return self.start_below_title();
         }
+        self.clean_trash();
         self.close_popup();
         self.end_search();
         self.within.open = false;
