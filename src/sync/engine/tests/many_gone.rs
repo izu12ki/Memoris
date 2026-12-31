@@ -446,3 +446,96 @@ fn lists_a_folder_once_however_many_are_gone() {
     // メモのフォルダと「がぎ」を、調べるときと消す前に
     assert_eq!(counts, [4, 4]);
 }
+
+fn borrowed(files: &[(String, String)]) -> Vec<(&str, &str)> {
+    files.iter().map(|(path, text)| (&**path, &**text)).collect()
+}
+
+#[test]
+fn notes_deleted_in_the_app_are_not_asked_about() {
+    for count in [2, 10] {
+        let files = numbered(count);
+        let (server, a, b) = pair(&borrowed(&files));
+        files.iter().for_each(|(path, _)| a.choose(path));
+        a.sync_all(&server);
+        assert!(server.rows().iter().all(|row| row.deleted));
+        b.sync_all(&server);
+        assert_eq!((b.files().len(), b.removed().len()), (0, count));
+        // 送り終えたら、忘れる
+        assert!(!a.places.chosen.exists());
+    }
+}
+
+#[test]
+fn unexplained_deletions_are_still_counted() {
+    let files = numbered(12);
+    let (server, a, _) = pair(&borrowed(&files));
+    files[..10].iter().for_each(|(path, _)| a.delete(path));
+    files[10..].iter().for_each(|(path, _)| a.choose(path));
+    let report = a.run(only_looks(&server), None);
+    assert_eq!((report.stopped, report.gone), (Some(Stopped::ManyGone(10)), keys(0..10)));
+    assert_eq!(a.run(server.clone(), Some(Answer::RestoreFromServer)).stopped, None);
+    a.sync_all(&server);
+    assert_eq!((a.files(), live(&server)), (map(&borrowed(&files[..10])), map(&borrowed(&files[..10]))));
+}
+
+#[test]
+fn a_few_chosen_deletions_do_not_hide_the_loss_of_the_rest() {
+    let files = numbered(4);
+    let (server, a, _) = pair(&borrowed(&files));
+    files[..2].iter().for_each(|(path, _)| a.choose(path));
+    files[2..].iter().for_each(|(path, _)| a.delete(path));
+    assert_eq!(a.run(only_looks(&server), None).stopped, Some(Stopped::ManyGone(2)));
+}
+
+/// 名前を変えてから、同期の前に消した。サーバーが知っているのは、前の名前だけ。
+#[test]
+fn a_renamed_note_can_be_deleted_before_syncing() {
+    let (server, a, _) = pair(&[("a.md", "# a"), ("b.md", "# b")]);
+    for (old, new) in [("a.md", "c.md"), ("b.md", "d.md")] {
+        a.retitle(old, new, "# 新しい題名");
+        a.choose(new);
+    }
+    a.sync_all(&server);
+    assert_eq!(live(&server), map(&[]));
+    assert!(!a.places.chosen.exists());
+}
+
+#[test]
+fn an_edit_elsewhere_survives_a_deletion() {
+    let (server, a, b) = pair(&[("a.md", "前"), ("b.md", "b")]);
+    a.choose("a.md");
+    b.edit("a.md", "b で直した");
+    b.sync_all(&server);
+    a.sync_all(&server);
+    assert_eq!(a.read("a.md").as_deref(), Some("b で直した"));
+    // 戻ってきたものがまたなくなれば、今度は理由が分からない
+    a.delete("a.md");
+    a.delete("b.md");
+    assert_eq!(a.run(only_looks(&server), None).stopped, Some(Stopped::ManyGone(2)));
+}
+
+#[test]
+fn a_note_brought_back_is_not_removed_again() {
+    let files = [("a.md", "a"), ("b.md", "b")];
+    // 同期の前に戻した、同期した後に戻した、ほかの端末が消したものを戻した
+    for case in 0..3 {
+        let (server, a, b) = pair(&files);
+        let (here, there) = if case == 2 { (&b, &a) } else { (&a, &b) };
+        a.choose("a.md");
+        if case > 0 {
+            a.sync_all(&server);
+        }
+        if case == 2 {
+            b.sync_all(&server);
+            assert_eq!(b.read("a.md"), None);
+        }
+        here.write("a.md", "a");
+        Chosen::forget(&here.places.chosen, "a.md").unwrap();
+        for _ in 0..2 {
+            here.sync_all(&server);
+            there.sync_all(&server);
+        }
+        assert_eq!((a.files(), b.files(), live(&server)), (map(&files), map(&files), map(&files)), "{case}");
+    }
+}

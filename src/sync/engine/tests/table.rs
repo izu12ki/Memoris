@@ -480,7 +480,8 @@ fn does_nothing_when_its_own_files_would_be_synced() {
     for config in inside.into_iter().chain(linked) {
         let (record, removed) = (config.join("sync.json"), config.join("removed"));
         let (moves, bases) = (config.join("renames.txt"), config.join("bases"));
-        let places = Places { folder: folder.clone(), record, removed, moves, bases, windows: false };
+        let chosen = folder.with_file_name("config").join("deletions.txt");
+        let places = Places { folder: folder.clone(), record, removed, moves, chosen, bases, windows: false };
         let remote = Remote::new(server.clone());
         let report =
             sync(&places, &remote, &mut Refused::default(), "競合", "daily", None, NOW, &hooks(&|| false));

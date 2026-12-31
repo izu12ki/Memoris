@@ -10,8 +10,8 @@ use super::files::{clean_removed, flush, is_inside};
 use super::remote::is_safe;
 use super::scan::is_same_folder;
 use super::{
-    Bases, CurlProblem, Entry, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Moves, Record, Remote,
-    Row, Scan, Transport, Usage, has_usable_name, key, scan,
+    Bases, Chosen, CurlProblem, Entry, Failure, Kind, Local, MAX_IMAGE_BYTES, MAX_NOTE_BYTES, Moves, Record,
+    Remote, Row, Scan, Transport, Usage, has_usable_name, key, scan,
 };
 use crate::store::writing_after_others;
 use jiff::civil::{Date, DateTime};
@@ -37,6 +37,8 @@ pub struct Places {
     pub removed: PathBuf,
     /// `renames.txt`。名前を変えたメモを、画面の側が書き足す。
     pub moves: PathBuf,
+    /// `deletions.txt`。使う人がアプリの中で消したメモを、画面の側が書き足す。
+    pub chosen: PathBuf,
     /// 書き換える前の中身を取っておくフォルダ。画面の側も書く。
     pub bases: PathBuf,
     /// Windows の名前の決まりを使うか。`cfg!(windows)` を渡す。
@@ -187,6 +189,7 @@ pub fn sync<T: Transport>(
     if finished.is_ok() && saved.is_ok() {
         // 終えていない回では、行がまだ要るかが分からない。消せなくても、次の回にまた試す
         let _ = Moves::prune(&places.moves, &round.record);
+        round.prune_chosen();
     }
     if saved.is_ok() {
         // 途中で止まった回でも、何が要るかは記録で分かる
@@ -274,6 +277,8 @@ struct Round<'a, T: Transport> {
     scan: Scan,
     /// 端末で名前を変えたメモ。`scan` より後に読む。
     moves: Moves,
+    /// アプリの中で消したメモ。`scan` より後に読む。
+    chosen: Chosen,
     /// `moves` の前の名前のうち、別のファイルがあったものと、そのファイルの `hash`。
     reused: BTreeMap<String, String>,
     /// 移した印だと分かった中身の `hash`。
@@ -325,6 +330,7 @@ impl<'a, T: Transport> Round<'a, T> {
             is_dirty: false,
             scan: Scan::default(),
             moves: Moves::default(),
+            chosen: Chosen::default(),
             reused: BTreeMap::new(),
             marked: BTreeSet::new(),
             unmarked: BTreeSet::new(),
@@ -352,7 +358,11 @@ impl<T: Transport> Round<'_, T> {
                 self.forget_to_restore()?;
                 self.report.answer = None;
             }
-            let (mut missing, known) = (self.gone(), self.record.files.len());
+            let (mut missing, mut known) = (self.gone(), self.record.files.len());
+            // 使う人が選んで消したものは、初めからなかったものとして数える
+            let chosen: BTreeSet<_> = missing.iter().filter(|key| self.is_chosen(key)).cloned().collect();
+            known -= chosen.len();
+            missing.retain(|key| !chosen.contains(key));
             if attempt == 0 {
                 self.meet_server()?;
             }
@@ -366,7 +376,8 @@ impl<T: Transport> Round<'_, T> {
             missing.retain(|key| !deletions.contains(key));
             let lost = self.lost(deletions, &kept);
             self.report.answer = None;
-            self.refuse_many_gone(known, missing.len(), &lost, &answer)?;
+            let unexplained = lost.difference(&chosen).cloned().collect();
+            self.refuse_many_gone(known, missing.len(), &unexplained, &answer)?;
             plan.ended.iter().for_each(|key| self.forget(key));
             self.accept(std::mem::take(&mut plan.same))?;
             self.remove(&mut plan)?;
