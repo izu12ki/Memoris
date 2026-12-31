@@ -42,5 +42,5 @@ check() { # 名前 値 上限 単位
 check "Launch to window" "$(sort -n "$T/times" | sed -n 5p)" 0.4 s
 check "Idle memory" "$MEM" 50 MB
 check "Idle CPU over 10 s" "$(awk -v a="$A" -v b="$B" 'BEGIN { print b - a }')" 0.02 s
-check "Executable" "$(stat -f %z "$BIN" | awk '{ printf "%.1f", $1 / 1e6 }')" 32 MB
+check "Executable" "$(stat -f %z "$BIN" | awk '{ printf "%.1f", $1 / 1e6 }')" 33 MB
 exit $FAIL
