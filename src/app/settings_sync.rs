@@ -428,12 +428,14 @@ fn connected(s: &State, dark: bool) -> Vec<El> {
 fn phone(s: &State, dark: bool) -> El {
     let (words, page) = (s.words(), &s.sync_page);
     let w = &words.sync;
-    let show = framed("show-qr", if page.shows_qr { words.close } else { w.show_qr }, dark)
-        .disabled(s.syncing.account().is_none())
-        .on_press(|s: &mut State| s.sync_page.shows_qr ^= true);
-    let block = block("sync-phone").child(beside(show, w.show_qr_detail, dark));
     // 出したまま鍵が替わっても、古い鍵を見せない
     let code = s.syncing.account().filter(|_| page.shows_qr).and_then(|a| qr::view(&a.code(), w.show_qr));
+    let (label, detail) =
+        if code.is_some() { (words.close, w.code_detail) } else { (w.show_qr, w.show_qr_detail) };
+    let show = framed("show-qr", label, dark)
+        .disabled(s.syncing.account().is_none())
+        .on_press(|s: &mut State| s.sync_page.shows_qr ^= true);
+    let block = block("sync-phone").child(beside(show, detail, dark));
     match code {
         Some(code) => block
             .child(row().child(code.key("sync-qr")))
