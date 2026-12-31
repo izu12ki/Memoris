@@ -22,9 +22,10 @@ pub use curl::{Cancel, Curl, MIN_CURL, clean_folders};
 pub use decide::{Action, Halt, MANY_GONE, decide, too_many};
 pub use engine::{Answer, Hooks, Places, Refused, Report, Skip, Stopped, sync};
 pub(crate) use engine::{daily_date, stopped};
-pub(crate) use files::is_inside;
+pub use files::Removed;
 #[cfg(test)]
 pub(crate) use files::{KEEP_REMOVED_DAYS, REMOVED_MARK};
+pub(crate) use files::{bring_back, clean_removed, is_inside, put_away, removed_notes};
 pub use moves::{Moves, mark_text, moved_text};
 pub use record::{Change, Doubt, Entry, Mark, Merging, Record, Sending, start_over};
 pub use remote::{
