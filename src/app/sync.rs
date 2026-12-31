@@ -5,17 +5,21 @@ use super::settings_sync::{Failure, SyncPage};
 use super::state::{Notice, State, now};
 use crate::store::{Config, link_target, read_paths, write_paths, writing};
 use crate::sync::{
-    self, Account, Answer, Bases, Cancel, Chosen, Curl, Hooks, Kind, Moves, Places, Refused, Remote, Report,
-    Skip, Stopped, Transport, Usage, clean_folders, is_inside, start_over, stopped,
+    self, Account, Answer, Bases, Cancel, Chosen, Hooks, Kind, Moves, Places, Refused, Remote, Report, Skip,
+    Stopped, Transport, Usage, is_inside, start_over, stopped,
 };
+#[cfg(not(target_os = "android"))]
+use crate::sync::{Curl, clean_folders};
 use jiff::civil::DateTime;
 use rune::{QuitCleanup, Waker};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "android"))]
+use std::sync::Once;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -137,13 +141,19 @@ pub struct Outside {
 
 impl Default for Outside {
     fn default() -> Outside {
+        #[cfg(target_os = "android")]
+        let line = |account: &Account, cancel: &Cancel| -> Box<dyn Transport> {
+            Box::new(sync::phone_line(&account.url, &account.key).with_cancel(cancel.clone()))
+        };
+        #[cfg(not(target_os = "android"))]
         let is_clean = Once::new();
-        let curl = move |account: &Account, cancel: &Cancel| -> Box<dyn Transport> {
+        #[cfg(not(target_os = "android"))]
+        let line = move |account: &Account, cancel: &Cancel| -> Box<dyn Transport> {
             // 同期のスレッドの、初めての通信の前
             is_clean.call_once(|| clean_folders(&std::env::temp_dir(), SystemTime::now()));
             Box::new(Curl::new(&account.url, &account.key).with_cancel(cancel.clone()))
         };
-        Outside { transport: Arc::new(curl), keys: Arc::new(SystemKeys), time: Arc::new(SystemTime::now) }
+        Outside { transport: Arc::new(line), keys: Arc::new(SystemKeys), time: Arc::new(SystemTime::now) }
     }
 }
 
