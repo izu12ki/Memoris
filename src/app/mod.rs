@@ -7,6 +7,7 @@ mod images;
 mod install;
 mod keys;
 mod naming;
+mod phone;
 mod popup;
 mod renaming;
 pub mod settings;

@@ -57,6 +57,8 @@ pub enum Notice {
 }
 
 pub struct State {
+    /// スマホの配置にする。OS でなく、これだけを見て分ける。
+    pub is_phone: bool,
     /// フォルダを選ぶ前は None。
     pub doc: Option<Document>,
     /// 編集中の本文。保存するときに `doc.text` へ写す。
@@ -150,6 +152,13 @@ const CLOSED: &str = "sidebar-closed";
 impl State {
     /// `languages` は OS の優先順。
     pub fn start(config_dir: PathBuf, languages: &[String]) -> State {
+        let mut s = State::load(config_dir, languages);
+        s.open_first(State::resume);
+        s
+    }
+
+    /// 設定と履歴を読んだだけの状態。
+    pub(super) fn load(config_dir: PathBuf, languages: &[String]) -> State {
         let (config, error) = match Config::load(&config_dir.join("config.toml")) {
             Ok(config) => (config, None),
             Err(e) => (Config::default(), Some(Notice::ConfigError(e))),
@@ -159,7 +168,8 @@ impl State {
         recent.prune(None);
         let pins = Pins::load(config_dir.join("pinned.txt"));
         let edit = TextEdit::new("");
-        let mut s = State {
+        State {
+            is_phone: false,
             doc: None,
             edit,
             config,
@@ -207,15 +217,18 @@ impl State {
             settings: None,
             handle: None,
             window: None,
-        };
-        s.prune_list();
-        match &s.config.folder {
-            Some(folder) if !folder.is_dir() => s.notice = Some(Notice::FolderMissing(folder.clone())),
-            Some(_) => s.resume(),
+        }
+    }
+
+    /// メモのフォルダがあれば、`open` で最初のメモを開く。
+    pub(super) fn open_first(&mut self, open: impl FnOnce(&mut State)) {
+        self.prune_list();
+        match &self.config.folder {
+            Some(folder) if !folder.is_dir() => self.notice = Some(Notice::FolderMissing(folder.clone())),
+            Some(_) => open(self),
             None => {}
         }
-        s.take_unseen_copies();
-        s
+        self.take_unseen_copies();
     }
 
     pub fn words(&self) -> &'static Words {
