@@ -799,12 +799,11 @@ fn an_untitled_note_is_followed_through_two_titles() {
     }
 }
 
-/// 別に直す、前からある間違い（乱数のテストの、`486bde0` での種 6000716）。まとめることとは関係がなく、文章も消えない。
-/// 調べてから送るまでの間に `無題 1` の題名を直して、空いた名前に 2 つ目のメモを書くと、`無題 1` として届くのは
-/// 2 つ目のほうになる。その後に 2 つ目の題名も直すと、`renames.txt` には初めのメモの行き先が残っているので、
-/// 印はそれを指す。もう 1 台は、2 つ目のメモを開いたまま、初めのメモに付いていく。
+/// 乱数のテストの、`486bde0` での種 6000716 が見つけた間違い。
+/// 調べてから送るまでの間に `無題 1` の題名を直して、空いた名前に 2 つ目のメモを書くと、`無題 1` として
+/// 2 つ目を送りそうになる。そのまま送ると、2 つ目の題名も直したときに、`renames.txt` に残る初めのメモの行き先へ、
+/// 2 つ目を開いているもう 1 台が付いていく。
 #[test]
-#[ignore = "まだ直していない間違い"]
 fn a_name_reused_while_syncing_leads_to_the_note_that_was_sent() {
     let (server, a, b) = (FakeServer::default(), Device::new(), Device::new());
     a.write("無題 1.md", "first");
@@ -830,4 +829,59 @@ fn a_name_reused_while_syncing_leads_to_the_note_that_was_sent() {
     sync(&b.places, &remote, &mut Refused::default(), "競合", "daily", None, NOW, &hooks);
     assert_eq!(b.files(), map(&[("題.md", "first"), ("題 2.md", "second\nmore")]));
     assert_eq!(*renamed.borrow(), [(b.at("無題 1.md"), b.at("題 2.md"))]);
+}
+
+/// 題名を直して、ほかの端末のメモと同じ名前になったメモの文章が、控えとして届くまで、前の名前をサーバーから消さない。
+#[test]
+fn a_note_moved_into_a_conflict_keeps_its_old_name_until_the_copy_arrives() {
+    let copy = "買い物 (競合 2026-12-28 153045).md";
+    let (server, a, b) = pair(&[("前.md", "# 前\n卵\n牛乳\n"), ("other.md", "other")]);
+    b.write(NEW, "# 買い物\nパン\n");
+    b.sync_all(&server);
+    a.retitle("前.md", NEW, "# 買い物\n卵\n牛乳\n米\n");
+    server.leave_room(Some(0));
+    for _ in 0..3 {
+        assert_eq!(a.sync(&server).stopped, Some(Stopped::Full));
+        assert_eq!(a.read(copy), Some("# 買い物\n卵\n牛乳\n米\n".into()));
+        assert_eq!(server.body("前.md"), Some("# 前\n卵\n牛乳\n".into()), "前の名前が消えた");
+    }
+    server.leave_room(None);
+    a.sync_all(&server);
+    assert_eq!(live(&server), a.files());
+}
+
+/// 同じことが空きのあるサーバーで起きたとき、もう 1 台で開いているメモは、控えに付いていく。
+#[test]
+fn a_note_moved_into_a_conflict_is_followed_to_its_copy() {
+    let copy = "買い物 (競合 2026-12-28 153045).md";
+    let (server, a, b) = pair(&[("前.md", "# 前\n卵\n牛乳\n"), ("other.md", "other")]);
+    b.write(NEW, "# 買い物\nパン\n");
+    b.sync_all(&server);
+    a.retitle("前.md", NEW, "# 買い物\n卵\n牛乳\n米\n");
+    a.sync_all(&server);
+    assert_eq!(b.sync_watching(&server), [(b.at("前.md"), b.at(copy))]);
+}
+
+/// 控えを作った後に置き換えられなければ、控えと一緒に、行き先も元に戻す。
+#[cfg(unix)]
+#[test]
+fn a_note_whose_copy_is_taken_back_keeps_its_new_name() {
+    let (server, a, b) = pair(&[("前.md", "# 前\n卵\n牛乳\n"), ("other.md", "other")]);
+    b.write(NEW, "# 買い物\nパン\n");
+    b.sync_all(&server);
+    let ours = "# 買い物\n卵\n牛乳\n米\n";
+    a.retitle("前.md", NEW, ours);
+    let file = a.at(NEW);
+    // 控えを作る前に確かめた後で、読み取り専用になった
+    gap::set(Some(Box::new(move || set_readonly(&file, true))));
+    a.sync(&server);
+    gap::set(None);
+    assert_eq!(a.files(), map(&[(NEW, ours), ("other.md", "other")]));
+    assert_eq!(a.moves().get(&key("前.md")), Some(&*key(NEW)));
+    set_readonly(&a.at(NEW), false);
+    a.sync_all(&server);
+    a.sync_all(&server);
+    let copy = "買い物 (競合 2026-12-28 153045).md";
+    assert_eq!(b.sync_watching(&server), [(b.at("前.md"), b.at(copy))]);
+    assert_eq!((live(&server), b.files()), (a.files(), a.files()));
 }
