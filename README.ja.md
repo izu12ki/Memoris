@@ -1,6 +1,6 @@
 # Memoris
 
-macOS・Linux・Windows 向けの、小さくて速い Markdown のメモ帳です。[English](README.md)
+macOS・Linux・Windows・Android 向けの、小さくて速い Markdown のメモ帳です。[English](README.md)
 
 **[ダウンロード](https://izu12ki.github.io/Memoris/)** | [機能紹介](https://izu12ki.github.io/Memoris/features.html)
 
@@ -13,7 +13,7 @@ macOS・Linux・Windows 向けの、小さくて速い Markdown のメモ帳で�
 - **横断検索。** フォルダ内のすべてのメモから文章を探し、その行に移ります。
 - **ピン留め。** よく使うメモをサイドバーの上に固定します。
 - **ただのファイル。** メモは選んだフォルダに `.md` で保存します。Obsidian のフォルダも使えます。開いただけのファイルには書き込みません。ほかのアプリが同じメモを変えていたら、両方の変更を残します。
-- **使いたい人は同期。** [自分の Cloudflare](#同期) を通して、何台かのパソコンで同じメモを使えます。
+- **使いたい人は同期。** [自分の Cloudflare](#同期) を通して、パソコンとスマホで同じメモを使えます。
 - **同期を使わなければ、メモを送信しない。** Memoris のアカウントも利用状況の送信もありません。同期を使わないときの通信は、新しい版があるかを GitHub に確かめることだけで、オフにもできます。
 
 ## 確認状況
@@ -25,6 +25,7 @@ macOS で開発・確認しています。Linux は仮想環境で日本語入�
 | macOS（Apple シリコン） | 済み | 済み | 済み | Google 日本語入力 |
 | Linux（x86_64、arm64 のコンテナ） | 済み | 済み | 未確認 | X11（fcitx5、ibus）、Wayland（fcitx5） |
 | Windows（x86_64） | 済み | 済み | 未確認 | 未確認 |
+| Android 12 以降（arm64） | 済み | 済み | 済み（Android 17） | Gboard |
 
 Linux の X11 では、変換中の文字が本文内ではなく日本語入力の窓に出ます。
 
@@ -86,6 +87,19 @@ curl -fsSL https://raw.githubusercontent.com/izu12ki/Memoris/main/scripts/instal
 - **macOS:** dmg を開き、Memoris を Applications に移してから、そこから開きます。確認が出たら「開く」を選びます。Apple の公証を受けていない v0.2.0 以前では、一度開いてから、「システム設定」→「プライバシーとセキュリティ」で「このまま開く」を選びます。
 - **Windows:** 「詳細情報」→「実行」を選びます。
 
+### Android
+
+v0.13.0 から、Android 12 以降（arm64）で使えます。
+
+1. スマホで、[最新のリリース](https://github.com/izu12ki/Memoris/releases/latest)から `memoris-android-arm64.apk` をダウンロードして開きます。
+2. Google Play の外のアプリを入れる前に、Android が確認します。ファイルを開いたブラウザかファイルのアプリに、許可を出します。
+
+開くと、今日のノートにすぐ書けます。パソコンと同じメモを使うには、[スマホをつなぎます](#スマホをつなぐ)。
+
+更新するときも、新しいファイルをダウンロードして開きます。メモと設定はそのまま残ります。新しい版があると、メモの一覧と設定に出ます。
+
+**アプリを消すと、スマホの中のメモも消えます。** メモは、ほかのアプリから見えないアプリの中にあり、Android のバックアップにも入りません。同期していなければ、ほかに写しはありません。
+
 ## キー
 
 ほとんどのキーは Obsidian と同じです。ただし、⌘E（絵文字）、⌘G（次を検索）、⌘/（キーの一覧）、⇧⌘T（手前に表示）などは違います。
@@ -146,7 +160,7 @@ Linux と Windows では ⌘ を Ctrl に、⌥⌘F を Ctrl+H に読み替え�
 
 ### 用意する
 
-Cloudflare のアカウントと、GitHub か GitLab のアカウントが必要です。通信には OS の `curl` 7.75 以降を使います。ないときや古すぎるときは、そう表示します。入れるか更新すると、自動でまた同期します。
+Cloudflare のアカウントと、GitHub か GitLab のアカウントが必要です。通信には OS の `curl` 7.75 以降を使います。ないときや古すぎるときは、そう表示します。入れるか更新すると、自動でまた同期します。Android では `curl` は要りません。
 
 1. 設定（⌘,）の **同期** を開きます。
 2. **R2 を開く** を押して、R2 に申し込みます。R2 は画像を置く Cloudflare の保存場所です。10 GB まで無料ですが、支払い方法の登録を求められます。
@@ -161,6 +175,12 @@ Cloudflare のアカウントと、GitHub か GitLab のアカウントが必要
 2 台で同じメモを変えたときは、行ごとに比べて 1 つにまとめます。同じ場所に書き足した行は、先に Cloudflare に届いたものを上にして、すべて残します。同じ行を両方で直したとき、元の内容が半分も残っていないとき、元が空か題名だけだったとき、ほかのアプリで直したなどで元の内容が分からないときは、先に届いた内容が元の名前になり、もう一方は `名前 (競合 日時).md` として隣に残ります。デイリーノートは、元の内容が少ししか残っていなくても、題名だけだったときも、まとめます。フォルダを初めてつないだときも、内容の違うメモは同じように並べて残します。デイリーノートだけは、できればまとめます。
 
 1 台でメモの題名を直すと、ほかのパソコンでもファイルの名前が変わります。Memoris は、すべてのパソコンで一緒に更新してください。0.11.1 以前の版は新しい名前に付いていけず、新しいメモが増え、前のメモは `removed` に移ります。それまでの短い間、前のメモに `Memoris moved this note: …` という文が出ることがあります。
+
+### スマホをつなぐ
+
+先に、パソコンで同期を用意します。パソコンの設定の「同期」で **スマホをつなぐ** を押し、出た QR コードをスマホのカメラで読みます。スマホの Memoris が開いてサーバーの住所が出るので、**つなぐ** を押します。カメラから Memoris が開かないときは、接続コードをスマホに送り、**接続コードを貼り付け** を使います。画像も、モバイル通信のときを含めて、すべて受け取ります。
+
+パソコンで今日のノートのフォルダを変えているときは、スマホの設定の「一般」に同じ名前を入れます。
 
 ### 削除
 
@@ -206,7 +226,7 @@ Cloudflare のアカウントと、GitHub か GitLab のアカウントが必要
 
 通信は HTTPS です。**Cloudflare の中では、メモは暗号化されません。** 鍵か接続コードを持つ人は、メモを読み書きできます。どちらもパスワードと同じように扱ってください。
 
-鍵は OS の鍵の保管場所（キーチェーン、資格情報マネージャー、Secret Service）に入れます。`config.toml` には書きません。保管場所を使えないとき（一部の Linux など）は、設定フォルダの `sync-key` というファイルに保存します。macOS と Linux では、本人だけが読めます。
+鍵は OS の鍵の保管場所（キーチェーン、資格情報マネージャー、Secret Service。Android では Android Keystore を使った保管場所）に入れます。`config.toml` には書きません。保管場所を使えないとき（一部の Linux など）は、設定フォルダの `sync-key` というファイルに保存します。macOS と Linux では、本人だけが読めます。
 
 ## 設定
 
@@ -214,7 +234,7 @@ Cloudflare のアカウントと、GitHub か GitLab のアカウントが必要
 
 ```toml
 folder = "~/Documents/memo"  # メモのフォルダ
-daily = "daily"              # デイリーノートの場所（メモのフォルダの中。変えられるのはこのファイルだけ）
+daily = "daily"              # デイリーノートの場所（メモのフォルダの中。パソコンでは、変えられるのはこのファイルだけ）
 language = "ja"              # en、ja、zh-Hans、zh-Hant、ko、es、fr、de、pt-BR。書かなければ OS に合わせる
 check_updates = true         # 起動時に新しい版があるか確かめる
 appearance = "system"        # "system"、"light"、"dark"
@@ -231,7 +251,7 @@ indent_width = 4             # タブ 1 つを空白いくつ分の幅で見せ�
 url = "https://memoris-sync.example.workers.dev"
 ```
 
-更新の確認では、GitHub に新しい版があるかだけを調べます。macOS で「アプリケーション」に入れてある場合は、設定の「更新」を押すと、ダウンロードして署名を確かめ、メモを保存してから、新しい版で開き直します。それ以外の場合は、ダウンロードのページを開きます。`Cargo.toml` の `repository` が空のビルドでは動きません。確認には `curl` を使います。macOS と Windows には最初から入っています。
+更新の確認では、GitHub に新しい版があるかだけを調べます。macOS で「アプリケーション」に入れてある場合は、設定の「更新」を押すと、ダウンロードして署名を確かめ、メモを保存してから、新しい版で開き直します。それ以外の場合と Android では、ダウンロードのページを開きます。`Cargo.toml` の `repository` が空のビルドでは動きません。確認には、Android 以外では `curl` を使います。macOS と Windows には最初から入っています。
 
 スペルチェックは、macOS と Windows では OS の機能を、Linux では入っている Hunspell の辞書を使います。コード、URL、タグは調べません。
 
@@ -261,6 +281,15 @@ cargo build --release --locked &&
   rm -rf /Applications/Memoris.app &&
   mv dist/Memoris.app /Applications/ &&
   open /Applications/Memoris.app
+```
+
+### Android のアプリを作る
+
+Android の SDK と NDK（Android Studio の SDK Manager で入れます）、JDK、`kotlinc`（`brew install kotlin`）と、`rustup target add aarch64-linux-android` が必要です。次のコマンドで「Memoris dev」という別のアプリができるので、公開版のメモには影響しません。
+
+```bash
+scripts/package-android.sh
+adb install -r dist/memoris-android-dev.apk
 ```
 
 ### 言語を足す
