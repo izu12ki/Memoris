@@ -10,7 +10,7 @@ use super::settings::{Choice, Tab};
 use super::settings_sync::SyncPage;
 use super::sync::{BASES, Syncing};
 use super::table::Tables;
-use super::trash::Picked;
+use super::trash::{Picked, Trash};
 use super::update::Updates;
 use super::watch::Watch;
 use super::within::Within;
@@ -142,6 +142,8 @@ pub struct State {
     pub(super) handle: Option<AppHandle<State>>,
     /// スマホの一覧で、「消す」を出している行。
     pub(super) picked: Option<Picked>,
+    /// 設定で「消したメモ」を見ている間だけある。
+    pub(super) trash: Option<Trash>,
     /// 消したばかりで、「元に戻す」を出しているメモ。
     pub(super) undo: Option<Removed>,
     /// スマホで、アプリを離れた時刻。
@@ -235,6 +237,7 @@ impl State {
             settings: None,
             handle: None,
             picked: None,
+            trash: None,
             undo: None,
             away_since: None,
             window: None,
