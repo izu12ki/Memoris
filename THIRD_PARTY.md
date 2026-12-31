@@ -32,7 +32,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ````
 
-## bitflags 2.13.3 (MIT OR Apache-2.0), bumpalo 3.20.4 (MIT OR Apache-2.0), cfg-if 1.0.5 (MIT OR Apache-2.0), equivalent 1.0.3 (Apache-2.0 OR MIT), hashbrown 0.17.2 (MIT OR Apache-2.0), html5ever 0.40.1 (MIT OR Apache-2.0), indexmap 2.15.0 (Apache-2.0 OR MIT), js-sys 0.3.108 (MIT OR Apache-2.0), lock_api 0.4.14 (MIT OR Apache-2.0), log 0.4.35 (MIT OR Apache-2.0), markup5ever 0.40.0 (MIT OR Apache-2.0), parking_lot 0.12.5 (MIT OR Apache-2.0), parking_lot_core 0.9.12 (MIT OR Apache-2.0), scopeguard 1.2.0 (MIT OR Apache-2.0), smallvec 1.16.7 (MIT OR Apache-2.0), string_cache 0.11.0 (MIT OR Apache-2.0), tendril 0.5.1 (MIT OR Apache-2.0), unicase 2.10.0 (MIT OR Apache-2.0), wasm-bindgen 0.2.131 (MIT OR Apache-2.0), wasm-bindgen-macro 0.2.131 (MIT OR Apache-2.0), wasm-bindgen-macro-support 0.2.131 (MIT OR Apache-2.0), wasm-bindgen-shared 0.2.131 (MIT OR Apache-2.0), web-sys 0.3.108 (MIT OR Apache-2.0), web_atoms 0.3.0 (MIT OR Apache-2.0)
+## bitflags 2.13.4 (MIT OR Apache-2.0), bumpalo 3.20.4 (MIT OR Apache-2.0), cfg-if 1.0.5 (MIT OR Apache-2.0), equivalent 1.0.3 (Apache-2.0 OR MIT), hashbrown 0.17.2 (MIT OR Apache-2.0), html5ever 0.40.1 (MIT OR Apache-2.0), indexmap 2.15.0 (Apache-2.0 OR MIT), js-sys 0.3.108 (MIT OR Apache-2.0), lock_api 0.4.14 (MIT OR Apache-2.0), log 0.4.35 (MIT OR Apache-2.0), markup5ever 0.40.0 (MIT OR Apache-2.0), parking_lot 0.12.5 (MIT OR Apache-2.0), parking_lot_core 0.9.12 (MIT OR Apache-2.0), scopeguard 1.2.0 (MIT OR Apache-2.0), smallvec 1.16.7 (MIT OR Apache-2.0), string_cache 0.11.0 (MIT OR Apache-2.0), tendril 0.5.1 (MIT OR Apache-2.0), unicase 2.10.0 (MIT OR Apache-2.0), wasm-bindgen 0.2.131 (MIT OR Apache-2.0), wasm-bindgen-macro 0.2.131 (MIT OR Apache-2.0), wasm-bindgen-macro-support 0.2.131 (MIT OR Apache-2.0), wasm-bindgen-shared 0.2.131 (MIT OR Apache-2.0), web-sys 0.3.108 (MIT OR Apache-2.0), web_atoms 0.3.0 (MIT OR Apache-2.0)
 
 ````text
 Apache License
@@ -238,7 +238,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ````
 
-## pin-project-lite 0.2.19 (Apache-2.0 OR MIT), portable-atomic 1.15.0 (Apache-2.0 OR MIT), portable-atomic-util 0.2.8 (Apache-2.0 OR MIT), proc-macro2 1.0.113 (MIT OR Apache-2.0), quote 1.0.47 (MIT OR Apache-2.0), serde 1.0.230 (MIT OR Apache-2.0), serde_core 1.0.230 (MIT OR Apache-2.0), serde_derive 1.0.230 (MIT OR Apache-2.0), syn 3.0.12 (MIT OR Apache-2.0), thiserror 2.0.27 (MIT OR Apache-2.0), thiserror-impl 2.0.27 (MIT OR Apache-2.0), unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0)
+## pin-project-lite 0.2.19 (Apache-2.0 OR MIT), portable-atomic 1.15.0 (Apache-2.0 OR MIT), portable-atomic-util 0.2.8 (Apache-2.0 OR MIT), proc-macro2 1.0.113 (MIT OR Apache-2.0), quote 1.0.47 (MIT OR Apache-2.0), serde 1.0.230 (MIT OR Apache-2.0), serde_core 1.0.230 (MIT OR Apache-2.0), serde_derive 1.0.230 (MIT OR Apache-2.0), syn 3.0.14 (MIT OR Apache-2.0), thiserror 2.0.28 (MIT OR Apache-2.0), thiserror-impl 2.0.28 (MIT OR Apache-2.0), unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0)
 
 ````text
 Permission is hereby granted, free of charge, to any
@@ -266,7 +266,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ````
 
-## libc 0.2.192 (MIT OR Apache-2.0), proc-macro2 1.0.113 (MIT OR Apache-2.0), quote 1.0.47 (MIT OR Apache-2.0), serde 1.0.230 (MIT OR Apache-2.0), serde_core 1.0.230 (MIT OR Apache-2.0), serde_derive 1.0.230 (MIT OR Apache-2.0), syn 3.0.12 (MIT OR Apache-2.0), thiserror 2.0.27 (MIT OR Apache-2.0), thiserror-impl 2.0.27 (MIT OR Apache-2.0), unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0)
+## libc 0.2.192 (MIT OR Apache-2.0), proc-macro2 1.0.113 (MIT OR Apache-2.0), quote 1.0.47 (MIT OR Apache-2.0), serde 1.0.230 (MIT OR Apache-2.0), serde_core 1.0.230 (MIT OR Apache-2.0), serde_derive 1.0.230 (MIT OR Apache-2.0), syn 3.0.14 (MIT OR Apache-2.0), thiserror 2.0.28 (MIT OR Apache-2.0), thiserror-impl 2.0.28 (MIT OR Apache-2.0), unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0)
 
 ````text
 Apache License
@@ -1676,7 +1676,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ````
 
-## bitflags 2.13.3 (MIT OR Apache-2.0), log 0.4.35 (MIT OR Apache-2.0)
+## bitflags 2.13.4 (MIT OR Apache-2.0), log 0.4.35 (MIT OR Apache-2.0)
 
 ````text
 Copyright (c) 2014 The Rust Project Developers
