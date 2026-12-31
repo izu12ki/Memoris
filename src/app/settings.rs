@@ -3,9 +3,10 @@ use super::editor::{MONO, SANS, css_family};
 use super::fonts::{self, Slot};
 use super::install;
 use super::keys::{self, Command};
+use super::phone_settings::{self, DailyField};
 use super::renaming;
 use super::settings_sync;
-use super::sidebar::button;
+use super::sidebar::{FINGER, button, touch};
 use super::state::{Notice, State};
 use super::sync::Window;
 use super::update::{REPOSITORY, Status, VERSION};
@@ -42,6 +43,7 @@ impl State {
             return tx.focus_window(KEY);
         }
         self.fonts = None;
+        self.daily_field = DailyField::new(&self.config.daily);
         self.look_for_dated();
         let title = self.words().settings_title;
         let spec = SharedWindowSpec::new(KEY, title, SIZE, view)
@@ -51,7 +53,8 @@ impl State {
             .min_size((520.0, 360.0))
             .on_key(on_key)
             .on_focus(|s: &mut State, focused, _| s.sync_focus(Window::Settings, focused))
-            .on_close(|s: &mut State, _| {
+            .on_close(|s: &mut State, tx| {
+                s.set_daily(tx);
                 // 変換したまま閉じても、変換中のままにしない。
                 // Rune は窓を片付けるときにも入力欄を使うので、`fonts` は次に開くまで捨てない
                 if let Some(page) = &mut s.fonts {
@@ -176,7 +179,7 @@ impl State {
         });
     }
 
-    fn pick_language(&mut self, tx: &mut Tx) {
+    pub(super) fn pick_language(&mut self, tx: &mut Tx) {
         let mut options = vec![(DEFAULT.to_owned(), self.words().follow_system.to_owned())];
         options.extend(Lang::ALL.map(|l| (l.code().to_owned(), l.words().language_name.to_owned())));
         let now = self.config.language.as_ref().map_or(DEFAULT, |l| Lang::pick(&[l]).code());
@@ -225,6 +228,9 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.dark(cx.system_dark());
+    if s.is_phone {
+        return phone_settings::view(s, cx, dark);
+    }
     let (t, w) = (tok::theme(dark), s.words());
     let tab = |key: &str, label: &str, tab: Tab| {
         button(key, label, s.settings_tab == tab, dark).focusable(true).w_full().on_press(
@@ -259,6 +265,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         Tab::Editor => editing(s, dark),
         Tab::Sync => settings_sync::rows(s, dark),
     };
+    window.child(page(s, rows, dark).min_w(0.0).h_full().padding(24.0))
+}
+
+/// `rows` を並べたページ。
+pub(super) fn page(s: &State, rows: Vec<El>, dark: bool) -> El {
+    let (t, w) = (tok::theme(dark), s.words());
     let mut card = col().w_full().px(18.0).radius(10.0).fill(t.card).border(1.0, t.card_border);
     for (n, row) in rows.into_iter().enumerate() {
         if n > 0 {
@@ -270,9 +282,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         // 切り替えたら、上から見せる。
         .key(format!("page-{:?}", s.settings_tab))
         .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .padding(24.0)
         .gap(12.0)
         .scroll(ScrollSpec::default());
     if let Some(Notice::ConfigError(e) | Notice::ConfigNotSaved(e)) = &s.notice {
@@ -291,7 +300,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         let message = text(notice.message(w)).role("alert").font(type_::LABEL).color(t.text).wrap();
         page = page.child(message);
     }
-    window.child(page.child(card))
+    page.child(card)
 }
 
 fn general(s: &State, dark: bool) -> Vec<El> {
@@ -329,13 +338,7 @@ fn general(s: &State, dark: bool) -> Vec<El> {
             &mut c.check_updates
         }));
     }
-    let language = s.config.language.as_ref().map_or(w.follow_system, |_| w.language_name);
-    rows.push(item(
-        w.language,
-        "",
-        choice("language", language, dark).on_press(|s: &mut State, tx: &mut Tx| s.pick_language(tx)),
-        dark,
-    ));
+    rows.push(language(s, dark));
     let folder = item(
         w.notes_folder,
         &folder,
@@ -364,7 +367,14 @@ fn general(s: &State, dark: bool) -> Vec<El> {
     rows
 }
 
-fn appearance(s: &State, dark: bool) -> Vec<El> {
+pub(super) fn language(s: &State, dark: bool) -> El {
+    let w = s.words();
+    let now = s.config.language.as_ref().map_or(w.follow_system, |_| w.language_name);
+    let choice = choice(s, "language", now, dark);
+    item(w.language, "", choice.on_press(|s: &mut State, tx: &mut Tx| s.pick_language(tx)), dark)
+}
+
+pub(super) fn appearance(s: &State, dark: bool) -> Vec<El> {
     let (t, w) = (tok::theme(dark), s.words());
     let mut accents = row().gap(8.0);
     for (n, name) in w.accents.into_iter().enumerate() {
@@ -382,6 +392,7 @@ fn appearance(s: &State, dark: bool) -> Vec<El> {
                 .center()
                 .radius(12.0)
                 .border(1.5, ring)
+                .hit_slop_xy(if s.is_phone { 4.0 } else { 0.0 }, slop(s, 24.0))
                 .child(dot)
                 .on_press(move |s: &mut State, tx: &mut Tx| s.configure(tx, |c| c.accent = n)),
         );
@@ -395,43 +406,61 @@ fn appearance(s: &State, dark: bool) -> Vec<El> {
         item(label, detail, control, dark)
     };
     let c = &s.config;
-    vec![
+    let mut rows = vec![
         item(
             w.color_scheme,
             "",
-            choice("appearance", scheme_label(s, c.appearance), dark)
+            choice(s, "appearance", scheme_label(s, c.appearance), dark)
                 .on_press(|s: &mut State, tx: &mut Tx| s.pick_scheme(tx)),
             dark,
         ),
         item(w.accent, "", accents, dark),
-        font("text-font", w.text_font, w.text_font_detail, &c.text_font, Slot::Text),
-        font("mono-font", w.mono_font, w.mono_font_detail, &c.mono_font, Slot::Mono),
-        font("interface-font", w.interface_font, w.interface_font_detail, &c.interface_font, Slot::Interface),
-        item(
-            w.font_size,
-            w.font_size_detail,
-            stepper(s, "font-size", w.font_size, FONT_SIZES, dark, |c| &mut c.font_size),
-            dark,
-        ),
-    ]
+    ];
+    // スマホには、書体を選ぶページをまだ作っていない。
+    if !s.is_phone {
+        rows.extend([
+            font("text-font", w.text_font, w.text_font_detail, &c.text_font, Slot::Text),
+            font("mono-font", w.mono_font, w.mono_font_detail, &c.mono_font, Slot::Mono),
+            font(
+                "interface-font",
+                w.interface_font,
+                w.interface_font_detail,
+                &c.interface_font,
+                Slot::Interface,
+            ),
+        ]);
+    }
+    rows.push(item(
+        w.font_size,
+        w.font_size_detail,
+        stepper(s, "font-size", w.font_size, FONT_SIZES, dark, |c| &mut c.font_size),
+        dark,
+    ));
+    rows
 }
 
-fn editing(s: &State, dark: bool) -> Vec<El> {
+pub(super) fn editing(s: &State, dark: bool) -> Vec<El> {
     let w = s.words();
-    vec![
+    let mut rows = vec![
         switch(s, "spellcheck", [w.spellcheck, w.spellcheck_detail], dark, |c| &mut c.spellcheck),
         switch(s, "pair-brackets", [w.pair_brackets, w.pair_brackets_detail], dark, |c| &mut c.pair_brackets),
         switch(s, "pair-markdown", [w.pair_markdown, w.pair_markdown_detail], dark, |c| &mut c.pair_markdown),
-        switch(s, "indent-with-tabs", [w.indent_with_tabs, w.indent_with_tabs_detail], dark, |c| {
-            &mut c.indent_with_tabs
-        }),
-        item(
-            w.indent_width,
-            w.indent_width_detail,
-            stepper(s, "indent-width", w.indent_width, INDENT_WIDTHS, dark, |c| &mut c.indent_width),
-            dark,
-        ),
-    ]
+    ];
+    // 画面のキーボードには、Tab がない。
+    if !s.is_phone {
+        rows.extend([
+            switch(s, "indent-with-tabs", [w.indent_with_tabs, w.indent_with_tabs_detail], dark, |c| {
+                &mut c.indent_with_tabs
+            }),
+            item(
+                w.indent_width,
+                w.indent_width_detail,
+                stepper(s, "indent-width", w.indent_width, INDENT_WIDTHS, dark, |c| &mut c.indent_width),
+                dark,
+            ),
+        ]);
+    }
+    rows
 }
 
 /// 行の間の線。
@@ -444,7 +473,7 @@ pub(super) fn item(title: &str, detail: &str, control: El, dark: bool) -> El {
     beside(words(title, detail, dark), control)
 }
 
-fn words(title: &str, detail: &str, dark: bool) -> El {
+pub(super) fn words(title: &str, detail: &str, dark: bool) -> El {
     let t = tok::theme(dark);
     let mut words = col().grow(1.0).min_w(0.0).gap(3.0);
     words = words.child(text(title.to_owned()).font(type_::BODY).color(t.text).wrap());
@@ -462,10 +491,18 @@ pub(super) fn framed(key: &'static str, label: &str, dark: bool) -> El {
     button(key, label, true, dark).focusable(true)
 }
 
+/// スマホで、高さ `height` の部品の上下にも足す、押せる幅。
+fn slop(s: &State, height: f32) -> f32 {
+    if s.is_phone { (FINGER - height) / 2.0 } else { 0.0 }
+}
+
 /// 今の値を見せ、押すと選択肢を出すボタン。
-fn choice(key: &'static str, now: &str, dark: bool) -> El {
+fn choice(s: &State, key: &'static str, now: &str, dark: bool) -> El {
     let t = tok::theme(dark);
-    framed(key, now, dark).max_w(220.0).gap(8.0).child(text("▾").font(type_::LABEL).color(t.text_secondary))
+    touch(framed(key, now, dark), s)
+        .max_w(if s.is_phone { 180.0 } else { 220.0 })
+        .gap(8.0)
+        .child(text("▾").font(type_::LABEL).color(t.text_secondary))
 }
 
 fn switch(
@@ -485,6 +522,7 @@ fn switch(
         .checked(on)
         .focusable(true)
         .size(38.0, 22.0)
+        .hit_slop_xy(slop(s, 38.0), slop(s, 22.0))
         .pl(if on { 18.0 } else { 2.0 })
         .center_y()
         .radius(11.0)
@@ -506,7 +544,8 @@ fn stepper(
     let now = *of(&mut s.config.clone());
     let step = |name: &str, sign: &str, to: u8| {
         let to = to.clamp(*range.start(), *range.end());
-        button(format!("{key}-{name}"), sign, true, dark)
+        let button = touch(button(format!("{key}-{name}"), sign, true, dark), s);
+        (if s.is_phone { button.w(FINGER).justify_center() } else { button })
             .label(format!("{title} {sign}"))
             .focusable(true)
             .disabled(to == now)

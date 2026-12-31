@@ -10,20 +10,15 @@ use crate::i18n::Words;
 use crate::store::default_folder;
 use crate::sync::Answer;
 use rune::tok::{self, type_};
-use rune::{Cx, DragAutoScroll, El, ScrollSpec, Tx, col, el, row, text};
+use rune::{Color, Cx, DragAutoScroll, El, ScrollSpec, Tx, col, el, row, text};
 use std::path::Path;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.dark(cx.system_dark());
     let t = tok::theme(dark);
     let side = s.doc.is_some() && s.sidebar_open;
-    // OS の帯とキーボードに隠れるところ。上、右、下、左。
-    let [top, right, bottom, left] = if s.is_phone {
-        let [top, right, bottom, left] = cx.safe_area();
-        [top, right, bottom.max(cx.keyboard_inset()), left]
-    } else {
-        [0.0; 4]
-    };
+    let hidden = hidden(s, cx);
+    let [top, right, bottom, left] = hidden;
     let notice = s.notice.as_ref().map(|notice| banner(s, notice, dark));
     let question = s.syncing.question().map(|count| many_gone(s, count, dark));
     let strips = notice.into_iter().chain(question).collect();
@@ -57,8 +52,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if !s.is_phone {
         return root;
     }
-    let fill = if side { t.card } else { t.bg };
-    col().w_full().h_full().pt(top).pr(right).pb(bottom).pl(left).fill(fill).child(root.grow(1.0).min_h(0.0))
+    inside(root, hidden, if side { t.card } else { t.bg })
+}
+
+/// OS の帯とキーボードに隠れるところ。上、右、下、左。
+pub(super) fn hidden(s: &State, cx: &mut Cx<State>) -> [f32; 4] {
+    if !s.is_phone {
+        return [0.0; 4];
+    }
+    let [top, right, bottom, left] = cx.safe_area();
+    [top, right, bottom.max(cx.keyboard_inset()), left]
+}
+
+/// `hidden` の内側に `page` を置き、外側は `fill` で塗る。
+pub(super) fn inside(page: El, [top, right, bottom, left]: [f32; 4], fill: Color) -> El {
+    col().w_full().h_full().pt(top).pr(right).pb(bottom).pl(left).fill(fill).child(page.grow(1.0).min_h(0.0))
 }
 
 /// 保存できないまま終了するかの確認。
