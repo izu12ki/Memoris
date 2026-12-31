@@ -7,7 +7,7 @@ mod images;
 mod install;
 mod keys;
 mod naming;
-mod phone;
+pub mod phone;
 mod popup;
 mod renaming;
 pub mod settings;
@@ -28,6 +28,7 @@ pub use update::Status;
 
 use crate::store::config_dir;
 use rune::{App, AppSpec, Chrome, CloseResponse, QuitResponse, WindowOptions};
+use std::time::SystemTime;
 
 /// macOS の窓の枠。信号ボタンを上端の帯（`sidebar::BAR`）の中央に置き、帯の中のボタンを押せるようにする。
 pub const CHROME: Chrome =
@@ -64,6 +65,11 @@ pub fn app(mut state: State) -> App<State> {
             tx.set_animated_images_paused(!focused);
             if focused {
                 s.returned();
+                if s.is_phone {
+                    s.came_back(SystemTime::now());
+                }
+            } else if s.is_phone {
+                s.left(SystemTime::now());
             } else {
                 s.flush();
             }

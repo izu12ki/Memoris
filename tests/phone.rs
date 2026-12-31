@@ -1,8 +1,10 @@
 //! スマホの配置を、窓を出さずに確かめる。
+use memoris::app::phone::{Place, STAYS};
 use memoris::app::{self, Notice, State};
 use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
 
 /// ステータスバーと、下の帯の高さ。
@@ -370,4 +372,242 @@ fn a_broken_note_for_today_does_not_leave_a_blank_screen() {
     assert!(phone.has("editor") && phone.has("notice"));
     assert_eq!(phone.state().notice, Some(Notice::NotUtf8));
     assert_eq!(fs::read(day).unwrap(), [0xff, 0xfe, 0x41]);
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+
+impl Phone {
+    /// `ほか.md` を `text` にして開き、`caret` から書いている。
+    fn writing(text: &str, caret: usize) -> Phone {
+        let mut phone = Phone::start();
+        let other = phone.other();
+        fs::write(&other, text).unwrap();
+        phone.rt.update(|s, _| {
+            s.open_path(&other);
+            s.edit.set_caret(caret);
+            s.edit.focused = true;
+        });
+        phone.wait(0.1);
+        phone
+    }
+    fn other(&self) -> PathBuf {
+        self.folder().join("ほか.md")
+    }
+    fn open_file(&self) -> &Path {
+        &self.state().doc.as_ref().unwrap().path
+    }
+    fn leave(&mut self, now: SystemTime) {
+        self.rt.update(|s, _| s.left(now));
+        self.rt.frame(0.0);
+    }
+    fn come_back(&mut self, now: SystemTime) {
+        self.rt.update(|s, _| s.came_back(now));
+        self.rt.frame(0.0);
+    }
+    /// Android がアプリを終わらせた後に、もう一度開く。
+    fn killed(self) -> Phone {
+        let Phone { rt, dir } = self;
+        drop(rt);
+        Phone::start_in(dir)
+    }
+    /// 今日のノートの末尾から書ける。
+    fn is_at_the_end_of_today(&self) -> bool {
+        let today = format!("{}.md", jiff::ZonedDateTime::now().date());
+        let edit = &self.state().edit;
+        self.open_file() == self.folder().join("daily").join(today)
+            && edit.range() == (edit.text.len(), edit.text.len())
+            && edit.focused
+    }
+}
+
+#[test]
+fn a_short_break_keeps_the_place() {
+    for away in [SECOND, STAYS - SECOND, STAYS] {
+        let mut phone = Phone::writing("ほか\n\n本文", 8);
+        let now = SystemTime::now();
+        phone.leave(now);
+        phone.come_back(now + away);
+        assert_eq!(phone.open_file(), phone.other(), "{away:?}");
+        assert_eq!((phone.state().edit.focus, phone.state().edit.focused), (8, true));
+    }
+}
+
+#[test]
+fn a_long_break_starts_todays_note() {
+    let mut phone = Phone::writing("ほか\n\n本文", 14);
+    phone.typed("の続き");
+    phone.tap("toggle-sidebar");
+    let now = SystemTime::now();
+    phone.leave(now);
+    phone.come_back(now + STAYS + SECOND);
+    assert!(phone.is_at_the_end_of_today() && phone.has("editor"));
+    assert_eq!(fs::read_to_string(phone.other()).unwrap(), "ほか\n\n本文の続き");
+}
+
+/// 今日のノートを途中まで読んでいても、戻ったら末尾から書ける。小窓も閉じる。
+#[test]
+fn a_long_break_in_todays_note_goes_to_its_end() {
+    let mut phone = Phone::start();
+    phone.typed("今日のこと");
+    phone.rt.update(|s, _| s.edit.set_caret(2));
+    phone.tap("shortcuts");
+    let now = SystemTime::now();
+    phone.leave(now);
+    phone.come_back(now + STAYS + SECOND);
+    assert!(phone.is_at_the_end_of_today() && !phone.has("shortcuts-card"));
+    assert!(phone.text().ends_with("今日のこと"));
+}
+
+#[test]
+fn the_place_survives_the_app_being_ended() {
+    let mut phone = Phone::writing("ほか\n\n本文", 8);
+    phone.leave(SystemTime::now());
+    let mut phone = phone.killed();
+    assert_eq!(phone.open_file(), phone.other());
+    assert_eq!((phone.state().edit.focus, phone.state().edit.focused), (8, true));
+    // 読んでいただけなら、キーボードは出さない。
+    phone.rt.update(|s, _| s.edit.focused = false);
+    phone.leave(SystemTime::now());
+    let phone = phone.killed();
+    assert_eq!(phone.open_file(), phone.other());
+    assert!(!phone.state().edit.focused);
+}
+
+/// 表のセルに書いていたなら、同じセルから書ける。
+#[test]
+fn the_place_in_a_table_survives_too() {
+    let text = "ほか\n\n| a | b |\n| - | - |\n| c | 本文 |\n";
+    let mut phone = Phone::writing(text, 0);
+    phone.rt.update(|s, _| {
+        s.edit.set_caret(text.find("本文").unwrap());
+        s.enter_table_at_caret();
+    });
+    phone.wait(0.1);
+    phone.leave(SystemTime::now());
+    let mut phone = phone.killed();
+    phone.wait(0.1);
+    phone.typed("★");
+    assert!(phone.text().contains("| c | ★本文 |"), "{}", phone.text());
+}
+
+#[test]
+fn a_new_day_starts_a_new_note() {
+    let mut phone = Phone::start();
+    let yesterday = phone.folder().join("daily/2001-01-01.md");
+    fs::write(&yesterday, "# 2001-01-01\n\n昨日").unwrap();
+    phone.rt.update(|s, _| s.open_path(&yesterday));
+    phone.leave(SystemTime::now() - STAYS - SECOND);
+    assert!(phone.killed().is_at_the_end_of_today());
+}
+
+#[test]
+fn a_bad_place_is_ignored() {
+    let now = SystemTime::now();
+    let place =
+        |phone: &Phone, at, note: &str| Place { at, note: phone.folder().join(note), caret: 0, writes: true };
+    for (name, bytes) in [("空", &b""[..]), ("途中まで", b"12"), ("文字でない", &[0xff, 0xfe])] {
+        let phone = Phone::writing("ほか", 0);
+        fs::write(phone.dir.path().join("cfg/place"), bytes).unwrap();
+        assert!(phone.killed().is_at_the_end_of_today(), "{name}");
+    }
+    for (at, note) in
+        [(now, "ない.md"), (now + Duration::from_secs(3600), "ほか.md"), (now, "../外.md"), (now, ".")]
+    {
+        let phone = Phone::writing("ほか", 0);
+        fs::write(phone.dir.path().join("外.md"), "外").unwrap();
+        place(&phone, at, note).save(&phone.dir.path().join("cfg/place")).unwrap();
+        let phone = phone.killed();
+        assert!(phone.is_at_the_end_of_today(), "{note}");
+        assert_eq!(phone.state().notice, None, "{note}");
+    }
+}
+
+#[test]
+fn a_caret_past_the_end_goes_to_the_end() {
+    for (caret, want) in [(100, 14), (9, 8)] {
+        let phone = Phone::writing("ほか\n\n本文", 0);
+        let place = Place { at: SystemTime::now(), note: phone.other(), caret, writes: true };
+        place.save(&phone.dir.path().join("cfg/place")).unwrap();
+        let phone = phone.killed();
+        assert_eq!(phone.open_file(), phone.other());
+        assert_eq!(phone.state().edit.focus, want, "{caret}");
+    }
+}
+
+#[test]
+fn text_being_converted_is_saved_when_leaving() {
+    let mut phone = Phone::writing("ほか\n\n本文", 14);
+    phone.rt.ime(Ime::Preedit("へんかん".into(), Some((12, 12)), vec![]));
+    phone.rt.frame(0.0);
+    phone.leave(SystemTime::now());
+    assert_eq!(fs::read_to_string(phone.other()).unwrap(), "ほか\n\n本文へんかん");
+    // 変換を終わらせる知らせが後から来ても、二重にならない。
+    phone.rt.ime(Ime::Preedit(String::new(), None, vec![]));
+    phone.wait(1.0);
+    phone.leave(SystemTime::now());
+    assert_eq!(fs::read_to_string(phone.other()).unwrap(), "ほか\n\n本文へんかん");
+}
+
+#[test]
+fn converting_text_is_not_interrupted() {
+    let mut phone = Phone::writing("ほか\n\n本文", 14);
+    let now = SystemTime::now();
+    phone.leave(now);
+    phone.rt.ime(Ime::Preedit("へん".into(), Some((6, 6)), vec![]));
+    phone.rt.frame(0.0);
+    phone.come_back(now + STAYS + SECOND);
+    assert_eq!(phone.open_file(), phone.other());
+    assert!(phone.state().edit.is_composing());
+}
+
+/// 設定は本文に重なるページなので、開いている間は、アプリを離れたことにしない。
+#[test]
+fn the_settings_page_is_not_leaving() {
+    let mut phone = Phone::writing("ほか\n\n本文", 8);
+    let now = SystemTime::now();
+    phone.rt.update(|s, tx| s.open_settings(tx));
+    phone.rt.frame(0.0);
+    phone.leave(now);
+    phone.rt.request_close_window("settings");
+    phone.rt.frame(0.0);
+    phone.come_back(now + STAYS + SECOND);
+    assert_eq!(phone.open_file(), phone.other());
+}
+
+/// 保存できないメモからは移らない。書いていた場所も変えない。
+#[cfg(unix)]
+#[test]
+fn a_note_that_cannot_be_saved_is_not_left() {
+    let mut phone = Phone::writing("ほか\n\n本文", 8);
+    phone.typed("★");
+    fs::remove_file(phone.other()).unwrap();
+    let mode = |phone: &Phone, mode| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(phone.folder(), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(&phone, 0o500);
+    let now = SystemTime::now();
+    phone.leave(now);
+    phone.come_back(now + STAYS + SECOND);
+    mode(&phone, 0o700);
+    assert_eq!(phone.text(), "ほか\n\n★本文");
+    assert_eq!(phone.state().edit.focus, 11);
+    assert!(matches!(phone.state().notice, Some(Notice::SaveFailed(_))));
+}
+
+/// 今日のノートが表で終わっていても、戻っただけでは書き換えない。
+#[test]
+fn coming_back_does_not_change_a_note_that_ends_with_a_table() {
+    let mut phone = Phone::start();
+    let text = "# 今日\n\n| a | b |\n| - | - |\n| c | d |";
+    let today = phone.open_file().to_owned();
+    fs::write(&today, text).unwrap();
+    phone.wait(0.1);
+    let now = SystemTime::now();
+    phone.leave(now);
+    phone.rt.update(|s, _| s.open_path(&today));
+    phone.come_back(now + STAYS + SECOND);
+    phone.wait(1.0);
+    phone.leave(now);
+    assert_eq!(fs::read_to_string(today).unwrap(), text);
 }
