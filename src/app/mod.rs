@@ -8,6 +8,7 @@ mod install;
 mod keys;
 mod naming;
 pub mod phone;
+mod phone_settings;
 mod popup;
 mod renaming;
 pub mod settings;

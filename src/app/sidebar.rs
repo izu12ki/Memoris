@@ -65,6 +65,11 @@ pub(super) fn touch(el: El, s: &State) -> El {
     if s.is_phone { el.h(FINGER) } else { el }
 }
 
+/// 枠の高さいっぱいを押しても、1 行の入力欄に入れるようにする。
+pub(super) fn touch_field(el: El, s: &State) -> El {
+    if s.is_phone { el.hit_slop_xy(10.0, 14.0) } else { el }
+}
+
 /// 右クリックで、ファイルのメニューを出す。スマホには、メモのファイルを見せる場所がない。
 pub fn with_file_menu(el: El, path: &Path, s: &State) -> El {
     if s.is_phone {
@@ -210,7 +215,7 @@ fn search_box(s: &State, dark: bool) -> El {
         .center_y()
         .radius(6.0)
         .fill(t.text.alpha(0.06))
-        .child(field)
+        .child(touch_field(field, s))
 }
 
 /// 検索の結果。同じメモの行は、題名の下にまとめる。

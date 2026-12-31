@@ -170,6 +170,10 @@ pub struct Words {
     pub rename_dated_detail: &'static str,
     pub rename_all: &'static str,
     pub cancel: &'static str,
+    /// スマホの設定で、今日のノートを置くフォルダの名前を変える欄。
+    pub daily_folder: &'static str,
+    pub daily_folder_detail: &'static str,
+    pub bad_daily_folder: &'static str,
     pub settings_file: &'static str,
     pub settings_file_detail: &'static str,
     pub open_file: &'static str,

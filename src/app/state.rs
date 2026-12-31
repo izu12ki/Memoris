@@ -3,6 +3,7 @@ use super::find::Find;
 use super::fonts::FontPage;
 use super::images::Images;
 use super::naming::Naming;
+use super::phone_settings::DailyField;
 use super::popup::Popup;
 use super::renaming::Dated;
 use super::settings::Tab;
@@ -124,6 +125,7 @@ pub struct State {
     pub syncing: Syncing,
     pub settings_tab: Tab,
     pub(super) sync_page: SyncPage,
+    pub(super) daily_field: DailyField,
     /// 設定の窓で、書体を選んでいる間だけある。
     pub(super) fonts: Option<FontPage>,
     /// 設定の窓で、まとめて題名に合わせるメモ。
@@ -170,6 +172,7 @@ impl State {
         recent.prune(None);
         let pins = Pins::load(config_dir.join("pinned.txt"));
         let edit = TextEdit::new("");
+        let daily_field = DailyField::new(&config.daily);
         State {
             is_phone: false,
             doc: None,
@@ -214,6 +217,7 @@ impl State {
             syncing: Syncing::default(),
             settings_tab: Tab::default(),
             sync_page: SyncPage::default(),
+            daily_field,
             fonts: None,
             dated: Dated::default(),
             settings: None,
@@ -388,6 +392,7 @@ impl State {
             || fields.into_iter().chain(popup).any(TextEdit::is_composing)
             || self.fonts.as_ref().is_some_and(FontPage::is_composing)
             || self.sync_page.is_composing()
+            || self.daily_field.is_composing()
     }
 
     fn show(&mut self, mut doc: Document) {

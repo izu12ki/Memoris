@@ -1,5 +1,6 @@
 //! `config.toml`。設定の画面から書き換える。手で書いたコメントは残す。
 use super::document::replace;
+use super::names::stem_for;
 use crate::sync::clean_url;
 use std::io::{self, ErrorKind};
 use std::ops::RangeInclusive;
@@ -87,6 +88,20 @@ impl Default for Config {
     }
 }
 
+/// 設定のファイルに書ける、今日のノートのフォルダか。
+fn is_daily_name(name: &str) -> bool {
+    Path::new(name).components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+}
+
+/// 画面で新しく決めてよい名前か。どの OS でも同じ名前で作れて、同期される名前だけにする。
+pub fn is_new_daily_name(name: &str) -> bool {
+    let portable = |part| match part {
+        Component::Normal(part) => part.to_str().is_some_and(|part| stem_for(part).as_deref() == Some(part)),
+        part => part == Component::CurDir,
+    };
+    !name.is_empty() && Path::new(name).components().all(portable)
+}
+
 impl Config {
     pub fn load(file: &Path) -> Result<Config, String> {
         let text = match fs::read_to_string(file) {
@@ -139,17 +154,17 @@ impl Config {
             float_on_top: on("float_on_top", default.float_on_top)?,
             sync_url: sync_url(&doc)?,
         };
-        let inside = |c| matches!(c, Component::Normal(_) | Component::CurDir);
-        if !Path::new(&config.daily).components().all(inside) {
+        if !is_daily_name(&config.daily) {
             return Err("daily must be a folder inside the notes folder".into());
         }
         Ok(config)
     }
 
     /// 画面で変えられる設定。None は、書かずに既定に任せるもの。
-    fn entries(&self) -> [(&'static str, Option<Value>); 15] {
+    fn entries(&self) -> [(&'static str, Option<Value>); 16] {
         let text = |v: &Option<String>| v.as_ref().map(Value::from);
         [
+            ("daily", Some(self.daily.as_str().into())),
             ("language", text(&self.language)),
             ("check_updates", Some(self.check_updates.into())),
             ("appearance", Some(self.appearance.name().into())),
@@ -389,6 +404,36 @@ mod tests {
             fs::write(&file, format!("daily = \"{bad}\"\n")).unwrap();
             assert!(Config::load(&file).unwrap_err().contains("daily"), "{bad}");
         }
+    }
+
+    /// PC の設定に書ける名前は、前と変えない。
+    #[test]
+    fn daily_may_be_the_notes_folder_itself() {
+        for (name, by_hand, typed) in [
+            ("daily", true, true),
+            ("メモ/日記", true, true),
+            (".", true, true),
+            ("", true, false),
+            (".x", true, false),
+            ("a/.x", true, false),
+            ("../x", false, false),
+            ("/x", false, false),
+            ("a:b", true, false),
+            ("a\\nb", true, false),
+        ] {
+            assert_eq!(is_daily_name(name), by_hand, "{name:?}");
+            assert_eq!(is_new_daily_name(name), typed, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_changed_daily_folder_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.toml");
+        let old = Config::default();
+        Config { daily: "日記".into(), ..old.clone() }.save_changes(&old, &file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap().matches("daily = \"日記\"\n").count(), 1);
+        assert_eq!(Config::load(&file).unwrap().daily, "日記");
     }
 
     /// 改名の前の設定とピン留めを引き継ぎ、二度目からは新しい方だけを使う。

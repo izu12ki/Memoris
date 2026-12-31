@@ -1,7 +1,7 @@
 //! メモを名前で探して開く一覧。なければ、その名前で作る。
 use super::emoji::fold;
 use super::popup::{Kind, Popup, card};
-use super::sidebar::FINGER;
+use super::sidebar::{FINGER, touch_field};
 use super::state::State;
 use crate::store;
 use rune::tok::{self, type_};
@@ -252,7 +252,7 @@ pub(super) fn view(s: &State, switcher: &Switcher, window: f32, dark: bool) -> E
     let mut card = card("switcher-card", w.go_to_note, dark)
         .w_full()
         .max_w(480.0)
-        .child(row().w_full().h(46.0).px(PAD + 10.0).center_y().child(field));
+        .child(row().w_full().h(46.0).px(PAD + 10.0).center_y().child(touch_field(field, s)));
     if rows > 0 {
         let height = row_height(s);
         let list = col().key("switcher-rows").w_full().growth(GrowthSpec::default()).virtual_rows(

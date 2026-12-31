@@ -1,7 +1,8 @@
 //! スマホの配置を、窓を出さずに確かめる。
 use memoris::app::phone::{Place, STAYS};
 use memoris::app::{self, Notice, State};
-use rune::{Env, Ime, Key, KeyEvent, Mods, Runtime};
+use memoris::store::Config;
+use rune::{App, AppSpec, Env, Ime, Key, KeyEvent, Mods, Runtime};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -610,4 +611,174 @@ fn coming_back_does_not_change_a_note_that_ends_with_a_table() {
     phone.wait(1.0);
     phone.leave(now);
     assert_eq!(fs::read_to_string(today).unwrap(), text);
+}
+
+/// 設定のページだけを、同じ状態で動かす。
+fn settings(width: f32) -> Phone {
+    let dir = tempfile::tempdir().unwrap();
+    let state = State::start_phone(dir.path().join("cfg"), dir.path().join("memo"), &["ja-JP".to_owned()]);
+    let size = (width, 780.0);
+    let spec = AppSpec::new("settings", size, || unreachable!(), app::settings::view);
+    let mut rt = App::new(spec).init(move || state).headless_runtime(size, Env::new(false, 2.0));
+    rt.set_safe_area(BARS);
+    rt.frame(0.0);
+    Phone { rt, dir }
+}
+
+const TABS: [&str; 3] = ["tab-general", "tab-appearance", "tab-editor"];
+
+impl Phone {
+    /// 中心から `dx`、`dy` ずれたところを押す。
+    fn tap_near(&mut self, key: &str, dx: f32, dy: f32) {
+        let r = self.rect(key);
+        let (x, y) = (r[0] + r[2] / 2.0 + dx, r[1] + r[3] / 2.0 + dy);
+        self.rt.pointer_move(x, y);
+        self.rt.pointer_down(x, y);
+        self.rt.pointer_up(x, y);
+        self.wait(0.3);
+    }
+    fn saved(&self) -> Config {
+        Config::load(&self.dir.path().join("cfg/config.toml")).unwrap()
+    }
+    /// 今日のノートのフォルダの名前を、`name` に打ち直して確定する。
+    fn name_daily(&mut self, name: &str) {
+        self.tap("daily-folder");
+        self.rt.key(KeyEvent { key: Key::Command('a'), mods: Mods { cmd: true, ..Mods::default() } });
+        if name.is_empty() {
+            self.rt.key(KeyEvent { key: Key::Backspace, mods: Mods::default() });
+        } else {
+            self.typed(name);
+        }
+        self.rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+        self.wait(0.1);
+    }
+}
+
+#[test]
+fn settings_fit_a_phone() {
+    for lang in ["ja", "en", "de", "fr"] {
+        let mut phone = settings(360.0);
+        phone.rt.update(|s, tx| s.configure(tx, |c| c.language = Some(lang.to_owned())));
+        phone.wait(0.1);
+        let tops = TABS.map(|tab| phone.rect(tab)[1]);
+        assert!(tops[0] >= BARS[0] && tops.iter().all(|top| *top == tops[0]), "{tops:?}");
+        for tab in TABS {
+            phone.tap(tab);
+            for e in phone.rt.elements() {
+                let [x, y, w, h] = e.rect;
+                assert!(x >= 0.0 && x + w <= 360.5, "{lang} {tab} {:?} {:?} {:?}", e.key, e.text, e.rect);
+                let is_button = e.role == "button" && e.key.is_some();
+                assert!(!is_button || h >= FINGER, "{lang} {tab} {:?} {h} {y}", e.key);
+            }
+        }
+    }
+}
+
+/// 小さく見える部品も、指の幅で押せる。
+#[test]
+fn small_settings_can_be_pressed_with_a_finger() {
+    let mut phone = settings(360.0);
+    phone.tap("tab-editor");
+    let before = phone.state().config.spellcheck;
+    phone.tap_near("spellcheck", 0.0, 20.0);
+    assert_ne!(phone.state().config.spellcheck, before);
+    phone.tap_near("spellcheck", 0.0, -20.0);
+    assert_eq!(phone.state().config.spellcheck, before);
+    phone.tap("tab-appearance");
+    phone.tap_near("accent-2", 0.0, 20.0);
+    assert_eq!(phone.state().config.accent, 2);
+}
+
+#[test]
+fn settings_show_only_what_works_on_a_phone() {
+    let mut phone = settings(412.0);
+    let mut seen = vec![];
+    let mut shown = String::new();
+    for tab in TABS {
+        phone.tap(tab);
+        seen.extend(phone.rt.elements().into_iter().filter_map(|e| e.key.map(|key| key.to_string())));
+        shown += &phone.shown();
+    }
+    let has = |key: &str| seen.iter().any(|k| k == key);
+    for key in
+        ["language", "daily-folder", "appearance", "accent-0", "font-size", "spellcheck", "settings-back"]
+    {
+        assert!(has(key), "{key} がない");
+    }
+    for key in [
+        "tab-sync",
+        "change-folder",
+        "open-file",
+        "check-now",
+        "check-updates",
+        "releases",
+        "text-font",
+        "mono-font",
+        "interface-font",
+        "indent-with-tabs",
+        "indent-width",
+    ] {
+        assert!(!has(key), "{key} がある");
+    }
+    assert!(shown.contains(env!("CARGO_PKG_VERSION")));
+    assert!(!shown.contains(phone.state().words().not_published));
+}
+
+#[test]
+fn the_daily_folder_can_be_changed() {
+    let mut phone = settings(412.0);
+    let before = phone.open_file().to_owned();
+    phone.name_daily("日記");
+    assert_eq!(phone.saved().daily, "日記");
+    let today = jiff::ZonedDateTime::now().date();
+    phone.rt.update(|s, _| s.open_today(today));
+    assert_eq!(phone.open_file(), phone.folder().join(format!("日記/{today}.md")));
+    assert!(before.is_file() && before.starts_with(phone.folder().join("daily")));
+}
+
+/// Enter を押さずに欄を離れても、確定する。
+#[test]
+fn leaving_the_field_sets_the_daily_folder() {
+    let mut phone = settings(412.0);
+    phone.tap("daily-folder");
+    phone.typed("2");
+    assert_eq!(phone.state().config.daily, "daily");
+    phone.tap("tab-editor");
+    assert_eq!(phone.saved().daily, "daily2");
+}
+
+#[test]
+fn a_bad_daily_folder_is_refused() {
+    let mut phone = settings(412.0);
+    for bad in ["", "  ", "../x", "/x", ".x", "a/.x", "a\\b", "a:b"] {
+        phone.name_daily(bad);
+        assert_eq!(phone.state().config.daily, "daily", "{bad:?}");
+        assert!(phone.shown().contains(phone.state().words().bad_daily_folder), "{bad:?}");
+    }
+    phone.name_daily("メモ/日記/");
+    assert_eq!(phone.state().config.daily, "メモ/日記");
+    assert!(!phone.shown().contains(phone.state().words().bad_daily_folder));
+}
+
+/// キーボードを出しても、打っている欄が見える。
+#[test]
+fn the_field_stays_above_the_keyboard() {
+    let mut phone = settings(360.0);
+    phone.tap("daily-folder");
+    phone.rt.set_keyboard_inset(420.0);
+    phone.wait(0.5);
+    let field = phone.span("daily-folder");
+    assert!(field.0 >= BARS[0] && field.1 <= 780.0 - 420.0, "{field:?}");
+}
+
+/// 欄の端を押しても、打てる。
+#[test]
+fn fields_can_be_pressed_at_their_edges() {
+    let mut phone = settings(360.0);
+    phone.tap_near("daily-folder", 0.0, 18.0);
+    assert!(phone.rt.has_focus());
+    let mut phone = Phone::start();
+    phone.tap("toggle-sidebar");
+    phone.tap_near("search", 0.0, 18.0);
+    assert!(phone.rt.has_focus());
 }
