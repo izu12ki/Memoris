@@ -81,6 +81,7 @@ impl Ui {
         &self.rt.state.edit.text
     }
     /// 開いているメモと同じ名前のフォルダを置き、保存も、外の内容を読むこともできなくする。
+    #[cfg(unix)]
     fn block_saving(&self) {
         fs::remove_file(self.open_file()).unwrap();
         fs::create_dir(self.open_file()).unwrap();
