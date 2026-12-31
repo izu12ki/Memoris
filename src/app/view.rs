@@ -2,7 +2,7 @@
 use super::editor::editor;
 use super::popup::help_button;
 use super::settings_sync;
-use super::sidebar::{SIDE, bar, button, sidebar, with_file_menu};
+use super::sidebar::{FINGER, SIDE, bar, button, sidebar, touch, with_file_menu};
 use super::state::{Notice, State};
 use super::table::GUTTER;
 use super::within::find_bar;
@@ -17,26 +17,35 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let dark = s.dark(cx.system_dark());
     let t = tok::theme(dark);
     let side = s.doc.is_some() && s.sidebar_open;
-    let main = match &s.doc {
-        Some(_) => page(s, cx.window_width() - if side { SIDE } else { 0.0 }, dark),
-        None => welcome(s, dark),
+    // OS の帯とキーボードに隠れるところ。上、右、下、左。
+    let [top, right, bottom, left] = if s.is_phone {
+        let [top, right, bottom, left] = cx.safe_area();
+        [top, right, bottom.max(cx.keyboard_inset()), left]
+    } else {
+        [0.0; 4]
     };
-    let toggle = s.doc.is_some() && !side;
-    let mut right =
-        col().grow(1.0).min_w(0.0).h_full().child(bar(s, toggle.then(|| cx.titlebar_inset()), dark));
-    if let Some(notice) = &s.notice {
-        right = right.child(banner(s, notice, dark));
-    }
-    if let Some(count) = s.syncing.question() {
-        right = right.child(many_gone(s, count, dark));
-    }
+    let notice = s.notice.as_ref().map(|notice| banner(s, notice, dark));
+    let question = s.syncing.question().map(|count| many_gone(s, count, dark));
+    let strips = notice.into_iter().chain(question).collect();
     let mut root = row().w_full().h_full().fill(t.bg);
-    if side {
-        root = root.child(sidebar(s, cx.titlebar_inset(), dark));
+    if s.is_phone && side {
+        root = root.child(sidebar(s, 0.0, strips, dark));
+    } else {
+        let main = match &s.doc {
+            Some(_) => page(s, cx.window_width() - left - right - if side { SIDE } else { 0.0 }, dark),
+            // フォルダを作れなかった。選び直せないので、知らせだけを出す。
+            None if s.is_phone => el().grow(1.0),
+            None => welcome(s, dark),
+        };
+        if side {
+            root = root.child(sidebar(s, cx.titlebar_inset(), vec![], dark));
+        }
+        let toggle = s.doc.is_some() && !side;
+        let top = bar(s, toggle.then(|| cx.titlebar_inset()), dark);
+        root = root.child(col().grow(1.0).min_w(0.0).h_full().child(top).children(strips).child(main));
     }
-    root = root.child(right.child(main));
     if let Some(popup) = &s.popup {
-        root = root.child(popup.view(s, cx.window_height(), dark));
+        root = root.child(popup.view(s, cx.window_height() - top - bottom, dark));
     }
     if s.holds_row() {
         // 端を越えて、下の欄や上の帯までマウスが出ても、続けて動かす。
@@ -45,7 +54,11 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if s.quitting {
         root = root.child(quit_question(s, dark));
     }
-    root
+    if !s.is_phone {
+        return root;
+    }
+    let fill = if side { t.card } else { t.bg };
+    col().w_full().h_full().pt(top).pr(right).pb(bottom).pl(left).fill(fill).child(root.grow(1.0).min_h(0.0))
 }
 
 /// 保存できないまま終了するかの確認。
@@ -92,13 +105,14 @@ fn page(s: &State, width: f32, dark: bool) -> El {
     let name = s.doc.as_ref().and_then(|d| d.path.file_name()).unwrap_or_default().to_string_lossy();
     let saved = if s.is_saved() { w.saved } else { w.unsaved };
     let status = format!("{name}  ·  {} {}  ·  {saved}", s.edit.text.chars().count(), w.characters);
+    let (margin, height, help) = if s.is_phone { (20.0, FINGER, FINGER) } else { (48.0, 30.0, 26.0) };
     // 両端の余白と、「?」と、その間の空き
-    let room = width - 48.0 - 8.0 - 26.0 - 3.0 * 12.0;
+    let room = width - margin - 8.0 - help - 3.0 * 12.0;
     let sync = settings_sync::status(s, room, &name, &status, dark);
     let mut status =
         text(status).key("status").font(type_::LABEL).color(t.text_secondary).truncate().min_w(0.0);
     if let Some(doc) = &s.doc {
-        status = with_file_menu(status, &doc.path);
+        status = with_file_menu(status, &doc.path, s);
     }
     // 行をつかんで上か下の端に寄せたら、続きを見せる。動かし始めてからでは、間に合わない。
     let edge = DragAutoScroll::default().on_pointer_drag(s.holds_row());
@@ -107,8 +121,8 @@ fn page(s: &State, width: f32, dark: bool) -> El {
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .pl(48.0 - GUTTER)
-        .pr(48.0)
+        .pl(margin - GUTTER)
+        .pr(margin)
         .pt(6.0)
         .scroll(ScrollSpec::default())
         .scroll_drag_auto_scroll(edge);
@@ -121,8 +135,8 @@ fn page(s: &State, width: f32, dark: bool) -> El {
     page.child(scroll.child(editor(s, dark)).child(below)).child(
         row()
             .w_full()
-            .h(30.0)
-            .pl(48.0)
+            .h(height)
+            .pl(margin)
             .pr(8.0)
             .gap(12.0)
             .center_y()
@@ -196,23 +210,31 @@ pub(super) fn with(message: &str, detail: &str) -> String {
 
 fn banner(s: &State, notice: &Notice, dark: bool) -> El {
     let w = s.words();
-    let close = button("notice-close", w.close, false, dark).on_press(State::dismiss);
-    strip("notice", notice.message(w), close, dark)
+    let close = touch(button("notice-close", w.close, false, dark), s).on_press(State::dismiss);
+    strip(s, "notice", notice.message(w), close, dark)
 }
 
 /// 本文の上に出す、閉じられる 1 行。
-fn strip(key: &'static str, message: String, close: El, dark: bool) -> El {
+fn strip(s: &State, key: &'static str, message: String, close: El, dark: bool) -> El {
     let t = tok::theme(dark);
     let message = text(message).font(type_::LABEL).color(t.text).wrap().grow(1.0).min_w(0.0);
     let line = row().w_full().gap(12.0).center_y().child(message).child(close);
-    col().key(key).role("alert").w_full().px(48.0).py(8.0).gap(8.0).fill(t.press).child(line)
+    col()
+        .key(key)
+        .role("alert")
+        .w_full()
+        .px(if s.is_phone { 20.0 } else { 48.0 })
+        .py(8.0)
+        .gap(8.0)
+        .fill(t.press)
+        .child(line)
 }
 
 /// 消えたメモをどうするかの問い。ほかの知らせとは別に出すので、互いに隠さない。
 fn many_gone(s: &State, count: usize, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
     let choice = |key: &'static str, label: &str, answer: Answer| {
-        button(key, label, false, dark)
+        touch(button(key, label, false, dark), s)
             .focusable(true)
             .border(1.0, t.text_secondary.alpha(0.3))
             .on_press(move |s: &mut State| s.answer_many_gone(answer.clone()))
@@ -225,6 +247,6 @@ fn many_gone(s: &State, count: usize, dark: bool) -> El {
         .gap(10.0)
         .child(choice("restore-from-server", w.restore_from_server, Answer::RestoreFromServer))
         .child(choice("delete-everywhere", w.delete_everywhere, delete));
-    let close = button("many-gone-close", w.close, false, dark).on_press(State::close_question);
-    strip("many-gone", w.many_gone.replace("{n}", &count.to_string()), close, dark).child(answers)
+    let close = touch(button("many-gone-close", w.close, false, dark), s).on_press(State::close_question);
+    strip(s, "many-gone", w.many_gone.replace("{n}", &count.to_string()), close, dark).child(answers)
 }

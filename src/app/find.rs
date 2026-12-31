@@ -179,6 +179,9 @@ impl State {
                 tx.scroll_to_instant("page", 0.0, 0.0);
             }
         }
+        if self.is_phone {
+            self.stop_writing();
+        }
     }
 
     /// 見つかったところを選ぶ。表の中ならセルに入り、true を返す。

@@ -1,6 +1,7 @@
 //! 本文の上に開くもの。絵文字の一覧、キーの一覧、メモを探す一覧。
 use super::emoji::{self, Picker};
 use super::keys::Command;
+use super::sidebar::FINGER;
 use super::state::State;
 use super::switcher::{self, Switcher};
 use super::within;
@@ -86,8 +87,7 @@ impl State {
         };
         self.finish_typing();
         self.find.query.finish_composition();
-        self.edit.focused = false;
-        self.tables.edit.focused = false;
+        self.stop_writing();
         self.find.query.focused = false;
         self.within.query.finish_composition();
         self.within.query.focused = false;
@@ -101,9 +101,12 @@ impl State {
     pub fn close_popup(&mut self) {
         let Some(popup) = self.popup.take() else { return };
         self.focus_editor();
+        if self.is_phone {
+            // ボタンを押したときに、キーボードは閉じている。
+            self.stop_writing();
+        }
         if let Some(field) = popup.from {
-            self.edit.focused = false;
-            self.tables.edit.focused = false;
+            self.stop_writing();
             match field {
                 Field::Search => self.find.query.focused = true,
                 Field::Within => self.within.query.focused = true,
@@ -139,12 +142,13 @@ impl State {
 pub(super) fn help_button(s: &State, dark: bool) -> El {
     let t = tok::theme(dark);
     let w = s.words();
-    row()
-        .key(HELP)
-        .role("button")
-        .label(w.shortcuts)
-        .help(format!("{}  {}", w.shortcuts, keys("⌘/")))
-        .size(26.0, 26.0)
+    let button = row().key(HELP).role("button");
+    let button = if s.is_phone {
+        button.label(w.writing).size(FINGER, FINGER)
+    } else {
+        button.label(w.shortcuts).help(format!("{}  {}", w.shortcuts, keys("⌘/"))).size(26.0, 26.0)
+    };
+    button
         .center()
         .radius(6.0)
         .hover(t.hover)
@@ -166,8 +170,11 @@ pub(super) fn card(key: &str, label: &str, dark: bool) -> El {
         .shadow(6.0, 24.0, Color::BLACK.alpha(0.2))
 }
 
+/// キーの一覧。スマホでは、書き方の一覧。
 fn shortcuts(s: &State, window: f32, dark: bool) -> El {
     let (t, w) = (tok::theme(dark), s.words());
+    let (title, lines) =
+        if s.is_phone { (w.writing, &w.writing_list[..]) } else { (w.shortcuts, &w.shortcut_list[..]) };
     let mut list = col()
         .key("shortcut-list")
         .w_full()
@@ -177,22 +184,24 @@ fn shortcuts(s: &State, window: f32, dark: bool) -> El {
         .px(16.0)
         .pb(10.0)
         .scroll(ScrollSpec::default());
-    for (n, (chord, action)) in w.shortcut_list.into_iter().enumerate() {
+    for (n, (chord, action)) in lines.iter().enumerate() {
         if n > 0 {
             list = list.child(el().w_full().h(1.0).fill(t.separator));
         }
         let chord = text(keys(chord)).font(type_::LABEL).color(t.text).wrap();
-        let action = text(action).font(type_::LABEL).color(t.text_secondary).wrap().grow(1.0).min_w(0.0);
+        let action = text(*action).font(type_::LABEL).color(t.text_secondary).wrap().grow(1.0).min_w(0.0);
         list = list.child(
             row().w_full().py(6.0).gap(12.0).center_y().child(row().w(112.0).child(chord)).child(action),
         );
     }
-    let title = text(w.shortcuts).font(type_::BODY).color(t.text);
-    card("shortcuts-card", w.shortcuts, dark)
-        .w(400.0)
-        .child(row().w_full().px(16.0).pt(14.0).pb(8.0).child(title))
-        .child(list)
-        .anchored_fit(HELP, Side::Top, Align::End, 6.0)
+    let card = card("shortcuts-card", title, dark);
+    let title = text(title).font(type_::BODY).color(t.text);
+    card.w(400.0).child(row().w_full().px(16.0).pt(14.0).pb(8.0).child(title)).child(list).anchored_fit(
+        HELP,
+        Side::Top,
+        Align::End,
+        6.0,
+    )
 }
 
 /// macOS でなければ、キーの記号を名前にする。

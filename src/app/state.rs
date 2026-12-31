@@ -249,6 +249,10 @@ impl State {
         // 開いているメモを選んだのなら、離れるときに名前が変わっても、同じメモを開く。
         let own = !self.is_new_note() && self.doc.as_ref().is_some_and(|d| d.path == path);
         self.switch(|s| Document::open(s.doc.as_ref().filter(|_| own).map_or(path, |d| &d.path)));
+        if self.is_phone {
+            // 読むことが多いので、押すまでキーボードを出さない。
+            self.stop_writing();
+        }
     }
 
     pub fn open_today(&mut self, date: Date) {
@@ -318,6 +322,7 @@ impl State {
         match open(self) {
             // もう開いているなら、キャレットと取り消しの履歴を残す。
             Ok(doc) if self.doc.as_ref().is_some_and(|d| d.path == doc.path && d.text == doc.text) => {
+                self.show_page();
                 self.focus_editor();
                 None
             }
@@ -335,6 +340,7 @@ impl State {
                     self.notice = None;
                 }
                 let from = self.doc.as_ref().map(|d| d.path.clone()).filter(|path| *path != doc.path);
+                self.show_page();
                 self.show(doc);
                 from
             }
@@ -350,12 +356,13 @@ impl State {
         }
     }
 
-    /// 続きを本文に書けるようにする。
+    /// 続きを本文に書けるようにする。スマホの一覧の裏にある本文には、書けない。
     pub(super) fn focus_editor(&mut self) {
         // 表の中で書いていたなら、そのセルに戻る。
         let in_cell = self.tables.cell.is_some();
-        self.edit.focused = !in_cell;
-        self.tables.edit.focused = in_cell;
+        let is_shown = !(self.is_phone && self.sidebar_open);
+        self.edit.focused = is_shown && !in_cell;
+        self.tables.edit.focused = is_shown && in_cell;
         self.find.query.focused = false;
         self.find.query.finish_composition();
         self.within.query.focused = false;
@@ -475,6 +482,9 @@ impl State {
 
     /// 開閉し、次の起動のために覚える。覚えられなくても、開閉はできる。
     pub fn toggle_sidebar(&mut self) {
+        if self.is_phone {
+            return self.toggle_list();
+        }
         self.sidebar_open = !self.sidebar_open;
         let mark = self.config_dir.join(CLOSED);
         let _ = if self.sidebar_open {

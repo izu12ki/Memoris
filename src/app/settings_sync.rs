@@ -1,5 +1,6 @@
 //! 設定の「同期」のページと、本文の右下に出す同期の様子。
 use super::settings::{Tab, framed, item};
+use super::sidebar::touch;
 use super::state::{Notice, State};
 use super::sync::{Handing, KeyProblem, NotConnected, Phase};
 use super::view::with;
@@ -544,11 +545,10 @@ pub(super) fn status(s: &State, room: f32, name: &str, line: &str, dark: bool) -
     let shown = if fits(name, &label) { label.clone() } else { "!".to_owned() };
     let color = if is_warning { warning(dark) } else { t.text_secondary };
     Some(
-        row()
+        touch(row().h(26.0), s)
             .key("sync-usage")
             .role("button")
             .label(label)
-            .h(26.0)
             .px(PADDING)
             .center_y()
             .radius(6.0)
