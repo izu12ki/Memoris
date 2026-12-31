@@ -21,6 +21,10 @@ impl<T: Transport> Round<'_, T> {
     pub(super) fn load_moves(&mut self) {
         let _writing = writing_after_others();
         self.moves = Moves::load(&self.places.moves);
+        // 同じ名前のファイルがまたあるなら、消したのは前のメモ。残すと、後でなくなったときに、理由が分からなくても尋ねない。
+        // 忘れられなくても、次に調べるときにまた試す
+        let is_gone = |path: &str| fs::symlink_metadata(self.places.folder.join(path)).is_err();
+        let _ = Chosen::keep(&self.places.chosen, is_gone);
         self.chosen = Chosen::load(&self.places.chosen);
         for (old, _) in self.moves.iter() {
             // 前の名前のファイルがまたあるなら、その名前は、もう別のメモのもの
@@ -36,7 +40,7 @@ impl<T: Transport> Round<'_, T> {
         self.chosen.has(key) || self.moves.get(key).is_some_and(|to| self.chosen.has(to))
     }
 
-    /// 送り終えたものと、またファイルがあるものを忘れる。残すと、後でなくなったときに、理由が分からなくても尋ねない。
+    /// 送り終えたものと、ほかの端末の直しが届いて、またファイルがあるものを忘れる。
     pub(super) fn prune_chosen(&self) {
         if self.chosen == Chosen::default() {
             return;

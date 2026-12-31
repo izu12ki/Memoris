@@ -5835,6 +5835,28 @@ fn notes_deleted_in_the_app_leave_the_server_without_a_question() {
     assert!(folder.join("t.md").exists());
 }
 
+/// 書き換えでなく削除として届けば、ほかの端末は 30 日の控えを残す。
+#[test]
+fn todays_note_deleted_in_the_app_is_deleted_on_the_server() {
+    let cloud = Cloud::new();
+    let mut ui = Ui::synced("a", &cloud);
+    let day = jiff::ZonedDateTime::now().date();
+    let (name, file) = (format!("daily/{day}.md"), ui.notes().join(format!("daily/{day}.md")));
+    ui.rt.update(|s, _| s.open_today(day));
+    ui.rt.ime(Ime::Commit("今日".into()));
+    ui.poll();
+    ui.rt.update(|s, _| s.flush());
+    ui.sync_now();
+    assert!(cloud.text(&name).unwrap().contains("今日"));
+    ui.rt.update(|s, _| s.delete_note(&file));
+    ui.sync_now();
+    assert_eq!((ui.phase(), cloud.text(&name)), (&Phase::Ready, None));
+    ui.rt.update(|s, _| s.undo_delete());
+    ui.sync_now();
+    ui.sync_now();
+    assert!(cloud.text(&name).unwrap().contains("今日"));
+}
+
 /// PC では Finder などで消せるので、出さない。
 #[test]
 fn a_long_press_does_nothing_on_a_pc() {

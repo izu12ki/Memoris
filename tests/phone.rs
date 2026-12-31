@@ -1096,37 +1096,35 @@ fn a_note_that_cannot_be_put_away_stays() {
     assert!(matches!(phone.state().notice, Some(Notice::NotDeleted(_))));
 }
 
-/// 開き直すと空の今日のノートができるが、それを残して別の名前にはしない。
+/// 空の今日のノートを作り直すと、同期では消したことにならないので、新しいメモに移る。
 #[test]
-fn todays_note_comes_back_under_its_own_name() {
+fn todays_note_is_gone_until_it_is_brought_back() {
     let mut phone = Phone::with_another();
     let (today, text) = (phone.today(), phone.text().to_owned());
     let title = phone.titles().into_iter().find(|title| *title != "ほか").unwrap().to_owned();
     phone.delete(&title);
-    assert_eq!(phone.open_file(), today);
-    assert!(!phone.text().contains("今日"));
+    phone.wait(6.0);
+    assert!(!today.exists() && phone.open_file() != today && phone.has("side"));
     phone.tap("undo-delete");
-    phone.wait(0.5);
+    assert!(phone.has("side"));
     assert_eq!((phone.open_file(), phone.text()), (&*today, &*text));
     assert_eq!(fs::read_to_string(&today).unwrap(), text);
-    assert_eq!(fs::read_dir(today.parent().unwrap()).unwrap().count(), 1);
 }
 
-/// 消した後に今日のノートへ書いていたら、どちらも残す。
+/// 後で開いてできた空の今日のノートとは入れ替え、何か書いていたら、どちらも残す。
 #[test]
-fn todays_note_never_replaces_what_was_written_since() {
-    let mut phone = Phone::with_another();
-    let today = phone.today();
-    let title = phone.titles().into_iter().find(|title| *title != "ほか").unwrap().to_owned();
-    phone.delete(&title);
-    phone.back();
-    phone.rt.update(|s, _| s.edit.focused = true);
-    phone.typed("新しい");
-    phone.rt.update(|s, _| s.undo_delete());
-    phone.wait(0.5);
-    assert!(fs::read_to_string(&today).unwrap().contains("新しい"));
-    let second = today.with_file_name(format!("{} 2.md", today.file_stem().unwrap().to_str().unwrap()));
-    assert!(fs::read_to_string(second).unwrap().contains("今日"));
+fn a_daily_note_replaces_only_an_unwritten_one() {
+    let day = jiff::ZonedDateTime::now().date();
+    for (now, name) in [("", format!("{day}.md")), ("新しい", format!("{day} 2.md"))] {
+        let mut phone = deleted_notes(&[(&format!("daily/{day} (removed 2126-12-28 153045).md"), "前の")]);
+        fs::write(phone.today(), format!("# {day}\n\n{now}")).unwrap();
+        phone.rt.update(|s, _| s.check_disk());
+        phone.tap("trash-0");
+        phone.tap("restore");
+        let read = |name: &str| fs::read_to_string(phone.today().with_file_name(name)).unwrap();
+        assert_eq!(read(&name), "前の");
+        assert!(now.is_empty() || read(&format!("{day}.md")).contains(now));
+    }
 }
 
 #[test]

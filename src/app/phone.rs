@@ -156,7 +156,7 @@ impl State {
         }
     }
 
-    fn is_in_today(&self) -> bool {
+    pub(super) fn is_in_today(&self) -> bool {
         let name = format!("{}.md", now_local().date());
         self.doc.as_ref().is_some_and(|d| d.path.file_name().is_some_and(|n| n == name.as_str()))
     }
