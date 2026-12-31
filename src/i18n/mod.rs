@@ -325,6 +325,11 @@ pub struct SyncWords {
     pub no_key_yet: &'static str,
     /// 前の接続があり、鍵を扱えないためにつなげなかったとき、理由の後に続ける。
     pub stop_first: &'static str,
+    /// ここから、スマホだけの言葉。`{copy}` と `{paste}` は、接続コードのボタンの名前。
+    pub phone_start: &'static str,
+    pub only_here: &'static str,
+    pub all_images: &'static str,
+    pub phone_fix_key: &'static str,
 }
 
 impl Lang {

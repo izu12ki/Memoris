@@ -313,5 +313,9 @@ pub(super) const WORDS: Words = Words {
         fix_key: "Ist ein anderes Gerät verbunden, dort den Verbindungscode kopieren und hier auf „{paste}“ klicken. Sonst auf „{copy}“ klicken, den Schlüssel in Cloudflare bei MEMORIS_KEY des Workers einsetzen und dann auf „{retry}“ klicken.",
         no_key_yet: "Zuerst auf „Synchronisierung starten“ klicken, um einen Schlüssel zu erzeugen, oder einen Verbindungscode einsetzen.",
         stop_first: "Falls es weiter nicht klappt, zuerst auf „Synchronisierung beenden“ klicken und dann neu verbinden.",
+        phone_start: "Zuerst die Synchronisierung in Memoris am Computer einrichten. Dort in den Einstellungen unter „Synchronisierung“ auf „{copy}“ tippen. Den Code an dieses Smartphone senden, kopieren und unten auf die Schaltfläche tippen.",
+        only_here: "Ohne Synchronisierung werden beim Löschen der App auch die Notizen auf diesem Smartphone gelöscht.",
+        all_images: "Auch alle Bilder werden geladen. Ohne WLAN verbraucht das mobile Daten.",
+        phone_fix_key: "Auf einem synchronisierten Gerät auf „{copy}“ tippen. Den Code an dieses Smartphone senden, kopieren und auf „{paste}“ tippen.",
     },
 };

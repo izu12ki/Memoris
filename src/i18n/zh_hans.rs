@@ -310,5 +310,9 @@ pub(super) const WORDS: Words = Words {
         fix_key: "如果其他设备已连接，请拷贝那台设备的连接码，然后在这里按“{paste}”。如果没有，请按“{copy}”，在 Cloudflare 中粘贴到 Worker 的 MEMORIS_KEY，再按“{retry}”。",
         no_key_yet: "请先按“开始同步”生成密钥，或粘贴连接码。",
         stop_first: "如果仍无法连接，请先按“停止同步”，再重新连接。",
+        phone_start: "请先在电脑的 Memoris 上设置同步。在电脑设置的“同步”中按“{copy}”，把连接码发送到此手机并拷贝，然后按下面的按钮。",
+        only_here: "不同步时，删除 App 也会删除此手机上的笔记。",
+        all_images: "图片也会全部下载。使用移动网络时会消耗相应的流量。",
+        phone_fix_key: "在已同步的设备上按“{copy}”，把连接码发送到此手机并拷贝，然后按“{paste}”。",
     },
 };

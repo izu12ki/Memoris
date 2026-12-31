@@ -207,7 +207,36 @@ impl State {
 
 /// ページの中の、線で区切るまとまり。
 pub(super) fn rows(s: &State, dark: bool) -> Vec<El> {
-    if s.is_connected() { connected(s, dark) } else { unconnected(s, dark) }
+    match (s.is_connected(), s.is_phone) {
+        (true, _) => connected(s, dark),
+        (false, false) => unconnected(s, dark),
+        (false, true) => unconnected_phone(s, dark),
+    }
+}
+
+/// Cloudflare の用意は PC で行い、スマホでは接続コードを貼り付けるだけにする。
+fn unconnected_phone(s: &State, dark: bool) -> Vec<El> {
+    let w = &s.words().sync;
+    let state = quiet(if s.syncing.phase == Phase::Connecting { w.connecting } else { w.off }, dark);
+    let about = block("sync-about")
+        .pt(0.0)
+        .child(item(w.tab, w.about, state, dark))
+        .child(quiet(w.only_here, dark))
+        .child(quiet(w.not_encrypted, dark));
+    vec![about, paste(s, dark).child(quiet(w.all_images, dark))]
+}
+
+/// スマホで、接続コードを貼り付けるところ。うまくいかなかった理由は、ボタンの下に出す。
+fn paste(s: &State, dark: bool) -> El {
+    let w = &s.words().sync;
+    let paste = touch(framed("paste-code", w.paste_code, dark), s).on_press(State::paste_code);
+    let mut rows = block("sync-address")
+        .child(quiet(&w.phone_start.replace("{copy}", w.copy_code), dark))
+        .child(row().child(paste));
+    if let Some(why) = failure(s, w.connect) {
+        rows = rows.child(said("sync-failure", why, dark));
+    }
+    rows
 }
 
 fn unconnected(s: &State, dark: bool) -> Vec<El> {
@@ -276,12 +305,13 @@ fn connected(s: &State, dark: bool) -> Vec<El> {
             None => w.never.to_owned(),
         },
     };
-    let now = framed("sync-now", w.now, dark).on_press(State::sync_now);
+    let now = touch(framed("sync-now", w.now, dark), s).on_press(State::sync_now);
     let mut head = block("sync-head").pt(0.0).pb(4.0).child(item(w.tab, &state, now, dark));
-    if let Some(problem) = problem(s.syncing.settled(), w) {
+    if let Some(problem) = problem(s) {
         head = head.child(said("sync-problem", problem, dark));
         if *s.syncing.settled() == Phase::Stopped(Stopped::FolderChanged) {
-            let this = framed("sync-this-folder", w.use_this_folder, dark).on_press(State::sync_this_folder);
+            let this = touch(framed("sync-this-folder", w.use_this_folder, dark), s)
+                .on_press(State::sync_this_folder);
             head = head.child(row().child(this));
             if s.sync_page.is_for_folder
                 && let Some(why) = failure(s, w.use_this_folder)
@@ -303,7 +333,7 @@ fn connected(s: &State, dark: bool) -> Vec<El> {
     }
     rows.extend(skipped(s, dark));
 
-    let copy = framed("copy-code", w.copy_code, dark)
+    let copy = touch(framed("copy-code", w.copy_code, dark), s)
         .disabled(s.syncing.account().is_none())
         .on_press(State::copy_code);
     let mut code = block("sync-code").child(beside(copy, w.code_detail, dark));
@@ -312,23 +342,30 @@ fn connected(s: &State, dark: bool) -> Vec<El> {
     }
     rows.push(code);
 
-    let removed = framed("open-removed", w.open_removed, dark).on_press(State::open_removed);
-    rows.push(block("sync-removed").child(beside(removed, w.removed_detail, dark)));
+    // スマホでは、「一般」の「消したメモ」から戻す
+    if !s.is_phone {
+        let removed = framed("open-removed", w.open_removed, dark).on_press(State::open_removed);
+        rows.push(block("sync-removed").child(beside(removed, w.removed_detail, dark)));
+    }
 
     // 「つなぎ直す」で出たり消えたりするものより上に置く。下にあると、続けて押したときに、この場所に来る
-    let stop = framed("sync-stop", w.stop, dark).on_press(State::disconnect);
+    let stop = touch(framed("sync-stop", w.stop, dark), s).on_press(State::disconnect);
     rows.push(block("sync-stopping").child(beside(stop, w.stop_detail, dark)));
 
     if !s.needs_key() {
-        let reconnect = framed("sync-reconnect", w.reconnect, dark).on_press(|s: &mut State| {
+        let reconnect = touch(framed("sync-reconnect", w.reconnect, dark), s).on_press(|s: &mut State| {
             let shows = s.asks_address();
             (s.sync_page.is_reconnecting, s.sync_page.failure) = (!shows, None);
         });
         rows.push(block("sync-reconnecting").child(beside(reconnect, w.reconnect_detail, dark)));
     }
     if s.asks_address() {
-        rows.push(keys(s, dark));
-        rows.push(address(s, dark));
+        if s.is_phone {
+            rows.push(paste(s, dark));
+        } else {
+            rows.push(keys(s, dark));
+            rows.push(address(s, dark));
+        }
     }
     rows
 }
@@ -423,7 +460,18 @@ fn said(key: &'static str, words: String, dark: bool) -> El {
 }
 
 /// 止まっているなら、何が起きたかと、次にすること。
-fn problem(phase: &Phase, w: &SyncWords) -> Option<String> {
+fn problem(s: &State) -> Option<String> {
+    let (phase, w) = (s.syncing.settled(), &s.words().sync);
+    if s.is_phone {
+        let fix = match phase {
+            Phase::NoKey(why) => paste_again_for(why, w),
+            Phase::Stopped(why) => paste_again(why, w),
+            _ => None,
+        };
+        if fix.is_some() {
+            return fix;
+        }
+    }
     Some(match phase {
         Phase::Off | Phase::Connecting | Phase::NotConnected(_) | Phase::Ready | Phase::Syncing => {
             return None;
@@ -442,6 +490,24 @@ fn is_wrong_key(why: &Stopped) -> bool {
 fn fix_key(why: &str, w: &SyncWords, copy: &str, retry: &str) -> String {
     let fix = w.fix_key.replace("{paste}", w.paste_code).replace("{copy}", copy).replace("{retry}", retry);
     followed(why, &fix)
+}
+
+/// スマホで、鍵が違うときの直し方。鍵はスマホでは作らず、Worker の鍵も直さない。
+fn paste_again(why: &Stopped, w: &SyncWords) -> Option<String> {
+    match why {
+        Stopped::Unauthorized => Some(followed(w.wrong_key, &phone_fix(w))),
+        Stopped::Misconfigured => Some(w.server_without_key.to_owned()),
+        _ => None,
+    }
+}
+
+/// スマホで、鍵をなくしたか、壊れたときの直し方。
+fn paste_again_for(why: &KeyProblem, w: &SyncWords) -> Option<String> {
+    matches!(why, KeyProblem::Missing | KeyProblem::Damaged).then(|| phone_fix(w))
+}
+
+fn phone_fix(w: &SyncWords) -> String {
+    w.phone_fix_key.replace("{copy}", w.copy_code).replace("{paste}", w.paste_code)
 }
 
 /// 2 つの文を続ける。全角の句点の後には、空白を入れない。
@@ -491,6 +557,16 @@ fn failure(s: &State, retry: &str) -> Option<String> {
     let words = s.words();
     let w = &words.sync;
     let copy = if s.is_connected() { w.copy_key } else { w.start };
+    if let Some(Failure::NotConnected(why)) = s.sync_page.failure.as_ref().filter(|_| s.is_phone) {
+        let fix = match why {
+            NotConnected::Server(why) => paste_again(why, w),
+            NotConnected::Key(why) => paste_again_for(why, w),
+            _ => None,
+        };
+        if fix.is_some() {
+            return fix;
+        }
+    }
     let why = match s.sync_page.failure.as_ref()? {
         Failure::NotStarted(_) => return None,
         Failure::NotACode => w.not_a_code,
