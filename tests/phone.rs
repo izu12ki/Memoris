@@ -1546,3 +1546,187 @@ fn every_sync_button_is_large_enough_in_every_language() {
         }
     }
 }
+
+fn today() -> String {
+    format!("daily/{}.md", jiff::ZonedDateTime::now().date())
+}
+
+/// PC の今日のノート。
+fn pc_today() -> String {
+    format!("# {}\n\n- 会議\n- 買い物\n", jiff::ZonedDateTime::now().date())
+}
+
+impl Phone {
+    /// 控えも含めた、メモのファイルの数。
+    fn count(&self) -> usize {
+        fn count(folder: &Path) -> usize {
+            let all = fs::read_dir(folder).unwrap().map(|e| e.unwrap().path());
+            all.map(|path| if path.is_dir() { count(&path) } else { 1 }).sum()
+        }
+        count(&self.folder())
+    }
+}
+
+/// 開いた直後の、題名しかない今日のノートは、PC の分に置き換わり、その末尾から書ける。
+#[test]
+fn todays_note_from_the_pc_opens_at_its_end() {
+    for is_later in [false, true] {
+        let cloud = Cloud::connected();
+        if is_later {
+            cloud.put("別.md", "別");
+        } else {
+            cloud.put(&today(), &pc_today());
+        }
+        let mut phone = cloud.start();
+        phone.until("始まらない", |phone| phone.state().syncing.last.is_some());
+        if is_later {
+            // 開いたままにしている間に、PC で書き始めた
+            cloud.put(&today(), &pc_today());
+            phone.rt.update(|s, _| s.sync_now());
+        }
+        phone.until("届かない", |phone| phone.text() == pc_today());
+        phone.settle();
+        assert_eq!(phone.state().edit.focus, phone.text().len(), "{is_later}");
+        assert!(phone.state().edit.focused);
+        assert_eq!(phone.state().notice, None);
+        assert_eq!((phone.count(), cloud.text(&today())), (1 + usize::from(is_later), Some(pc_today())));
+        // 続けて届いても、まだ書いていなければ末尾のまま
+        cloud.put(&today(), &(pc_today() + "- 電話\n"));
+        phone.rt.update(|s, _| s.sync_now());
+        phone.until("届かない", |phone| phone.text().ends_with("電話\n"));
+        assert_eq!(phone.state().edit.focus, phone.text().len());
+        phone.typed("あ");
+        phone.wait(2.0);
+        phone.rt.update(|s, _| s.sync_now());
+        phone.until("送らない", |_| cloud.text(&today()).unwrap().ends_with("電話\nあ"));
+    }
+}
+
+/// 30 分過ぎて戻ったときも、末尾から始まる。
+#[test]
+fn coming_back_later_starts_at_the_end_of_the_note_from_the_pc() {
+    let cloud = Cloud::connected();
+    let mut phone = cloud.start();
+    phone.until("始まらない", |phone| phone.state().syncing.last.is_some());
+    phone.typed("スマホ\n");
+    phone.wait(5.0);
+    phone.settle();
+    phone.until("送らない", |_| cloud.text(&today()).is_some_and(|text| text.ends_with("スマホ\n")));
+    let now = SystemTime::now();
+    phone.leave(now);
+    let written = cloud.text(&today()).unwrap() + "PC\n";
+    cloud.put(&today(), &written);
+    phone.come_back(now + STAYS + SECOND);
+    phone.rt.update(|s, _| s.sync_now());
+    phone.until("届かない", |phone| phone.text() == written);
+    assert_eq!(phone.state().edit.focus, written.len());
+}
+
+/// 書いている途中に届いても、書いているところは動かない。
+#[test]
+fn text_from_the_pc_does_not_move_the_line_being_written() {
+    let cloud = Cloud::connected();
+    cloud.put(&today(), &pc_today());
+    let mut phone = cloud.start();
+    phone.until("届かない", |phone| phone.text() == pc_today());
+    phone.settle();
+    phone.typed("書きかけ");
+    phone.wait(1.0);
+    let title = pc_today().replace("- 会議", "- 朝\n- 会議") + "- 夜\n";
+    cloud.put(&today(), &title);
+    phone.rt.update(|s, _| s.sync_now());
+    phone.until("届かない", |phone| phone.text().contains("- 朝") && phone.text().contains("- 夜"));
+    let (before, after) = phone.text().split_at(phone.state().edit.focus);
+    assert!(before.ends_with("書きかけ") && !after.contains("書きかけ"), "{before:?} {after:?}");
+    phone.typed("の続き");
+    assert!(phone.text().contains("書きかけの続き"), "{:?}", phone.text());
+    // 先頭に戻って読んでいるときも、末尾に飛ばさない
+    phone.rt.update(|s, _| s.edit.set_caret(0));
+    phone.wait(5.0);
+    phone.settle();
+    cloud.put(&today(), &(cloud.text(&today()).unwrap() + "- 夜中\n"));
+    phone.rt.update(|s, _| s.sync_now());
+    phone.until("届かない", |phone| phone.text().contains("夜中"));
+    assert_eq!(phone.state().edit.focus, 0);
+}
+
+/// 離れるとすぐに送り、裏では何もせず、戻るとすぐに受け取る。
+#[test]
+fn leaving_sends_at_once() {
+    let cloud = Cloud::connected();
+    let mut phone = cloud.start();
+    phone.until("始まらない", |phone| phone.state().syncing.last.is_some());
+    phone.settle();
+    phone.typed("すぐに");
+    let before = cloud.rounds();
+    phone.rt.window_focus(false);
+    phone.until("送らない", |_| cloud.text(&today()).is_some_and(|text| text.ends_with("すぐに")));
+    phone.settle();
+    let after = cloud.rounds();
+    assert!(after > before);
+    for _ in 0..100 {
+        phone.rt.frame(2.0);
+    }
+    assert_eq!(cloud.rounds(), after, "裏では同期しない");
+    cloud.put("PC.md", "PC");
+    phone.rt.window_focus(true);
+    let file = phone.folder().join("PC.md");
+    phone.until("受け取らない", |_| file.exists());
+}
+
+/// つながらないまま離れても、文章は端末に残り、つながると送られる。
+#[test]
+fn text_written_offline_is_sent_later() {
+    let cloud = Cloud::connected();
+    *cloud.status.lock().unwrap() = Some(0);
+    let mut phone = cloud.start();
+    phone.typed("圏外");
+    phone.rt.window_focus(false);
+    phone.wait(5.0);
+    phone.settle();
+    let file = phone.folder().join(today());
+    assert!(fs::read_to_string(&file).unwrap().ends_with("圏外"));
+    // アプリが終わらせられた後に、つながった
+    let Phone { dir, .. } = phone;
+    *cloud.status.lock().unwrap() = None;
+    let mut phone = cloud.open(dir);
+    phone.until("送らない", |_| cloud.text(&today()).is_some_and(|text| text.ends_with("圏外")));
+    assert!(phone.text().ends_with("圏外"));
+}
+
+/// 外で変わったばかりのメモは、少し待ってからまとめる。待っている間に離れて、終わらせられても、文章は残る。
+#[test]
+fn leaving_keeps_text_that_waits_to_be_merged() {
+    let mut phone = Phone::start();
+    phone.typed("- はじめ\n");
+    phone.wait(2.0);
+    let file = phone.open_file().to_owned();
+    phone.typed("- スマホで書いた\n");
+    let outside = fs::read_to_string(&file).unwrap() + "- 外で書いた\n";
+    fs::write(&file, outside).unwrap();
+    let now = SystemTime::now();
+    let everything = |phone: &Phone| {
+        fn read(folder: &Path, all: &mut String) {
+            for path in fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
+                if path.is_dir() {
+                    read(&path, all);
+                } else {
+                    all.push_str(&fs::read_to_string(&path).unwrap_or_default());
+                }
+            }
+        }
+        let mut all = String::new();
+        read(phone.dir.path(), &mut all);
+        all
+    };
+    phone.leave(now);
+    let all = everything(&phone);
+    assert!(all.contains("スマホで書いた") && all.contains("外で書いた"), "{all}");
+    // 何度離れても、控えは増えない
+    let count = phone.count();
+    for _ in 0..3 {
+        phone.come_back(now + SECOND);
+        phone.leave(now);
+    }
+    assert_eq!(phone.count(), count);
+}

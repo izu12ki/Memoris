@@ -126,7 +126,7 @@ impl State {
     /// アプリを離れる。このまま終わらせられてもよいように、文章と場所を残す。
     pub fn left(&mut self, now: SystemTime) {
         let writes = self.edit.focused || self.tables.edit.focused;
-        self.flush();
+        self.while_leaving(State::flush);
         // 設定は本文に重なるページで、開いている間も使っている。
         let in_settings = self.settings.as_ref().is_some_and(|page| !page.is_closed());
         self.away_since = (!in_settings).then_some(now);
