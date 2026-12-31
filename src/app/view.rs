@@ -10,7 +10,7 @@ use crate::i18n::Words;
 use crate::store::default_folder;
 use crate::sync::Answer;
 use rune::tok::{self, type_};
-use rune::{Color, Cx, DragAutoScroll, El, ScrollSpec, Tx, col, el, row, text};
+use rune::{BackGestureEvent, Color, Cx, DragAutoScroll, El, ScrollSpec, Tx, col, el, row, text};
 use std::path::Path;
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
@@ -51,6 +51,12 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if !s.is_phone {
         return root;
+    }
+    if s.can_go_back() {
+        // Android 13 からは、閉じるものがあると知らせておかないと、戻るボタンが届かない。
+        root = root.on_back_gesture(|s: &mut State, gesture, _| {
+            gesture == BackGestureEvent::Committed && s.go_back()
+        });
     }
     inside(root, hidden, if side { t.card } else { t.bg })
 }

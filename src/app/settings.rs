@@ -43,6 +43,7 @@ impl State {
             return tx.focus_window(KEY);
         }
         self.fonts = None;
+        self.choosing = None;
         self.daily_field = DailyField::new(&self.config.daily);
         self.look_for_dated();
         let title = self.words().settings_title;
@@ -164,33 +165,60 @@ impl State {
         PopupItem::new(FLOAT, self.words().float_on_top).checked(self.config.float_on_top)
     }
 
-    /// 選択肢のメニューを、`key` のボタンに重ねて出す。
-    fn pick(
-        tx: &mut Tx,
-        key: &'static str,
-        options: Vec<(String, String)>,
-        now: &str,
-        set: impl FnOnce(&mut Config, &str) + 'static,
-    ) {
-        tx.popup_menu(PopupMenu::picker(options, now), key, move |s: &mut State, picked, tx| {
+    /// 選択肢を出す。PC では、ボタンに重ねたメニューにする。スマホの Rune はメニューを出さないので、
+    /// ページの中に並べる。もう一度押すと閉じる。
+    pub(super) fn pick(&mut self, choice: Choice, tx: &mut Tx) {
+        if self.is_phone {
+            self.choosing = (self.choosing != Some(choice)).then_some(choice);
+            return;
+        }
+        let (options, now) = choice.options(self);
+        tx.popup_menu(PopupMenu::picker(options, &now), choice.key(), move |s: &mut State, picked, tx| {
             if let Some(picked) = picked {
-                s.configure(tx, |c| set(c, picked));
+                s.configure(tx, |c| choice.set(c, picked));
             }
         });
     }
+}
 
-    pub(super) fn pick_language(&mut self, tx: &mut Tx) {
-        let mut options = vec![(DEFAULT.to_owned(), self.words().follow_system.to_owned())];
-        options.extend(Lang::ALL.map(|l| (l.code().to_owned(), l.words().language_name.to_owned())));
-        let now = self.config.language.as_ref().map_or(DEFAULT, |l| Lang::pick(&[l]).code());
-        State::pick(tx, "language", options, now, |c, picked| c.language = named(picked));
+/// 選択肢から 1 つを選ぶ設定。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Choice {
+    Language,
+    Scheme,
+}
+
+impl Choice {
+    fn key(self) -> &'static str {
+        match self {
+            Choice::Language => "language",
+            Choice::Scheme => "appearance",
+        }
     }
 
-    fn pick_scheme(&mut self, tx: &mut Tx) {
-        let options = Scheme::ALL.map(|v| (v.name().to_owned(), scheme_label(self, v).to_owned())).into();
-        State::pick(tx, "appearance", options, self.config.appearance.name(), |c, picked| {
-            c.appearance = Scheme::ALL.into_iter().find(|v| v.name() == picked).unwrap_or(c.appearance);
-        });
+    /// 選択肢の名前と見せる言葉。それと、今の値の名前。
+    fn options(self, s: &State) -> (Vec<(String, String)>, String) {
+        match self {
+            Choice::Language => {
+                let mut options = vec![(DEFAULT.to_owned(), s.words().follow_system.to_owned())];
+                options.extend(Lang::ALL.map(|l| (l.code().to_owned(), l.words().language_name.to_owned())));
+                let now = s.config.language.as_ref().map_or(DEFAULT, |l| Lang::pick(&[l]).code());
+                (options, now.to_owned())
+            }
+            Choice::Scheme => {
+                let options = Scheme::ALL.map(|v| (v.name().to_owned(), scheme_label(s, v).to_owned()));
+                (options.into(), s.config.appearance.name().to_owned())
+            }
+        }
+    }
+
+    fn set(self, c: &mut Config, picked: &str) {
+        match self {
+            Choice::Language => c.language = named(picked),
+            Choice::Scheme => {
+                c.appearance = Scheme::ALL.into_iter().find(|v| v.name() == picked).unwrap_or(c.appearance);
+            }
+        }
     }
 }
 
@@ -216,7 +244,9 @@ fn scheme_label(s: &State, v: Scheme) -> &'static str {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key == Key::Escape && (s.fonts.take().is_some() || s.cancel_dated(tx)) {
+    if ev.key == Key::Escape
+        && (s.fonts.take().is_some() || s.choosing.take().is_some() || s.cancel_dated(tx))
+    {
         return true;
     }
     let close = ev.key == Key::Escape || (ev.is_command('w') && !ev.mods.shift);
@@ -370,8 +400,7 @@ fn general(s: &State, dark: bool) -> Vec<El> {
 pub(super) fn language(s: &State, dark: bool) -> El {
     let w = s.words();
     let now = s.config.language.as_ref().map_or(w.follow_system, |_| w.language_name);
-    let choice = choice(s, "language", now, dark);
-    item(w.language, "", choice.on_press(|s: &mut State, tx: &mut Tx| s.pick_language(tx)), dark)
+    choice(s, Choice::Language, w.language, now, dark)
 }
 
 pub(super) fn appearance(s: &State, dark: bool) -> Vec<El> {
@@ -407,13 +436,7 @@ pub(super) fn appearance(s: &State, dark: bool) -> Vec<El> {
     };
     let c = &s.config;
     let mut rows = vec![
-        item(
-            w.color_scheme,
-            "",
-            choice(s, "appearance", scheme_label(s, c.appearance), dark)
-                .on_press(|s: &mut State, tx: &mut Tx| s.pick_scheme(tx)),
-            dark,
-        ),
+        choice(s, Choice::Scheme, w.color_scheme, scheme_label(s, c.appearance), dark),
         item(w.accent, "", accents, dark),
     ];
     // スマホには、書体を選ぶページをまだ作っていない。
@@ -496,13 +519,38 @@ fn slop(s: &State, height: f32) -> f32 {
     if s.is_phone { (FINGER - height) / 2.0 } else { 0.0 }
 }
 
-/// 今の値を見せ、押すと選択肢を出すボタン。
-fn choice(s: &State, key: &'static str, now: &str, dark: bool) -> El {
+/// 今の値を見せ、押すと選択肢を出す行。
+fn choice(s: &State, choice: Choice, title: &str, now: &str, dark: bool) -> El {
     let t = tok::theme(dark);
-    touch(framed(key, now, dark), s)
+    let button = touch(framed(choice.key(), now, dark), s)
         .max_w(if s.is_phone { 180.0 } else { 220.0 })
         .gap(8.0)
         .child(text("▾").font(type_::LABEL).color(t.text_secondary))
+        .on_press(move |s: &mut State, tx: &mut Tx| s.pick(choice, tx));
+    // 開いても閉じても、同じ入れ物に入れる。変えるとボタンが作り直され、下の入力欄にフォーカスが移る。
+    let row = col().w_full().child(item(title, "", button, dark));
+    if s.choosing != Some(choice) {
+        return row;
+    }
+    let (options, now) = choice.options(s);
+    let mut list = col().w_full().pb(8.0);
+    for (name, label) in options {
+        let is_on = name == now;
+        let option = button_of(choice, &name, &label, is_on, dark);
+        list = list.child(option.on_press(move |s: &mut State, tx: &mut Tx| {
+            s.choosing = None;
+            s.configure(tx, |c| choice.set(c, &name));
+        }));
+    }
+    row.child(list)
+}
+
+fn button_of(choice: Choice, name: &str, label: &str, is_on: bool, dark: bool) -> El {
+    button(format!("{}-{name}", choice.key()), label, is_on, dark)
+        .role("radio")
+        .checked(is_on)
+        .h(FINGER)
+        .w_full()
 }
 
 fn switch(
