@@ -1668,19 +1668,22 @@ fn a_link_is_seen_over_other_settings() {
     assert!(!phone.settings_have("sync-offer"));
 }
 
-/// 変換しているところにリンクが来ても、書いた文は残り、つながる。
+/// 変換しているところにリンクが来ても、書いた文は残り、つながる。離れたあとに変換が始まることもある。
 #[test]
 fn a_link_does_not_lose_text_being_converted() {
     let cloud = Cloud::new();
+    cloud.put("PC.md", "PC で書いた");
     let mut phone = cloud.start();
-    phone.rt.ime(Ime::Preedit("かいぎ".into(), Some((9, 9)), vec![]));
-    phone.rt.frame(0.0);
     let file = phone.open_file().to_owned();
     phone.leave(SystemTime::now());
+    phone.rt.ime(Ime::Preedit("かいぎ".into(), Some((9, 9)), vec![]));
+    phone.rt.frame(0.0);
     phone.come_back(SystemTime::now());
+    assert!(phone.state().edit.is_composing());
     phone.scan(&Cloud::code());
     phone.tap_settings("offer-connect");
-    phone.until("つながらない", |phone| phone.saved().sync_url.is_some());
+    let theirs = phone.folder().join("PC.md");
+    phone.until("つながらない", |_| theirs.exists());
     phone.settle();
     assert!(fs::read_to_string(file).unwrap().contains("かいぎ"));
     assert!(phone.text().contains("かいぎ"));

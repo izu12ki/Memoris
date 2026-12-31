@@ -84,6 +84,8 @@ impl SyncPage {
 impl State {
     /// QR コードを読み取ったカメラから、リンクが来た。ほかのアプリやページも同じリンクを開けるので、つなぐ前に尋ねる。
     pub fn scanned(&mut self, link: &str, tx: &mut Tx) {
+        // 変換が残ると、つないだ答えを受け取れない
+        self.finish_typing();
         (self.trash, self.choosing) = (None, None);
         self.open_sync_page(tx);
         (self.sync_page.offer, self.sync_page.failure) = (None, None);
