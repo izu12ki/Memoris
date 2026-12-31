@@ -3,7 +3,7 @@ use super::merge::{Base, Doubtful, is_cut, merge_note};
 use super::search::{SETTLED, Stamp};
 use jiff::civil::DateTime;
 use std::collections::VecDeque;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
@@ -16,9 +16,10 @@ use std::time::{Duration, SystemTime};
 /// 画面が待たされるので、同期は、持ったままディスクに届くのを待ったり、大きいファイルを読んだりしない。
 /// 画面の保存は、確かめてから書き終えるまでを 1 つにするため、持ったまま 1 度だけディスクに届くのを待つ。
 static WRITES: Mutex<()> = Mutex::new(());
-/// Memoris が丸ごと書いたばかりのファイルの名前と、書いた直後の様子。変わったばかりでも、続きを待たなくてよい。
+/// Memoris が丸ごと書いたばかりのファイルの場所（`link_target` の形）と、書いた直後の様子。
+/// 変わったばかりでも、続きを待たなくてよい。
 /// 書く間は `WRITES` を持つので、同じ鍵を持って見れば、抜けはない。
-static FINISHED: Mutex<VecDeque<(OsString, Stamp)>> = Mutex::new(VecDeque::new());
+static FINISHED: Mutex<VecDeque<(PathBuf, Stamp)>> = Mutex::new(VecDeque::new());
 /// `FINISHED` に覚えておく数。あふれて忘れても、少し待つだけになる。
 const MAX_FINISHED: usize = 256;
 /// `writing` で待っている数。
@@ -564,17 +565,18 @@ impl<'a> Replacement<'a> {
 /// `target` を丸ごと書き終えた。
 fn remember_finished(target: &Path) {
     let Ok(meta) = fs::metadata(target) else { return };
+    let target = link_target(target);
     let mut finished = FINISHED.lock().unwrap_or_else(PoisonError::into_inner);
     finished.truncate(MAX_FINISHED - 1);
-    finished.push_front((target.file_name().unwrap_or_default().to_owned(), Stamp::new(&meta)));
+    finished.push_front((target, Stamp::new(&meta)));
 }
 
-/// `target` は、Memoris が丸ごと書いたままか。
+/// `target`（`link_target` の形）は、Memoris が丸ごと書いたままか。
 fn is_finished(target: &Path) -> bool {
     let Ok(meta) = fs::metadata(target) else { return false };
-    let (name, now) = (target.file_name().unwrap_or_default(), Stamp::new(&meta));
+    let now = Stamp::new(&meta);
     let finished = FINISHED.lock().unwrap_or_else(PoisonError::into_inner);
-    finished.iter().any(|(at, stamp)| at == name && *stamp == now)
+    finished.iter().any(|(at, stamp)| at == target && *stamp == now)
 }
 
 /// ファイルがあるか。読み取り専用なら、置き換えてはいけないので失敗にする。
@@ -1322,6 +1324,19 @@ mod tests {
             assert_eq!(fs::read_to_string(copy).unwrap(), ours);
             assert_eq!((fs::read_to_string(&path).unwrap(), doc.text), (theirs.clone(), theirs));
         }
+    }
+
+    /// 書き終えたファイルと、名前も様子も同じファイルが別のフォルダにあっても、取り違えない。
+    /// Windows の様子にはファイルの番号がなく、同じころに書いた同じ大きさのファイルは区別できない。
+    #[test]
+    fn a_finished_file_is_told_apart_by_its_folder() {
+        let (_dir, path) = file("a\n");
+        let other = tempfile::tempdir().unwrap();
+        let same = other.path().join(path.file_name().unwrap());
+        fs::hard_link(&path, &same).unwrap();
+        remember_finished(&path);
+        assert!(is_finished(&link_target(&path)));
+        assert!(!is_finished(&link_target(&same)));
     }
 
     /// 同期が書いたものは、書き終わっている。待たずに保存する。
