@@ -103,7 +103,7 @@ fn deletable(el: El, path: &Path, hit: Option<usize>, s: &State) -> El {
 fn delete_button(path: &Path, hit: Option<usize>, s: &State, dark: bool) -> Option<El> {
     s.picked.as_ref().filter(|picked| picked.path == path && picked.hit == hit)?;
     let (t, path) = (tok::theme(dark), path.to_owned());
-    let button = touch(button("delete", s.words().delete, true, dark), s);
+    let button = touch(button("delete", s.words().delete, true, dark), s).min_w(FINGER).justify_center();
     Some(button.border(1.0, t.text_secondary.alpha(0.3)).on_press(move |s: &mut State| s.delete_note(&path)))
 }
 
