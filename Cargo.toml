@@ -9,6 +9,10 @@ publish = false
 repository = "https://github.com/izu12ki/Memoris"
 description = "A resource-efficient, Obsidian-like Markdown editor built with Rust and Rune."
 
+# `cdylib` は、Android のアプリが読み込む形。
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 rune-fs-watch = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0" }
 rune-json = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0" }
@@ -32,6 +36,10 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0", features = ["native-file-dialog"] }
+
+# Android の時間帯の一覧は、1 つのファイルにまとまっている。
+[target.'cfg(target_os = "android")'.dependencies]
+jiff = { version = "1.1", default-features = false, features = ["tzdb-concatenated"] }
 
 [dev-dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0" }

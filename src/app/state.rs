@@ -6,7 +6,7 @@ use super::naming::Naming;
 use super::phone_settings::DailyField;
 use super::popup::Popup;
 use super::renaming::Dated;
-use super::settings::Tab;
+use super::settings::{Choice, Tab};
 use super::settings_sync::SyncPage;
 use super::sync::{BASES, Syncing};
 use super::table::Tables;
@@ -128,6 +128,8 @@ pub struct State {
     pub(super) daily_field: DailyField,
     /// 設定の窓で、書体を選んでいる間だけある。
     pub(super) fonts: Option<FontPage>,
+    /// スマホの設定で、選択肢を並べている項目。
+    pub(super) choosing: Option<Choice>,
     /// 設定の窓で、まとめて題名に合わせるメモ。
     pub(super) dated: Dated,
     /// 開いたことのある設定の窓。
@@ -219,6 +221,7 @@ impl State {
             sync_page: SyncPage::default(),
             daily_field,
             fonts: None,
+            choosing: None,
             dated: Dated::default(),
             settings: None,
             handle: None,

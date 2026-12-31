@@ -68,11 +68,12 @@ pub(super) fn view(s: &State, cx: &mut Cx<State>, dark: bool) -> El {
         ("tab-editor", w.editor, Tab::Editor),
     ] {
         let is_on = s.settings_tab == tab;
-        tabs = tabs.child(
-            touch(button(key, label, is_on, dark), s)
-                .min_w(0.0)
-                .on_press(move |s: &mut State| s.settings_tab = tab),
-        );
+        tabs = tabs.child(touch(button(key, label, is_on, dark), s).min_w(0.0).on_press(
+            move |s: &mut State| {
+                s.settings_tab = tab;
+                s.choosing = None;
+            },
+        ));
     }
     let rows = match s.settings_tab {
         Tab::Appearance => appearance(s, dark),

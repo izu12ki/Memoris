@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- assets/memoris.png のペン先。丸く切り抜かれても欠けないよう、真ん中に収める。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1239"
+    android:viewportHeight="1239">
+    <group
+        android:translateX="107.5"
+        android:translateY="107.5">
+        <path
+            android:pathData="M407,266 C420,310 432,350 430,380 C424,430 397,480 382,508 C376,520 378,532 386,544 C430,606 480,690 499,752 C503,764 512,762 512,752 L512,540"
+            android:strokeColor="#25262C"
+            android:strokeWidth="11"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M525,760 C545,690 588,610 640,544 C647,534 647,520 641,510 C620,465 598,410 596,378 C595,350 608,346 616,347 C634,352 632,374 610,379 C570,385 500,380 482,366 C470,352 520,338 576,339"
+            android:strokeColor="#25262C"
+            android:strokeWidth="11"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M617,266 C608,295 605,310 585,310 C520,310 440,318 400,345 C388,354 392,362 397,369"
+            android:strokeColor="#25262C"
+            android:strokeWidth="11"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:fillColor="#BD5238"
+            android:pathData="M491,519 a21,21 0 1,0 42,0 a21,21 0 1,0 -42,0" />
+    </group>
+</vector>

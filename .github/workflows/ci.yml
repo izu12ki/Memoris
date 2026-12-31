@@ -38,6 +38,22 @@ jobs:
       # テスト用の依存を外した、配布版と同じ機能の組でビルドできるかを見る。
       # 最適化したビルドは時間がかかるので、release.yml だけで行う。
       - run: cargo build --locked
+  # Android だけのコードも、警告なくビルドできるかを見る。画面の配置は、PC の上のテストで確かめている。
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install && rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: |
+          bin=$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin
+          export CC_aarch64_linux_android=$bin/aarch64-linux-android31-clang
+          export AR_aarch64_linux_android=$bin/llvm-ar
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$CC_aarch64_linux_android
+          cargo clippy --locked --lib --target aarch64-linux-android -- -D warnings
   # Cloudflare に置く Worker。ローカルの実行環境で試すので、アカウントは要らない。
   cloudflare:
     runs-on: ubuntu-latest

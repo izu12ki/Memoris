@@ -2395,11 +2395,16 @@ fn rich_copy_leaves_out_front_matter() {
 #[test]
 fn every_build_can_show_the_file_dialogs() {
     let manifest: toml_edit::DocumentMut = include_str!("../Cargo.toml").parse().unwrap();
+    let mut seen = 0;
     for (target, tables) in manifest["target"].as_table().unwrap() {
-        let features = tables["dependencies"]["rune"].get("features").and_then(|f| f.as_array());
+        // Android だけの欄のように、rune を指定しないものもある。
+        let Some(rune) = tables["dependencies"].get("rune") else { continue };
+        let features = rune.get("features").and_then(|f| f.as_array());
         let found = features.is_some_and(|f| f.iter().any(|f| f.as_str() == Some("native-file-dialog")));
         assert!(found, "{target} の rune に native-file-dialog がない");
+        seen += 1;
     }
+    assert_eq!(seen, 2, "macOS と、それ以外");
 }
 
 // ---- ピン留め ----

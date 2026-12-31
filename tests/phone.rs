@@ -2,7 +2,7 @@
 use memoris::app::phone::{Place, STAYS};
 use memoris::app::{self, Notice, State};
 use memoris::store::Config;
-use rune::{App, AppSpec, Env, Ime, Key, KeyEvent, Mods, Runtime};
+use rune::{App, AppSpec, BackGestureEvent, Env, Ime, Key, KeyEvent, Mods, Runtime};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -46,6 +46,9 @@ impl Phone {
     fn has(&self, key: &str) -> bool {
         self.rt.elements().iter().any(|e| !e.exiting && e.key.as_deref() == Some(key))
     }
+    fn is_focused(&self, key: &str) -> bool {
+        self.rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some(key))
+    }
     fn typed(&mut self, s: &str) {
         self.rt.ime(Ime::Commit(s.into()));
         self.rt.frame(0.0);
@@ -85,6 +88,16 @@ impl Phone {
     fn wait(&mut self, seconds: f64) {
         for _ in 0..(seconds / 0.05).ceil() as usize {
             self.rt.frame(0.05);
+        }
+    }
+    /// 別のスレッドの答えで `key` が出るまで待つ。
+    fn wait_for(&mut self, key: &str) {
+        for _ in 0..500 {
+            if self.has(key) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            self.wait(0.05);
         }
     }
     /// 今日のノートのほかに、`ほか.md` が一覧にある。
@@ -240,13 +253,7 @@ fn a_search_result_is_shown_without_the_keyboard() {
         phone.tap("toggle-sidebar");
         phone.tap("search");
         phone.typed(word);
-        for _ in 0..100 {
-            if phone.has("hit-0") {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            phone.wait(0.05);
-        }
+        phone.wait_for("hit-0");
         assert!(phone.rect("hit-0")[3] >= FINGER);
         phone.tap("hit-0");
         assert!(phone.has("page") && !phone.has("side"));
@@ -273,9 +280,10 @@ fn everything_to_press_is_tall_enough() {
         }
     };
     check(&phone, &["toggle-sidebar", "shortcuts"]);
-    phone.rt.update(|s, _| s.notice = Some(Notice::Deleted));
+    phone.rt.update(|s, _| s.notice = Some(Notice::ImageFailed("テスト".into())));
     phone.rt.frame(0.0);
     check(&phone, &["notice-close"]);
+    phone.tap("notice-close");
     phone.tap("toggle-sidebar");
     let keys = ["toggle-sidebar", "today", "new", "open", "settings", "recent-0", "pin-recent-0"];
     check(&phone, &keys);
@@ -285,6 +293,7 @@ fn everything_to_press_is_tall_enough() {
     assert_eq!(phone.state().pinned.len(), 1);
     assert!(phone.has("side"));
     phone.tap("open");
+    phone.wait_for("switcher-0");
     check(&phone, &["switcher-0"]);
 }
 
@@ -332,6 +341,24 @@ fn back_closes_what_is_open_one_at_a_time() {
     assert!(phone.back() && !phone.has("switcher-card") && phone.has("side"));
     assert!(phone.back() && !phone.has("side") && phone.has("editor"));
     assert!(!phone.back(), "アプリを離れる");
+}
+
+/// Android 13 からは、閉じるものがあると先に知らせておかないと、戻るボタンがアプリに届かない。
+#[test]
+fn android_is_told_that_the_list_can_be_closed() {
+    let mut phone = Phone::start();
+    let back = |phone: &mut Phone| {
+        let used = phone.rt.back_gesture(BackGestureEvent::Committed);
+        phone.wait(0.5);
+        used
+    };
+    assert!(!back(&mut phone));
+    phone.tap("toggle-sidebar");
+    assert!(back(&mut phone) && !phone.has("side"));
+    assert!(!back(&mut phone));
+    phone.rt.update(|s, _| s.start_within());
+    phone.wait(0.1);
+    assert!(back(&mut phone) && !phone.has("find-bar"));
 }
 
 #[test]
@@ -781,4 +808,44 @@ fn fields_can_be_pressed_at_their_edges() {
     phone.tap("toggle-sidebar");
     phone.tap_near("search", 0.0, 18.0);
     assert!(phone.rt.has_focus());
+}
+
+/// Rune は、スマホでは OS のメニューを出さない。選択肢は、ページの中に並べる。
+#[test]
+fn settings_with_choices_can_be_changed() {
+    let mut phone = settings(360.0);
+    phone.tap("language");
+    assert!(phone.rt.popup_menu().is_none());
+    assert!(!phone.is_focused("daily-folder"), "下の欄に移って、キーボードが出ないように");
+    for lang in ["default", "ja", "en", "fr"] {
+        let (top, bottom) = phone.span(&format!("language-{lang}"));
+        assert!(bottom - top >= FINGER, "{lang} {top} {bottom}");
+    }
+    phone.tap("language-en");
+    assert_eq!(phone.saved().language.as_deref(), Some("en"));
+    assert!(!phone.has("language-en"), "選んだら閉じる");
+    assert!(!phone.is_focused("daily-folder"), "選んだ後も移らない");
+    phone.tap("language");
+    phone.tap("language-default");
+    assert_eq!(phone.saved().language, None);
+
+    phone.tap("tab-appearance");
+    phone.tap("appearance");
+    phone.tap("appearance-dark");
+    assert_eq!(phone.saved().appearance.name(), "dark");
+}
+
+/// もう一度押すか、ほかのページに移ると、選ばずに閉じる。
+#[test]
+fn choices_can_be_closed_without_choosing() {
+    let mut phone = settings(360.0);
+    phone.tap("language");
+    assert!(phone.has("language-en"));
+    phone.tap("language");
+    assert!(!phone.has("language-en"));
+    phone.tap("language");
+    phone.tap("tab-editor");
+    phone.tap("tab-general");
+    assert!(!phone.has("language-en"));
+    assert_eq!(phone.state().config.language, None);
 }

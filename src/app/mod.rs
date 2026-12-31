@@ -113,6 +113,20 @@ pub fn start() -> App<State> {
     app(state)
 }
 
+/// アプリの中だけの場所に置く。ほかのアプリからは見えず、アプリを消すと一緒に消える。
+#[cfg(target_os = "android")]
+pub(crate) fn start_on_android() {
+    crate::sync::use_system_store();
+    let Some(files) = rune::android::files_dir() else {
+        // ほかの場所に書くと、次に開いたときに見つからない。
+        panic!("Android gave no folder for the app's files");
+    };
+    let languages = rune::system_languages();
+    let state = State::start_phone(files.join("config"), files.join("memo"), &languages);
+    rune::text::set_language(state.lang.han(&languages));
+    app(state).run();
+}
+
 pub fn run() {
     start()
         .on_ready(|_| {

@@ -100,6 +100,11 @@ impl State {
         self.tables.edit.focused = false;
     }
 
+    /// 戻るボタンで閉じるものが、本文の上か代わりに出ている。小窓は、Rune が閉じる。
+    pub(super) fn can_go_back(&self) -> bool {
+        self.sidebar_open || self.within.open
+    }
+
     /// 戻るボタン。見えているものを 1 つ閉じる。何もなければ false で、アプリを離れる。
     pub(super) fn go_back(&mut self) -> bool {
         if self.sidebar_open {
