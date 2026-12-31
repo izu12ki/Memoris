@@ -2,6 +2,7 @@
 use super::keys::Command;
 use super::settings::{FLOAT, Tab};
 use super::state::State;
+use super::trash::Picked;
 use super::update::Status;
 use rune::tok::{self, type_};
 use rune::{
@@ -87,6 +88,23 @@ pub fn with_file_menu(el: El, path: &Path, s: &State) -> El {
             _ => {}
         });
     })
+}
+
+/// スマホで長押ししたら、その行に「消す」を出す。
+fn deletable(el: El, path: &Path, hit: Option<usize>, s: &State) -> El {
+    if !s.is_phone {
+        return el;
+    }
+    let path = path.to_owned();
+    el.on_long_press(move |s: &mut State, _, _| s.picked = Some(Picked { path: path.clone(), hit }))
+}
+
+/// 長押しした行の「消す」。
+fn delete_button(path: &Path, hit: Option<usize>, s: &State, dark: bool) -> Option<El> {
+    s.picked.as_ref().filter(|picked| picked.path == path && picked.hit == hit)?;
+    let (t, path) = (tok::theme(dark), path.to_owned());
+    let button = touch(button("delete", s.words().delete, true, dark), s);
+    Some(button.border(1.0, t.text_secondary.alpha(0.3)).on_press(move |s: &mut State| s.delete_note(&path)))
 }
 
 /// 窓の上端の帯。つかんで窓を動かせる。`toggle` は信号ボタンの右端で、あればその右に開閉のボタンを置く。
@@ -248,7 +266,11 @@ fn hits(s: &State, dark: bool) -> El {
         let (line, at) = excerpt(&hit.text, &hit.range);
         let mark = Span::new(at.start, at.end).color(t.text).bold();
         let line = rich(line, vec![mark]).font(type_::LABEL).color(t.text_secondary).truncate();
-        list = list.child(with_file_menu(item.child(line), &hit.path, s));
+        let item = deletable(item.child(line), &hit.path, Some(n), s);
+        list = list.child(match delete_button(&hit.path, Some(n), s, dark) {
+            Some(delete) => row().w_full().gap(4.0).center_y().child(item.grow(1.0).min_w(0.0)).child(delete),
+            None => with_file_menu(item, &hit.path, s),
+        });
     }
     if found.more { list.child(note(w.more_hits)) } else { list }
 }
@@ -300,11 +322,12 @@ fn note_row(s: &State, kind: &str, n: usize, (path, title): &(PathBuf, String), 
         .on_press(move |s: &mut State| s.toggle_pin(&pin));
     if s.is_phone {
         // マウスを乗せられないので、ピンはいつも見せる。
+        let title_button = deletable(title_button, path, None, s);
         return row()
             .w_full()
             .h(FINGER)
             .child(title_button.h(FINGER).grow(1.0).min_w(0.0))
-            .child(pin_button.size(FINGER, FINGER));
+            .child(delete_button(path, None, s, dark).unwrap_or(pin_button.size(FINGER, FINGER)));
     }
     with_file_menu(row(), path, s).w_full().h(30.0).hover_group().child(title_button.w_full().pr(30.0)).child(
         pin_button.absolute(158.0, 3.0).size(24.0, 24.0).group_opacity(if pinned { 1.0 } else { 0.0 }, 1.0),

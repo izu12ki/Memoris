@@ -958,3 +958,214 @@ fn the_caret_stays_in_the_title_of_a_written_note() {
     phone.come_back(now + SECOND);
     assert_eq!((phone.text(), phone.state().edit.focus), ("# ほか", 5));
 }
+
+impl Phone {
+    /// 長押しする。
+    fn hold(&mut self, key: &str) {
+        let r = self.rect(key);
+        self.rt.pointer_move(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        self.rt.pointer_down(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        self.wait(0.7);
+        self.rt.pointer_up(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        self.wait(0.5);
+    }
+    /// 一覧を開いて、`title` のメモを長押しで消す。
+    fn delete(&mut self, title: &str) {
+        if !self.has("side") {
+            self.tap("toggle-sidebar");
+        }
+        self.hold(&self.row_of(title));
+        self.tap("delete");
+    }
+    fn titles(&self) -> Vec<&str> {
+        self.state().titles.iter().map(|(_, title)| title.as_str()).collect()
+    }
+    fn today(&self) -> PathBuf {
+        self.folder().join(format!("daily/{}.md", jiff::ZonedDateTime::now().date()))
+    }
+    /// `removed` にあるすべての中身。
+    fn removed(&self) -> Vec<String> {
+        let mut folders = vec![self.dir.path().join("cfg/removed")];
+        let mut texts = vec![];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+                if entry.path().is_dir() {
+                    folders.push(entry.path());
+                } else {
+                    texts.push(fs::read_to_string(entry.path()).unwrap());
+                }
+            }
+        }
+        texts
+    }
+}
+
+#[test]
+fn a_note_is_deleted_from_the_list_and_brought_back() {
+    let mut phone = Phone::with_another();
+    phone.tap("toggle-sidebar");
+    assert!(!phone.has("delete"));
+    phone.hold(&phone.row_of("ほか"));
+    assert!(phone.has("side") && phone.has("delete"));
+    let [_, _, width, height] = phone.rect("delete");
+    assert!(width >= FINGER && height >= FINGER);
+    phone.tap("delete");
+    assert!(phone.has("side") && phone.has("note-deleted") && !phone.has("delete"));
+    assert!(!phone.other().exists() && !phone.titles().contains(&"ほか"));
+    assert_eq!(phone.removed(), ["ほか\n\n本文"]);
+    // 開いているメモは、そのまま
+    assert_eq!(phone.open_file(), phone.today());
+    phone.tap("undo-delete");
+    assert!(phone.has("side") && !phone.has("note-deleted"));
+    assert_eq!(fs::read_to_string(phone.other()).unwrap(), "ほか\n\n本文");
+    assert!(phone.titles().contains(&"ほか") && phone.removed().is_empty());
+}
+
+#[test]
+fn a_pinned_note_comes_back_pinned() {
+    let mut phone = Phone::with_another();
+    let other = phone.other();
+    phone.rt.update(|s, _| s.toggle_pin(&other));
+    phone.tap("toggle-sidebar");
+    phone.hold("pinned-0");
+    phone.tap("delete");
+    assert!(!phone.has("pinned-0"));
+    phone.tap("undo-delete");
+    assert!(phone.has("pinned-0"));
+}
+
+/// 戻るボタンでも、ほかのメモを押しても、「消す」をしまう。
+#[test]
+fn delete_is_put_away_without_deleting() {
+    let mut phone = Phone::with_another();
+    phone.tap("toggle-sidebar");
+    phone.hold(&phone.row_of("ほか"));
+    assert!(phone.back() && phone.has("side") && !phone.has("delete"));
+    assert!(phone.back() && !phone.has("side"));
+    phone.tap("toggle-sidebar");
+    phone.hold(&phone.row_of("ほか"));
+    let today = phone.row_of(phone.titles().into_iter().find(|title| *title != "ほか").unwrap());
+    phone.tap(&today);
+    phone.tap("toggle-sidebar");
+    assert!(!phone.has("delete") && phone.other().exists());
+}
+
+#[test]
+fn the_open_note_is_saved_before_it_is_deleted() {
+    let mut phone = Phone::writing("ほか\n\n本文", "ほか\n\n本文".len());
+    phone.rt.ime(Ime::Preedit("へんかん".into(), Some((12, 12)), vec![]));
+    phone.rt.frame(0.0);
+    phone.rt.update(|s, _| s.delete_note(&s.doc.as_ref().unwrap().path.clone()));
+    phone.wait(0.5);
+    assert_eq!(phone.removed(), ["ほか\n\n本文へんかん"]);
+    assert!(!phone.other().exists());
+    assert_eq!(phone.open_file(), phone.today());
+    assert!(!phone.state().edit.focused);
+    // 離れても、元の場所に作り直さない
+    phone.leave(SystemTime::now());
+    phone.wait(6.0);
+    assert!(!phone.other().exists() && phone.state().notice.is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_note_that_cannot_be_saved_is_not_deleted() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut phone = Phone::writing("ほか\n\n本文", 8);
+    let mode = |phone: &Phone, mode| {
+        fs::set_permissions(phone.folder(), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    phone.typed("★");
+    fs::set_permissions(phone.other(), fs::Permissions::from_mode(0o400)).unwrap();
+    mode(&phone, 0o500);
+    phone.delete("ほか");
+    mode(&phone, 0o700);
+    assert_eq!(phone.text(), "ほか\n\n★本文");
+    assert!(phone.other().exists() && phone.removed().is_empty() && !phone.has("note-deleted"));
+    assert!(matches!(phone.state().notice, Some(Notice::SaveFailed(_))), "{:?}", phone.state().notice);
+}
+
+/// 保存はできているが、移せない。
+#[cfg(unix)]
+#[test]
+fn a_note_that_cannot_be_put_away_stays() {
+    let mut phone = Phone::with_another();
+    fs::write(phone.dir.path().join("cfg/removed"), "").unwrap();
+    phone.delete("ほか");
+    assert!(phone.other().exists() && phone.titles().contains(&"ほか") && !phone.has("note-deleted"));
+    assert!(matches!(phone.state().notice, Some(Notice::NotDeleted(_))));
+}
+
+/// 開き直すと空の今日のノートができるが、それを残して別の名前にはしない。
+#[test]
+fn todays_note_comes_back_under_its_own_name() {
+    let mut phone = Phone::with_another();
+    let (today, text) = (phone.today(), phone.text().to_owned());
+    let title = phone.titles().into_iter().find(|title| *title != "ほか").unwrap().to_owned();
+    phone.delete(&title);
+    assert_eq!(phone.open_file(), today);
+    assert!(!phone.text().contains("今日"));
+    phone.tap("undo-delete");
+    phone.wait(0.5);
+    assert_eq!((phone.open_file(), phone.text()), (&*today, &*text));
+    assert_eq!(fs::read_to_string(&today).unwrap(), text);
+    assert_eq!(fs::read_dir(today.parent().unwrap()).unwrap().count(), 1);
+}
+
+/// 消した後に今日のノートへ書いていたら、どちらも残す。
+#[test]
+fn todays_note_never_replaces_what_was_written_since() {
+    let mut phone = Phone::with_another();
+    let today = phone.today();
+    let title = phone.titles().into_iter().find(|title| *title != "ほか").unwrap().to_owned();
+    phone.delete(&title);
+    phone.back();
+    phone.rt.update(|s, _| s.edit.focused = true);
+    phone.typed("新しい");
+    phone.rt.update(|s, _| s.undo_delete());
+    phone.wait(0.5);
+    assert!(fs::read_to_string(&today).unwrap().contains("新しい"));
+    let second = today.with_file_name(format!("{} 2.md", today.file_stem().unwrap().to_str().unwrap()));
+    assert!(fs::read_to_string(second).unwrap().contains("今日"));
+}
+
+#[test]
+fn a_search_result_can_be_deleted() {
+    let mut phone = Phone::with_another();
+    phone.tap("toggle-sidebar");
+    phone.tap("search");
+    phone.typed("本文");
+    phone.wait_for("hit-0");
+    phone.hold("hit-0");
+    assert!(phone.has("delete"));
+    // 「消す」、検索、一覧の順に閉じる
+    assert!(phone.back() && phone.has("hit-0") && !phone.has("delete"));
+    phone.hold("hit-0");
+    phone.tap("delete");
+    assert!(!phone.has("hit-0") && !phone.other().exists());
+    phone.tap("undo-delete");
+    phone.wait_for("hit-0");
+    assert!(phone.has("hit-0"));
+}
+
+/// 同期していなくても、30 日で片付ける。
+#[test]
+fn old_deleted_notes_are_cleaned_without_syncing() {
+    let dir = tempfile::tempdir().unwrap();
+    let removed = dir.path().join("cfg/removed");
+    fs::create_dir_all(&removed).unwrap();
+    let (old, new) = (removed.join("a (removed 2020-01-01 000000).md"), {
+        let now = jiff::ZonedDateTime::now().strftime("%Y-%m-%d %H%M%S").to_string();
+        removed.join(format!("b (removed {now}).md"))
+    });
+    fs::write(&old, "").unwrap();
+    fs::write(&new, "").unwrap();
+    let _phone = Phone::start_in(dir);
+    for _ in 0..500 {
+        if !old.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!old.exists() && new.exists());
+}

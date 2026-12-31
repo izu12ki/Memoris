@@ -10,6 +10,7 @@ use super::settings::{Choice, Tab};
 use super::settings_sync::SyncPage;
 use super::sync::{BASES, Syncing};
 use super::table::Tables;
+use super::trash::Picked;
 use super::update::Updates;
 use super::watch::Watch;
 use super::within::Within;
@@ -17,7 +18,7 @@ use crate::i18n::{Lang, Words};
 use crate::store::{
     self, Autosave, Config, DiskState, Document, MergeOptions, OpenError, Pins, Recent, SaveOutcome,
 };
-use crate::sync::{Bases, is_synced_note};
+use crate::sync::{Bases, Removed, is_synced_note};
 use jiff::civil::{Date, DateTime};
 use rune::{AppHandle, FileDialogOptions, Latest, TextEdit, Tx, Waker, WindowHandle};
 use std::path::{Path, PathBuf};
@@ -40,6 +41,10 @@ pub enum Notice {
     /// 同期が、手元の内容をこの控えに残した。
     SyncConflict(PathBuf),
     Deleted,
+    /// メモを消せなかった。
+    NotDeleted(String),
+    /// 消したメモを戻せなかった。
+    NotRestored(String),
     FolderMissing(PathBuf),
     ConfigError(String),
     ConfigNotSaved(String),
@@ -135,6 +140,10 @@ pub struct State {
     /// 開いたことのある設定の窓。
     pub(super) settings: Option<WindowHandle>,
     pub(super) handle: Option<AppHandle<State>>,
+    /// スマホの一覧で、「消す」を出している行。
+    pub(super) picked: Option<Picked>,
+    /// 消したばかりで、「元に戻す」を出しているメモ。
+    pub(super) undo: Option<Removed>,
     /// スマホで、アプリを離れた時刻。
     pub(super) away_since: Option<SystemTime>,
     /// 本体の窓。できたときに入る。
@@ -225,6 +234,8 @@ impl State {
             dated: Dated::default(),
             settings: None,
             handle: None,
+            picked: None,
+            undo: None,
             away_since: None,
             window: None,
         }
@@ -266,11 +277,16 @@ impl State {
     }
 
     pub fn open_today(&mut self, date: Date) {
-        let Some(folder) = self.config.folder.clone() else { return };
-        self.switch(|s| store::daily_note(&folder, &s.config.daily, date));
+        self.open_today_quietly(date);
         if self.is_phone {
             self.start_below_title();
         }
+    }
+
+    /// 題名の下に行を足さずに、今日のノートを開く。
+    pub(super) fn open_today_quietly(&mut self, date: Date) {
+        let Some(folder) = self.config.folder.clone() else { return };
+        self.switch(|s| store::daily_note(&folder, &s.config.daily, date));
     }
 
     pub fn new_note(&mut self) {
@@ -418,6 +434,7 @@ impl State {
         self.let_go = false;
         self.find.jumped = None;
         self.within.open = false;
+        self.undo = None;
         self.follow();
         if exists {
             self.note_is_there();
@@ -563,7 +580,7 @@ impl State {
     }
 
     /// メモを離れる前の保存。外で消されていたら、手元の内容が最後の 1 つかもしれないので作り直す。
-    fn leave(&mut self) {
+    pub(super) fn leave(&mut self) {
         self.while_leaving(State::save_before_leaving);
     }
 

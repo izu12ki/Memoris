@@ -5,8 +5,8 @@ use super::settings_sync::{Failure, SyncPage};
 use super::state::{Notice, State, now};
 use crate::store::{Config, link_target, read_paths, write_paths, writing};
 use crate::sync::{
-    self, Account, Answer, Bases, Cancel, Curl, Hooks, Kind, Moves, Places, Refused, Remote, Report, Skip,
-    Stopped, Transport, Usage, clean_folders, is_inside, start_over, stopped,
+    self, Account, Answer, Bases, Cancel, Chosen, Curl, Hooks, Kind, Moves, Places, Refused, Remote, Report,
+    Skip, Stopped, Transport, Usage, clean_folders, is_inside, start_over, stopped,
 };
 use jiff::civil::DateTime;
 use rune::{QuitCleanup, Waker};
@@ -1348,6 +1348,19 @@ impl State {
             // 覚えられなくても名前は変える。同期では、新しいファイルと削除になる。
             let _ = Moves::add(&self.config_dir.join(MOVES_FILE), &moves);
         }
+    }
+
+    /// アプリの中で消したことを覚える。同期が、消してよいか尋ねないため。`path` は、メモのフォルダから見たもの。
+    pub(super) fn remember_deletion(&self, path: &str) {
+        if self.config.sync_url.is_some() {
+            // 覚えられなくても消す。たくさん消したときに、尋ねるようになるだけ。
+            let _ = Chosen::add(&self.config_dir.join(DELETIONS_FILE), path);
+        }
+    }
+
+    /// 消したメモを戻した。
+    pub(super) fn forget_deletion(&self, path: &str) {
+        let _ = Chosen::forget(&self.config_dir.join(DELETIONS_FILE), path);
     }
 
     /// 同期で名前が変わったメモを、一覧と戻る・進むの中でも、新しい名前にする。変わったものがあれば true。

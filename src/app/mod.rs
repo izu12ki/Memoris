@@ -18,6 +18,7 @@ mod state;
 mod switcher;
 pub mod sync;
 mod table;
+mod trash;
 mod update;
 mod view;
 mod watch;
