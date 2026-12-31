@@ -103,6 +103,7 @@ pub(super) const WORDS: Words = Words {
     page_not_opened: "Couldn't open your browser. Open this address yourself:",
     not_utf8: "Can't open this file because it isn't UTF-8 text",
     conflict: "Another app also changed this note. Your version was kept in a copy",
+    kept: "Couldn't save to the note's file. Your version was kept in a copy",
     sync_conflict: "Sync conflict. The version on this device was kept in a separate file in the same folder",
     conflict_label: "conflict",
     deleted: "This file was deleted outside the app. Typing or leaving this note will create it again. Close this message if you don't need it",

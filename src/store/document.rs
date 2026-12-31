@@ -1,8 +1,9 @@
 //! 1 つのメモの読み書き。開いただけでは書き込まず、外での変更を上書きしない。
-use super::merge::{Base, Doubtful, merge_note};
-use super::search::Stamp;
+use super::merge::{Base, Doubtful, is_cut, merge_note};
+use super::search::{SETTLED, Stamp};
 use jiff::civil::DateTime;
-use std::ffi::OsStr;
+use std::collections::VecDeque;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,11 @@ use std::time::{Duration, SystemTime};
 /// 画面が待たされるので、同期は、持ったままディスクに届くのを待ったり、大きいファイルを読んだりしない。
 /// 画面の保存は、確かめてから書き終えるまでを 1 つにするため、持ったまま 1 度だけディスクに届くのを待つ。
 static WRITES: Mutex<()> = Mutex::new(());
+/// Memoris が丸ごと書いたばかりのファイルの名前と、書いた直後の様子。変わったばかりでも、続きを待たなくてよい。
+/// 書く間は `WRITES` を持つので、同じ鍵を持って見れば、抜けはない。
+static FINISHED: Mutex<VecDeque<(OsString, Stamp)>> = Mutex::new(VecDeque::new());
+/// `FINISHED` に覚えておく数。あふれて忘れても、少し待つだけになる。
+const MAX_FINISHED: usize = 256;
 /// `writing` で待っている数。
 static WAITING: AtomicUsize = AtomicUsize::new(0);
 
@@ -94,8 +100,19 @@ pub struct Document {
     disk: Option<Vec<u8>>,
     /// 書くのに失敗し、書きかけの中身がディスクにあるかもしれない。
     has_failed: bool,
-    /// ファイルが UTF-8 でないので控えに残し、画面にもそのままある内容。ここから変わるまで、保存は要らない。
+    /// ファイルに保存できないので控えに残し、画面にもそのままある内容。ここから変わるまで、保存は要らない。
     kept: Option<Vec<u8>>,
+    /// 開いている間に外で変わり、書き終わったか分からないまま読んだ。
+    unfinished: Option<Unfinished>,
+}
+
+/// 書き終わったか分からないファイルを読んだときのこと。
+#[derive(Debug)]
+pub(crate) struct Unfinished {
+    /// 書き始める前の中身。何度かに分けて書かれても、初めのもの。
+    before: Vec<u8>,
+    /// 読んだ時刻。
+    at: SystemTime,
 }
 
 #[derive(Debug)]
@@ -130,6 +147,10 @@ pub enum SaveOutcome {
     Conflict {
         copy: PathBuf,
     },
+    /// メモを離れるのに、ファイルを読めないか、書けなかった。手元の内容は `copy` に残した。`text` は手元のまま。
+    Kept {
+        copy: PathBuf,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -158,6 +179,7 @@ impl Document {
             disk: None,
             has_failed: false,
             kept: None,
+            unfinished: None,
         }
     }
 
@@ -169,6 +191,7 @@ impl Document {
     }
 
     /// もう `writing` を取っているときの `save`。ファイルを置き換える直前に、今のディスクの中身を `replacing` に渡す。
+    /// 離れるときに失敗したら、手元の内容を控えに残す。控えも作れなければ、失敗を返す。
     pub(crate) fn save_while(
         &mut self,
         _: &Writing,
@@ -176,11 +199,32 @@ impl Document {
         options: &MergeOptions,
         replacing: &mut dyn FnMut(&[u8]),
     ) -> io::Result<SaveOutcome> {
-        // 控えに残した後で、ファイルが前の中身に戻った。手元の内容は、ふだんどおりファイルに書く
-        if self.kept.is_some() && self.read_disk().is_ok_and(|now| now == self.disk) {
+        let saved = self.try_save(now, options, replacing);
+        let Err(e) = saved else { return saved };
+        let ours = self.encode();
+        if self.kept.as_ref() == Some(&ours) {
+            return Ok(SaveOutcome::Unchanged);
+        }
+        if !options.is_leaving {
+            return Err(e);
+        }
+        let Ok(copy) = self.keep_copy(&ours, now) else { return Err(e) };
+        self.kept = Some(ours);
+        Ok(SaveOutcome::Kept { copy })
+    }
+
+    fn try_save(
+        &mut self,
+        now: DateTime,
+        options: &MergeOptions,
+        replacing: &mut dyn FnMut(&[u8]),
+    ) -> io::Result<SaveOutcome> {
+        // 控えに残した後で、ファイルが前の中身に戻ったか、初めから変わっていない。手元の内容を、またファイルに書いてみる
+        let is_back = self.kept.is_some() && self.read_disk().is_ok_and(|now| now == self.disk);
+        if is_back && !self.differs() {
             self.kept = None;
         }
-        if !self.is_dirty() {
+        if !self.is_dirty() && !(is_back && self.differs()) {
             return Ok(SaveOutcome::Unchanged);
         }
         let ours = self.encode();
@@ -221,18 +265,57 @@ impl Document {
                     return Ok(SaveOutcome::Merged);
                 }
                 let copy = self.keep_copy(&ours, now)?;
+                let before = self.text_before(options.time);
                 self.adopt(theirs);
+                self.doubt_after(before, options.time);
                 return Ok(SaveOutcome::Conflict { copy });
             }
-            Some(theirs) => replacing(&theirs),
+            Some(theirs) => {
+                // 読んだときのままでも、書いている途中なら、置き換えると残りが消える
+                let last = self.unfinished.take();
+                if let Some(unfinished) = last.filter(|_| self.is_fresh(options.time)) {
+                    if options.may_wait {
+                        self.unfinished = Some(unfinished);
+                        return Ok(SaveOutcome::Deferred);
+                    }
+                    if is_cut(&unfinished.before, &theirs) {
+                        let copy = self.keep_copy(&ours, now)?;
+                        self.adopt(theirs);
+                        self.unfinished = Some(unfinished);
+                        return Ok(SaveOutcome::Conflict { copy });
+                    }
+                }
+                replacing(&theirs);
+            }
             None => {}
         }
         // リンクはそのまま残し、リンク先を置き換える。
         let written = replace(&link_target(&self.path), &ours);
         self.has_failed = written.is_err();
         written?;
-        (self.disk, self.kept) = (Some(ours), None);
+        (self.disk, self.kept, self.unfinished) = (Some(ours), None, None);
         Ok(SaveOutcome::Saved)
+    }
+
+    /// 外の変更を読む前の中身。少し前に書きかけを読んでいたなら、それより前のもの。
+    pub(crate) fn text_before(&mut self, time: SystemTime) -> Option<Vec<u8>> {
+        let is_recent = |last: &Unfinished| time.duration_since(last.at).is_ok_and(|age| age <= SETTLED);
+        match self.unfinished.take().filter(is_recent) {
+            Some(last) => Some(last.before),
+            None => self.disk.clone(),
+        }
+    }
+
+    /// 開いている間に、外で `before` から今の中身に変わったのを読んだ。変わったばかりなら、続きがあるかもしれない。
+    pub(crate) fn doubt_after(&mut self, before: Option<Vec<u8>>, time: SystemTime) {
+        self.unfinished =
+            before.filter(|_| self.is_fresh(time)).map(|before| Unfinished { before, at: time });
+    }
+
+    /// ファイルが、ほかのアプリで変わったばかりか。
+    fn is_fresh(&self, time: SystemTime) -> bool {
+        fs::metadata(&self.path).is_ok_and(|meta| Stamp::settled(&meta, time).is_none())
+            && !is_finished(&link_target(&self.path))
     }
 
     /// 手元の内容を控えに残す。
@@ -284,13 +367,18 @@ impl Document {
         if self.kept.as_ref().is_some_and(|kept| *kept == self.encode()) {
             return false;
         }
+        self.differs()
+    }
+
+    /// 本文が、最後に見たファイルの中身と違うか。
+    fn differs(&self) -> bool {
         match &self.disk {
             Some(disk) => self.encode() != *disk,
             None => self.text != self.starter && !self.encode().is_empty(),
         }
     }
 
-    /// ファイルが UTF-8 でないので、手元の内容を控えに残したか。
+    /// ファイルに保存できないので、手元の内容を控えに残したか。
     pub(crate) fn has_kept(&self) -> bool {
         self.kept.is_some()
     }
@@ -323,7 +411,7 @@ impl Document {
         let Some((text, crlf, bom)) = decode(&bytes) else { return false };
         self.text = text;
         (self.crlf, self.bom, self.disk) = (crlf, bom, Some(bytes));
-        (self.has_failed, self.kept) = (false, None);
+        (self.has_failed, self.kept, self.unfinished) = (false, None, None);
         true
     }
 
@@ -459,13 +547,34 @@ impl<'a> Replacement<'a> {
         if let Some(beside) = &self.beside {
             match fs::rename(&beside.0, self.target) {
                 Err(e) if e.kind() == ErrorKind::PermissionDenied && there && !self.only_at_once => {}
-                renamed => return renamed.map(|()| None),
+                renamed => {
+                    renamed?;
+                    remember_finished(self.target);
+                    return Ok(None);
+                }
             }
         }
         let mut file = fs::File::create(self.target)?;
         file.write_all(self.bytes)?;
+        remember_finished(self.target);
         Ok(Some(file))
     }
+}
+
+/// `target` を丸ごと書き終えた。
+fn remember_finished(target: &Path) {
+    let Ok(meta) = fs::metadata(target) else { return };
+    let mut finished = FINISHED.lock().unwrap_or_else(PoisonError::into_inner);
+    finished.truncate(MAX_FINISHED - 1);
+    finished.push_front((target.file_name().unwrap_or_default().to_owned(), Stamp::new(&meta)));
+}
+
+/// `target` は、Memoris が丸ごと書いたままか。
+fn is_finished(target: &Path) -> bool {
+    let Ok(meta) = fs::metadata(target) else { return false };
+    let (name, now) = (target.file_name().unwrap_or_default(), Stamp::new(&meta));
+    let finished = FINISHED.lock().unwrap_or_else(PoisonError::into_inner);
+    finished.iter().any(|(at, stamp)| at == name && *stamp == now)
 }
 
 /// ファイルがあるか。読み取り専用なら、置き換えてはいけないので失敗にする。
@@ -1154,5 +1263,121 @@ mod tests {
         assert_eq!(doc.save(now()).unwrap(), SaveOutcome::Saved);
         assert!(first.is_symlink() && second.is_symlink());
         assert_eq!(fs::read(&path).unwrap(), b"b");
+    }
+
+    /// ほかのアプリの書きかけを読み込んだ後でも、書き終わるまでは置き換えない。残りが、名前のないファイルに書かれて消える。
+    #[test]
+    fn a_half_written_file_that_was_read_is_not_replaced() {
+        // 読み込んだところまでは、開いたときと同じ中身なので、外の変更には見えない
+        for by_copy in [false, true] {
+            let (dir, path) = file("a\nb\n");
+            let mut doc = Document::open(&path).unwrap();
+            let mut writer = fs::File::create(&path).unwrap();
+            writer.write_all(b"a\n").unwrap();
+            if by_copy {
+                doc.text = "a\nb\n前\n".into();
+                assert!(matches!(save_with(&mut doc, false, false), SaveOutcome::Conflict { .. }));
+            } else {
+                doc = read_again(doc);
+            }
+            doc.text = "a\n手元\n".into();
+            let first = save_with(&mut doc, false, true);
+            writer.write_all(b"b\nc\n").unwrap();
+            drop(writer);
+            age(&path);
+            let second = save_with(&mut doc, false, true);
+            assert_eq!((first, second), (SaveOutcome::Deferred, SaveOutcome::Merged), "{by_copy}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), "a\nb\nc\n手元\n");
+            assert_eq!(names(dir.path()).len(), 1 + usize::from(by_copy));
+        }
+    }
+
+    /// 画面が、外で変わったファイルを読み直したのと同じ。
+    fn read_again(mut old: Document) -> Document {
+        let mut doc = Document::open(&old.path).unwrap();
+        doc.doubt_after(old.text_before(SystemTime::now()), SystemTime::now());
+        doc
+    }
+
+    /// 待てないなら、終わりが切れて見えるときだけ控えに残す。何度かに分けて書かれても、書き始める前と比べる。
+    #[test]
+    fn leaving_a_half_written_file_that_was_read_leaves_a_copy() {
+        for (parts, is_whole) in [(&["a\n", "a\nb\n"][..], false), (&["a\n", "a\nb\nc\nd\n"], true)] {
+            let (dir, path) = file("a\nb\nc\n");
+            let mut doc = Document::open(&path).unwrap();
+            for part in parts {
+                fs::write(&path, part).unwrap();
+                doc = read_again(doc);
+            }
+            let theirs = doc.text.clone();
+            doc.text += "手元\n";
+            let ours = doc.text.clone();
+            let saved = save_with(&mut doc, false, false);
+            if is_whole {
+                assert_eq!((saved, names(dir.path()).len()), (SaveOutcome::Saved, 1));
+                assert_eq!(fs::read_to_string(&path).unwrap(), ours);
+                continue;
+            }
+            let SaveOutcome::Conflict { copy } = saved else { panic!("{saved:?}") };
+            assert_eq!(fs::read_to_string(copy).unwrap(), ours);
+            assert_eq!((fs::read_to_string(&path).unwrap(), doc.text), (theirs.clone(), theirs));
+        }
+    }
+
+    /// 同期が書いたものは、書き終わっている。待たずに保存する。
+    #[test]
+    fn a_file_written_by_sync_is_not_waited_for() {
+        let (dir, path) = file("a\nb\n");
+        let doc = Document::open(&path).unwrap();
+        {
+            let _writing = writing();
+            replace(&path, b"a\n").unwrap();
+        }
+        let mut doc = read_again(doc);
+        doc.text = "a\n手元\n".into();
+        assert_eq!(save_with(&mut doc, false, true), SaveOutcome::Saved);
+        // その後でほかのアプリが書いたら、また待つ
+        fs::write(&path, "a\n").unwrap();
+        let mut doc = read_again(doc);
+        doc.text = "a\n手元\n".into();
+        assert_eq!(save_with(&mut doc, false, true), SaveOutcome::Deferred);
+        assert_eq!(names(dir.path()), ["t.md"]);
+    }
+
+    /// ファイルを読めないか書けなくても、離れるときは手元の内容を控えに 1 つ残し、保存できるようになったら保存する。
+    #[cfg(unix)]
+    #[test]
+    fn a_locked_file_is_copied_when_leaving() {
+        let set_mode = |path: &Path, mode| {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for mode in [0o000, 0o200, 0o444] {
+            let (dir, path) = file("a\n");
+            let mut doc = Document::open(&path).unwrap();
+            doc.text = "a\nb\n".into();
+            set_mode(&path, mode);
+            if mode != 0o444 && fs::read(&path).is_ok() {
+                return; // root
+            }
+            let options =
+                MergeOptions { is_daily: false, may_wait: true, is_leaving: false, time: SystemTime::now() };
+            assert!(
+                doc.save_while(&writing(), now(), &options, &mut |_| {}).is_err(),
+                "開いている間は残さない"
+            );
+            assert_eq!(names(dir.path()), ["t.md"]);
+            let saved = save_with(&mut doc, false, false);
+            let SaveOutcome::Kept { copy } = saved else { panic!("{mode:o} {saved:?}") };
+            assert_eq!(fs::read_to_string(copy).unwrap(), "a\nb\n");
+            for may_wait in [false, true] {
+                assert_eq!(save_with(&mut doc, false, may_wait), SaveOutcome::Unchanged);
+            }
+            assert_eq!((names(dir.path()).len(), doc.is_dirty()), (2, false), "控えは 1 つ");
+            set_mode(&path, 0o644);
+            assert_eq!(fs::read(&path).unwrap(), b"a\n");
+            assert_eq!(save_with(&mut doc, false, true), SaveOutcome::Saved);
+            assert_eq!((fs::read(&path).unwrap(), doc.has_kept()), (b"a\nb\n".to_vec(), false));
+        }
     }
 }

@@ -24,7 +24,7 @@ const MOST_THREADS: usize = 8;
 /// 覚えておく要約の大きさの合計。文章にして、およそ 80 MB 分。超えた分のメモは、毎回読む。
 const MOST_SEEN: usize = 8 << 20;
 /// 変更されてからこの時間がたつまでは覚えない。更新日時の刻みが粗いと、続けて変わっても見分けられない。
-const SETTLED: Duration = Duration::from_secs(3);
+pub(super) const SETTLED: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
