@@ -158,9 +158,9 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.1.1"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+checksum = "a0555a5f2ac759c253a55f129e234c771e6fc23d9c904f4ac86b58a6628f1318"
 dependencies = [
  "jiff-core",
  "jiff-static",
@@ -174,30 +174,30 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.1"
+version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+checksum = "5696afae4d60b0c721d361e00360451209d2319fcf23867ad0563e6931f04726"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "jiff-static"
-version = "1.1.1"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+checksum = "d9a9558b2642928ea592329a003faa905f360fd458e4abf7d5e9b801c67d300b"
 dependencies = [
  "jiff-core",
  "proc-macro2",
  "quote",
- "syn 3.0.14",
+ "syn 3.0.15",
 ]
 
 [[package]]
 name = "jiff-tzdb"
-version = "1.0.0"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+checksum = "888d6a9739e031c3a0e4ee8626f186744a8dde82dd0d4904fe8a7cf748ddf40f"
 
 [[package]]
 name = "jiff-tzdb-platform"
@@ -234,7 +234,7 @@ dependencies = [
  "quote",
  "rustc_version",
  "simd_cesu8",
- "syn 3.0.14",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -258,9 +258,9 @@ dependencies = [
 
 [[package]]
 name = "js-sys"
-version = "0.3.108"
+version = "0.3.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "33915f1f0a132c7128a9498205a2a52446ad796544e3e3b95dda059c48b7a849"
+checksum = "a1480b4ad6df5021934febb2496e2df2c0eaf8e9ae156d6abdf92aea7f95a111"
 dependencies = [
  "cfg-if",
  "futures-util",
@@ -460,7 +460,7 @@ dependencies = [
 [[package]]
 name = "procwatch"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "libc",
 ]
@@ -532,7 +532,7 @@ dependencies = [
 [[package]]
 name = "rune"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -581,7 +581,7 @@ dependencies = [
 [[package]]
 name = "rune-a11y"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "rune-core",
  "rune-dbus",
@@ -593,12 +593,12 @@ dependencies = [
 [[package]]
 name = "rune-alloc"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-codecs"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "rune-deflate",
 ]
@@ -606,7 +606,7 @@ dependencies = [
 [[package]]
 name = "rune-core"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "js-sys",
  "libc",
@@ -622,7 +622,7 @@ dependencies = [
 [[package]]
 name = "rune-cpu-boot"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "procwatch",
@@ -635,7 +635,7 @@ dependencies = [
 [[package]]
 name = "rune-dbus"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "libc",
  "rune-core",
@@ -644,12 +644,12 @@ dependencies = [
 [[package]]
 name = "rune-deflate"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-devtools"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "libc",
@@ -677,7 +677,7 @@ dependencies = [
 [[package]]
 name = "rune-edit"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "js-sys",
  "rune-core",
@@ -688,7 +688,7 @@ dependencies = [
 [[package]]
 name = "rune-el"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "procwatch",
  "rune-a11y",
@@ -710,7 +710,7 @@ dependencies = [
 [[package]]
 name = "rune-font"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "rune-alloc",
  "rune-unicode",
@@ -719,7 +719,7 @@ dependencies = [
 [[package]]
 name = "rune-fs-watch"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "libc",
  "rune-win32",
@@ -728,7 +728,7 @@ dependencies = [
 [[package]]
 name = "rune-gpu"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -749,7 +749,7 @@ dependencies = [
 [[package]]
 name = "rune-host"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -788,12 +788,12 @@ dependencies = [
 [[package]]
 name = "rune-hunspell"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-image"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "js-sys",
  "procwatch",
@@ -812,27 +812,27 @@ dependencies = [
 [[package]]
 name = "rune-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-json"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-justify"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-layout"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-media-av"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -852,7 +852,7 @@ dependencies = [
 [[package]]
 name = "rune-media-surface"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -871,7 +871,7 @@ dependencies = [
 [[package]]
 name = "rune-motion"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "rune-alloc",
 ]
@@ -879,12 +879,12 @@ dependencies = [
 [[package]]
 name = "rune-objc"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-paint"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "rune-core",
@@ -894,7 +894,7 @@ dependencies = [
 [[package]]
 name = "rune-present"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "rune-core",
  "rune-motion",
@@ -903,7 +903,7 @@ dependencies = [
 [[package]]
 name = "rune-preview"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "libc",
  "rune-json",
@@ -912,7 +912,7 @@ dependencies = [
 [[package]]
 name = "rune-rand"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "libc",
 ]
@@ -920,7 +920,7 @@ dependencies = [
 [[package]]
 name = "rune-render-core"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "libc",
@@ -940,7 +940,7 @@ dependencies = [
 [[package]]
 name = "rune-render-fx"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "procwatch",
@@ -961,7 +961,7 @@ dependencies = [
 [[package]]
 name = "rune-runtime"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "procwatch",
@@ -985,7 +985,7 @@ dependencies = [
 [[package]]
 name = "rune-runtime-a11y"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "procwatch",
  "rune-a11y",
@@ -1001,7 +1001,7 @@ dependencies = [
 [[package]]
 name = "rune-runtime-paint"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "procwatch",
@@ -1024,12 +1024,12 @@ dependencies = [
 [[package]]
 name = "rune-sha"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-shape"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "rune-core",
 ]
@@ -1037,7 +1037,7 @@ dependencies = [
 [[package]]
 name = "rune-shell"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "js-sys",
  "libc",
@@ -1065,7 +1065,7 @@ dependencies = [
 [[package]]
 name = "rune-spell"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "js-sys",
  "procwatch",
@@ -1081,7 +1081,7 @@ dependencies = [
 [[package]]
 name = "rune-staging"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "rune-core",
  "rune-gpu",
@@ -1090,7 +1090,7 @@ dependencies = [
 [[package]]
 name = "rune-svg"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "rune-core",
  "rune-deflate",
@@ -1099,7 +1099,7 @@ dependencies = [
 [[package]]
 name = "rune-text"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "libc",
  "procwatch",
@@ -1123,7 +1123,7 @@ dependencies = [
 [[package]]
 name = "rune-text-fonts"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "libc",
  "procwatch",
@@ -1140,7 +1140,7 @@ dependencies = [
 [[package]]
 name = "rune-text-raster"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -1164,7 +1164,7 @@ dependencies = [
 [[package]]
 name = "rune-text-types"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "js-sys",
  "rune-core",
@@ -1177,12 +1177,12 @@ dependencies = [
 [[package]]
 name = "rune-time"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-transfer"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "js-sys",
  "libc",
@@ -1200,12 +1200,12 @@ dependencies = [
 [[package]]
 name = "rune-unicode"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-unix"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "libc",
 ]
@@ -1213,7 +1213,7 @@ dependencies = [
 [[package]]
 name = "rune-vector"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "rune-core",
  "rune-deflate",
@@ -1225,7 +1225,7 @@ dependencies = [
 [[package]]
 name = "rune-vk-ffi"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "libc",
 ]
@@ -1233,7 +1233,7 @@ dependencies = [
 [[package]]
 name = "rune-wayland"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "libc",
 ]
@@ -1241,17 +1241,17 @@ dependencies = [
 [[package]]
 name = "rune-webp"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-wgsl"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-wgsl-gpu"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "rune-gpu",
  "rune-wgsl",
@@ -1260,7 +1260,7 @@ dependencies = [
 [[package]]
 name = "rune-win-com"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "rune-core",
  "rune-win32",
@@ -1269,12 +1269,12 @@ dependencies = [
 [[package]]
 name = "rune-win32"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 
 [[package]]
 name = "rune-window"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "js-sys",
  "libc",
@@ -1294,7 +1294,7 @@ dependencies = [
 [[package]]
 name = "rune-x11"
 version = "0.0.1"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "libc",
 ]
@@ -1302,7 +1302,7 @@ dependencies = [
 [[package]]
 name = "rune-xkb"
 version = "0.1.0"
-source = "git+https://github.com/anomalyco/rune?rev=bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0#bb4fcf4eafeecd3fe3ded076e1ea8ca2c1c431a0"
+source = "git+https://github.com/anomalyco/rune?rev=cf7e7263b8789171999838c47a4253fc6c2857fc#cf7e7263b8789171999838c47a4253fc6c2857fc"
 dependencies = [
  "libc",
 ]
@@ -1373,7 +1373,7 @@ checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.14",
+ "syn 3.0.15",
 ]
 
 [[package]]
@@ -1405,9 +1405,9 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "smallvec"
-version = "1.16.7"
+version = "1.16.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
+checksum = "b6aa7f1a21ff270100763253ce249fb77ec7838eb9cf1607f9ce5c900478484e"
 
 [[package]]
 name = "string_cache"
@@ -1446,9 +1446,9 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "3.0.14"
+version = "3.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb102dd243519ded5f695c9d8e4dcf10756668fc35e65f6ed224d41b6f616c01"
+checksum = "6748d478e5cb88a3b8c8c10c8fc0923473780cb4dd5daab8a4218d868aa75347"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1479,22 +1479,22 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.28"
+version = "2.0.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dc5c747d4823c24c0773989248e657999da4f3e6eba09d54d797c5f3f74dced"
+checksum = "e72bd5725cd8a3a56d81a92de131c7ee547b4197a9936e3002faa58f2ab4fbf9"
 dependencies = [
  "thiserror-impl",
 ]
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.28"
+version = "2.0.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "285a655135c72c8fd80c76908cedb9aeff76faef0b3dc113efee16578a50aa0d"
+checksum = "8ae202eebd806adbad2b4f062a93543f8994f95f6fb710b3a6a57b4b1a3f6b38"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 3.0.14",
+ "syn 3.0.15",
  "unicode-ident",
 ]
 
@@ -1558,9 +1558,9 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "wasm-bindgen"
-version = "0.2.131"
+version = "0.2.132"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18e5f814917065b8ddd19846d13f505774b4a5467eecb0bbe8d4b09212855868"
+checksum = "45cc1476b9a4c61ec1b19912bdf1ccd03c8a8e4484e12ee90bc00f2cff4c3cbb"
 dependencies = [
  "cfg-if",
  "rustversion",
@@ -1570,9 +1570,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro"
-version = "0.2.131"
+version = "0.2.132"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d872aa2e0562d356030319721e531a8ed7d9a5993665fdbec34164f39b91b1a8"
+checksum = "442b7d8178db108ec5dda5f8e685c98e3b424dd1117af8e63273b572d6e8234c"
 dependencies = [
  "quote",
  "wasm-bindgen-macro-support",
@@ -1580,31 +1580,31 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro-support"
-version = "0.2.131"
+version = "0.2.132"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ee02243e690d838d8614750216a99a50c90d06273916bfe0fc863c708b95fe1"
+checksum = "5ba427587579bf98179c14059d8e1d2e5812770a37f20a65aeda29b9df624922"
 dependencies = [
  "bumpalo",
  "proc-macro2",
  "quote",
- "syn 3.0.14",
+ "syn 3.0.15",
  "wasm-bindgen-shared",
 ]
 
 [[package]]
 name = "wasm-bindgen-shared"
-version = "0.2.131"
+version = "0.2.132"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4"
+checksum = "c9813275f14911f6a1794500ec1287dae4bfc2943f50e85aa6b1e9db1af7ed60"
 dependencies = [
  "unicode-ident",
 ]
 
 [[package]]
 name = "web-sys"
-version = "0.3.108"
+version = "0.3.109"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c9d4be7b2cd23cc3846041f92aad9858065ac34a8c384770c82e5f6a5a2f937"
+checksum = "7d71417e47eca67f937e5f3998ffa2986ee334c34c799d05c0fbdfaa47f866ff"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
